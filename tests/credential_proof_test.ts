@@ -298,7 +298,7 @@ Deno.test("sign-in proof: storage validation retirement cannot spend the code af
     let staged = false;
     Deno.readTextFileSync = (file) => {
       const value = read(file);
-      if (String(file).startsWith(`${root}/.config-`)) {
+      if (String(file).startsWith(`${root}/.identity-scratch/.config-`)) {
         staged = true;
         accounts.retireCredentials();
       }

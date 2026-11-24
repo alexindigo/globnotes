@@ -23,7 +23,7 @@ import {
   legacyIdentityPresent,
   openIdentityTransaction,
 } from "./bootstrap.ts";
-import { IdentityTransaction } from "./transaction.ts";
+import { type IdentityCheckpoint, IdentityTransaction } from "./transaction.ts";
 import {
   acquireOfflineRecovery,
   assertOfflineRecovery,
@@ -52,6 +52,7 @@ export async function openInstanceIdentity(
     recoveryCheckpoint?: (phase: string) => void;
     sessionClock?: ConstructorParameters<typeof InstanceSessions>[3];
     onSetupCommitted?: () => Promise<void>;
+    transactionCheckpoint?: (phase: IdentityCheckpoint) => void;
   } = {},
 ) {
   // Capture resolved paths before lock acquisition yields. A caller cannot
@@ -215,6 +216,7 @@ export async function openInstanceIdentity(
       vaultRoot: settings.statePath,
       lease,
       recoveryLease: recoveryLifetime.lease,
+      checkpoint: options.transactionCheckpoint,
     });
     custody.defer(() => {
       try {

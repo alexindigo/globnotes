@@ -310,7 +310,7 @@ export function createPublicationSet(
       fence.decided = true;
       fence.phase = "decided";
     },
-    publish(): PublicationOutcome {
+    publish(afterApply?: (role: string) => void): PublicationOutcome {
       if (fence.phase !== "decided" || !ownsWrites()) {
         throw new PublicationSetUnavailable();
       }
@@ -319,6 +319,9 @@ export function createPublicationSet(
         for (const member of members) {
           warning = withPublicationValidation(validation, () =>
             member.candidate.apply()).warning || warning;
+          // Crash checkpoints run after the native effect, without validation
+          // context and while the publishing phase still excludes recovery.
+          synchronousResult(afterApply?.(member.candidate.record.role));
         }
         for (const member of members) {
           synchronousResult(member.install());
@@ -398,6 +401,7 @@ export function createOwnedPublication<T>(
   install: (value: T, persistence: StoredConfigSnapshot) => undefined,
   notify: () => undefined = () => undefined,
   root?: string,
+  staging?: "identity-scratch",
 ) {
   for (const callback of [install, notify]) {
     if (
@@ -411,7 +415,7 @@ export function createOwnedPublication<T>(
   let held: SetFence | undefined;
   const ownerIdentity = {};
   const store = typeof file === "string"
-    ? new BoundFileStore(file, root)
+    ? new BoundFileStore(file, root, staging)
     : file;
   const assertAvailable = () => {
     if (unavailable) throw new PublicationRecoveryRequired(unavailable);

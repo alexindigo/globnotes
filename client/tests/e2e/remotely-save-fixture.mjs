@@ -67,7 +67,7 @@ export async function remotelySaveCase(backend, mode, run) {
       await put("Collision.md", "remote collision\n");
       await put("Live.md", "first\n\nlast\n");
       const scenario = nativeAccountScenario();
-      server = await bootServer({GLOBNOTES_GLOBNOTES_PATH:vault,...await nativeFixtureInput(scenario),GLOBNOTES_GLOBNOTES_PLUGINS_AUTOENABLE:"false"}, applicationServer());
+      server = await bootServer({GLOBNOTES__VAULTS_BASEPATH:directory,GLOBNOTES_GLOBNOTES_PATH:vault,...await nativeFixtureInput(scenario),GLOBNOTES_GLOBNOTES_PLUGINS_AUTOENABLE:"false"}, applicationServer());
       const { headers: adminHeaders } = await nativeFixtureAdmin(server);
       async function api(route, method="GET", body) {
         const privileged = route === "drivers" || route.startsWith("plugin-host");

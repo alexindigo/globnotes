@@ -147,7 +147,7 @@ Deno.test("identity CLI: fresh and ready creation is temporary, grants no vault,
     ]);
     assertEquals(
       [...Deno.readDirSync(f.paths.instance)].map((e) => e.name).sort(),
-      ["accounts.json", "identity.lock", "sessions.json"],
+      [".identity-scratch", "accounts.json", "identity.lock", "sessions.json"],
     );
     assertEquals(
       Deno.readTextFileSync(`${f.paths.instance}/accounts.json`).includes(
@@ -204,7 +204,7 @@ Deno.test("identity CLI: fresh and ready creation is temporary, grants no vault,
     );
     assertEquals(
       [...Deno.readDirSync(f.paths.instance)].map((e) => e.name).sort(),
-      ["accounts.json", "identity.lock", "sessions.json"],
+      [".identity-scratch", "accounts.json", "identity.lock", "sessions.json"],
     );
   }));
 
@@ -669,6 +669,10 @@ Deno.test("identity CLI: recover the decided configured-root pair before admitti
     ], [["alice", "bob"], "view", { [prepared.identity.id]: "admin" }]);
     assertEquals(
       [...Deno.readDirSync(f.paths.instance)].map((e) => e.name).sort(),
-      ["accounts.json", "identity.lock", "sessions.json"],
+      [".identity-scratch", "accounts.json", "identity.lock", "sessions.json"],
+    );
+    assertEquals(
+      [...Deno.readDirSync(`${f.paths.instance}/.identity-scratch`)],
+      [],
     );
   }));

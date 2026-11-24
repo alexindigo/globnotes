@@ -64,7 +64,7 @@ for (const purpose of ["initial", "recipient"] as const) {
       let staged = false;
       Deno.readTextFileSync = (file) => {
         const value = read(file);
-        if (String(file).startsWith(`${f.root}/.config-`)) {
+        if (String(file).startsWith(`${f.root}/.identity-scratch/.config-`)) {
           staged = true;
           f.retire();
         }
@@ -82,7 +82,8 @@ for (const purpose of ["initial", "recipient"] as const) {
       }
       assertEquals(staged, true);
       assertStrictEquals(f.accounts.capture(), before);
-      assertEquals(names(), files);
+      assertEquals(names(), [...new Set([".identity-scratch", ...files])]);
+      assertEquals([...Deno.readDirSync(`${f.root}/.identity-scratch`)], []);
     }));
 }
 
@@ -94,7 +95,7 @@ Deno.test("offline recovery: closing the lock owner during storage validation pr
     let staged = false;
     Deno.readTextFileSync = (file) => {
       const value = read(file);
-      if (String(file).startsWith(`${f.root}/.config-`)) {
+      if (String(file).startsWith(`${f.root}/.identity-scratch/.config-`)) {
         staged = true;
         owner.close();
       }
@@ -281,7 +282,10 @@ Deno.test("account preparation: a prepared handle cannot be claimed reentrantly 
     let entered = false;
     Deno.writeTextFileSync = (file, data, options) => {
       write(file, data, options);
-      if (!entered && String(file).startsWith(`${f.root}/.config-`)) {
+      if (
+        !entered &&
+        String(file).startsWith(`${f.root}/.identity-scratch/.config-`)
+      ) {
         entered = true;
         assertThrows(
           () => f.accounts.credentials.publishPreparedAccount(value.prepared),
@@ -675,7 +679,9 @@ for (
         if (boundary === "staged-write retirement") {
           Deno.writeTextFileSync = (file, data, options) => {
             write(file, data, options);
-            if (String(file).startsWith(`${f.root}/.config-`)) {
+            if (
+              String(file).startsWith(`${f.root}/.identity-scratch/.config-`)
+            ) {
               staged = true;
               f.retire();
             }
@@ -1013,7 +1019,7 @@ Deno.test("offline recovery: release at the staged write boundary prevents the a
     let staged = false;
     Deno.writeTextFileSync = (file, data, options) => {
       write(file, data, options);
-      if (String(file).startsWith(`${f.root}/.config-`)) {
+      if (String(file).startsWith(`${f.root}/.identity-scratch/.config-`)) {
         staged = true;
         owner.close();
       }

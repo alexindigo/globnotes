@@ -6,6 +6,18 @@ import { preparationContext } from "./account_preparation.ts";
 import { UPDATE, VAULT_A } from "./identity.ts";
 import type { FixtureScope } from "./fixture_scope.ts";
 
+export const transactionScratch = (root: string) => `${root}/.identity-scratch`;
+export function stagedIdentityFile(root: string, field: string): string {
+  const scratch = transactionScratch(root);
+  for (const entry of Deno.readDirSync(scratch)) {
+    const file = `${scratch}/${entry.name}`;
+    if (Object.hasOwn(JSON.parse(Deno.readTextFileSync(file)), field)) {
+      return file;
+    }
+  }
+  throw new Error(`No staged identity file with field ${field}`);
+}
+
 export function identityRecoveryLease(scope: FixtureScope) {
   const recovery = createOperationLease("recovery", [() => undefined]);
   scope.defer(() => recovery.retire());

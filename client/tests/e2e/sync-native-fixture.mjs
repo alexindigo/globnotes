@@ -44,7 +44,7 @@ export async function syncCase(name, run) {
     for(const [name,clip]of Object.entries(regions)) {const crop=await session.send("Page.captureScreenshot",{format:"png",clip});await Deno.writeFile(`${directory}/review/${label}-${name}.png`,Uint8Array.from(atob(crop.data),c=>c.charCodeAt(0)));}
   }
   try {
-    server=await bootServer({GLOBNOTES_GLOBNOTES_PATH:vault,...await nativeFixtureInput(scenario),GLOBNOTES_GLOBNOTES_PLUGINS_AUTOENABLE:"false"},applicationServer());
+    server=await bootServer({GLOBNOTES__VAULTS_BASEPATH:directory,GLOBNOTES_GLOBNOTES_PATH:vault,...await nativeFixtureInput(scenario),GLOBNOTES_GLOBNOTES_PLUGINS_AUTOENABLE:"false"},applicationServer());
     ({ headers: adminHeaders } = await nativeFixtureAdmin(server));
     const catalog=await api("plugin-host");await api("plugin-host/globnotes-test-driver/enabled","PUT",{enabled:true,revision:catalog.policy.revision,signature:catalog.policy.signature});
     const permission=await api("plugin-host/globnotes-test-driver/permissions");

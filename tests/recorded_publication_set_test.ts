@@ -397,7 +397,7 @@ Deno.test("publication participant: acquisition fences reads before set assembly
       PublicationSetUnavailable,
       unavailable,
     );
-    assertEquals([...Deno.readDirSync(root)], []);
+    assertEquals([...Deno.readDirSync(`${root}/.identity-scratch`)], []);
   }));
 
 for (const writer of ["same owner", "alias owner"] as const) {
@@ -511,7 +511,11 @@ Deno.test("publication set: committed alias warning is separate and next ordinar
       one.capture().value,
       two.capture().value,
       [...Deno.readDirSync(root)].map((e) => e.name).sort(),
-    ], [{ revision: 3 }, { revision: 4 }, ["one.json", "two.json"]]);
+    ], [{ revision: 3 }, { revision: 4 }, [
+      ".identity-scratch",
+      "one.json",
+      "two.json",
+    ]]);
   }));
 
 Deno.test("publication participant: configured participant roots are bound before recovery, never selected by journal data", () =>
@@ -757,12 +761,15 @@ Deno.test("publication set: undecided cleanup attempts every member, rejects rea
     } finally {
       Deno.removeSync = remove;
     }
-    assertEquals(calls, set.records.map((r) => `${root}/${r.candidate}`));
+    assertEquals(
+      calls,
+      set.records.map((r) => `${root}/.identity-scratch/${r.candidate}`),
+    );
     assertThrows(() => one.capture(), PublicationSetUnavailable, unavailable);
     assertThrows(() => set.decide(), PublicationSetUnavailable, unavailable);
     set.discard();
     assertEquals([one.capture().value, two.capture().value, [
-      ...Deno.readDirSync(root),
+      ...Deno.readDirSync(`${root}/.identity-scratch`),
     ]], [{ revision: 0 }, { revision: 0 }, []]);
   }));
 
@@ -964,7 +971,7 @@ for (
       }
       assertStrictEquals(one.capture(), before[0]);
       assertStrictEquals(two.capture(), before[1]);
-      assertEquals([...Deno.readDirSync(root)], []);
+      assertEquals([...Deno.readDirSync(`${root}/.identity-scratch`)], []);
     }));
 }
 
@@ -991,7 +998,7 @@ Deno.test("publication set: a later participant authority cannot change an earli
       Deno.readTextFileSync(`${root}/one.json`),
       two.capture().value,
       [...Deno.readDirSync(root)].map((e) => e.name),
-    ], ["foreign", { revision: 0 }, ["one.json"]]);
+    ], ["foreign", { revision: 0 }, [".identity-scratch", "one.json"]]);
   }));
 
 Deno.test("publication set: a disguised rejected observer is reported without an unhandled rejection", () =>
@@ -1073,7 +1080,7 @@ for (const decision of ["prepared", "decided"] as const) {
       assertThrows(() => two.capture(), PublicationSetUnavailable, unavailable);
       assertEquals(
         original.set.records.map((record) =>
-          Deno.readTextFileSync(`${root}/${record.candidate}`)
+          Deno.readTextFileSync(`${root}/.identity-scratch/${record.candidate}`)
         ),
         ['{"revision":1}\n', '{"revision":2}\n'],
       );
@@ -1239,8 +1246,9 @@ for (const phase of ["prepared", "decided", "half", "installed"] as const) {
       assertEquals(
         [...Deno.readDirSync(root)].map((e) => e.name).sort(),
         saved.phase === "prepared"
-          ? ["identity.lock"]
-          : ["identity.lock", "one.json", "two.json"],
+          ? [".identity-scratch", "identity.lock"]
+          : [".identity-scratch", "identity.lock", "one.json", "two.json"],
       );
+      assertEquals([...Deno.readDirSync(`${root}/.identity-scratch`)], []);
     }));
 }

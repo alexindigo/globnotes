@@ -58,7 +58,7 @@ async function geometry() {
 }
 try {
    const scenario=nativeAccountScenario(),scenarioInput=await nativeFixtureInput(scenario);
-   server=(await scope.acquire(()=>bootServer({GLOBNOTES_GLOBNOTES_PATH:vault,...scenarioInput,GLOBNOTES_GLOBNOTES_PLUGINS_AUTOENABLE:"false"},{...applicationServer(),denoArgs:["--import",fileURLToPath(new URL("../../../tests/helpers/sync_status_preload.ts",import.meta.url))]}),server=>server.close())).value;
+   server=(await scope.acquire(()=>bootServer({GLOBNOTES__VAULTS_BASEPATH:directory,GLOBNOTES_GLOBNOTES_PATH:vault,...scenarioInput,GLOBNOTES_GLOBNOTES_PLUGINS_AUTOENABLE:"false"},{...applicationServer(),denoArgs:["--import",fileURLToPath(new URL("../../../tests/helpers/sync_status_preload.ts",import.meta.url))]}),server=>server.close())).value;
    ({ headers: adminHeaders } = await nativeFixtureAdmin(server));
    control=syncStatusChannel(controlDirectory,{label:"Sync status server",exit:server.exited});
   const catalog=await api("plugin-host");await api("plugin-host/globnotes-test-driver/enabled","PUT",{enabled:true,revision:catalog.policy.revision,signature:catalog.policy.signature});

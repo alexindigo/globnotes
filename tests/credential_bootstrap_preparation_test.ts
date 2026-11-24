@@ -337,8 +337,11 @@ for (const action of ["standalone", "set"] as const) {
         assertStrictEquals(f.accounts.capture(), before);
         assertEquals(
           [...Deno.readDirSync(f.root)].map((e) => e.name),
-          action === "standalone" ? [] : ["vault"],
+          action === "standalone"
+            ? [".identity-scratch"]
+            : [".identity-scratch", "vault"],
         );
+        assertEquals([...Deno.readDirSync(`${f.root}/.identity-scratch`)], []);
         assertThrows(
           () =>
             f.accounts.credentials.prepareAccountParticipant(
@@ -930,6 +933,7 @@ for (const state of ["fresh", "ready", "interrupted first account"] as const) {
           [account.id, "operator", true, null, null],
         ], []]);
         assertEquals([...Deno.readDirSync(f.root)].map((e) => e.name).sort(), [
+          ".identity-scratch",
           "accounts.json",
           "identity.lock",
           "sessions.json",
@@ -1005,6 +1009,7 @@ for (const state of ["fresh", "ready", "interrupted first account"] as const) {
         });
         assertEquals(privateSession.principal.passwordChangeRequired, false);
         assertEquals([...Deno.readDirSync(f.root)].map((e) => e.name).sort(), [
+          ".identity-scratch",
           "accounts.json",
           "identity.lock",
           "sessions.json",
@@ -1209,7 +1214,7 @@ Deno.test("offline create: retired ownership during native staging prevents publ
     const events: string[] = [];
     Deno.readTextFileSync = (path) => {
       const result = read(path);
-      if (String(path).startsWith(`${f.root}/.config-`)) {
+      if (String(path).startsWith(`${f.root}/.identity-scratch/.config-`)) {
         events.push("candidate read");
         owner.close();
       }
@@ -1232,7 +1237,8 @@ Deno.test("offline create: retired ownership during native staging prevents publ
     }
     assertEquals(events, ["candidate read"]);
     assertEquals(f.accounts.capture().value.accounts, []);
-    assertEquals([...Deno.readDirSync(f.root)].map((e) => e.name), [
+    assertEquals([...Deno.readDirSync(f.root)].map((e) => e.name).sort(), [
+      ".identity-scratch",
       "identity.lock",
     ]);
   }));
@@ -1952,9 +1958,9 @@ Deno.test("setup enrollment: confirming request retirement after transfer reject
     assertEquals([
       f.accounts.capture().value.accounts,
       acl.grants,
-      [...Deno.readDirSync(f.root)].map((entry) => entry.name),
+      [...Deno.readDirSync(f.root)].map((entry) => entry.name).sort(),
       [...Deno.readDirSync(`${f.root}/vault`)],
-    ], [[], {}, ["vault"], []]);
+    ], [[], {}, [".identity-scratch", "vault"], []]);
   }, setupOptions));
 
 Deno.test("setup enrollment: a newer issuance retires already prepared confirmation before transfer", () =>

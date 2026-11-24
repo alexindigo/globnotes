@@ -665,14 +665,17 @@ for (
     identityWorkflowFixture(async (f, scope) => {
       const input = await request(f), before = bytes(f);
       const acl = f.acl.capture();
-      const vault = `${f.root}/vault`;
+      const scratch = `${f.root}/.identity-scratch`;
       let alias: string | undefined;
       const preparationFailure = new Error("Account preparation refused.");
       const replaceCandidate = () => {
-        const names = [...Deno.readDirSync(vault)].map((entry) => entry.name);
-        const [candidate] = names.filter((name) => name.startsWith(".config-"));
-        alias = `${vault}/${candidate}`;
-        Deno.renameSync(alias, `${vault}/held`);
+        alias = [...Deno.readDirSync(scratch)].map((entry) =>
+          `${scratch}/${entry.name}`
+        )
+          .find((file) =>
+            Object.hasOwn(JSON.parse(Deno.readTextFileSync(file)), "grants")
+          )!;
+        Deno.renameSync(alias, `${f.root}/vault/held`);
         Deno.writeTextFileSync(alias, "foreign file");
       };
       let armed = false;
@@ -776,7 +779,7 @@ for (
           UNAVAILABLE,
         );
       } finally {
-        if (alias) Deno.renameSync(`${vault}/held`, alias);
+        if (alias) Deno.renameSync(`${f.root}/vault/held`, alias);
       }
       const recovery = recoveryForRoot(f.root);
       try {

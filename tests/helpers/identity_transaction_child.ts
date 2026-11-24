@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 // Deliberate process loss retains the production journal, not fixture scratch.
-import { transactionContext } from "./identity_transaction.ts";
-import { basename, dirname } from "@std/path";
+import {
+  stagedIdentityFile,
+  transactionContext,
+} from "./identity_transaction.ts";
 const [root, phase] = Deno.args;
 const f = transactionContext(root, undefined, (point) => {
   if (point === phase) throw new Error(`identity crash: ${phase}`);
@@ -17,14 +19,16 @@ const f = transactionContext(root, undefined, (point) => {
   }
   if (point === "prepared" && phase.startsWith("cleanup-")) {
     const remove = Deno.removeSync;
+    const fileToFail = phase === "cleanup-journal"
+      ? `${root}/identity-transaction.json`
+      : stagedIdentityFile(
+        root,
+        phase === "cleanup-access" ? "grants" : "accounts",
+      );
     Deno.removeSync = (path, options) => {
-      const file = String(path);
-      const failed = phase === "cleanup-journal"
-        ? file === `${root}/identity-transaction.json`
-        : basename(file).startsWith(".config-") &&
-          dirname(file) ===
-            (phase === "cleanup-access" ? `${root}/vault` : root);
-      if (failed) throw new Error(`identity crash: ${phase}`);
+      if (String(path) === fileToFail) {
+        throw new Error(`identity crash: ${phase}`);
+      }
       return remove(path, options);
     };
     throw new Error("identity crash: before decision");

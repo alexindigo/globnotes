@@ -133,7 +133,7 @@ Deno.test("credential import: release at staging rejects before the actual accou
     let staged = false;
     Deno.writeTextFileSync = (file, data, options) => {
       write(file, data, options);
-      if (String(file).startsWith(`${f.root}/.config-`)) {
+      if (String(file).startsWith(`${f.root}/.identity-scratch/.config-`)) {
         staged = true;
         owner.close();
       }
@@ -159,7 +159,7 @@ Deno.test("credential import: release at staging rejects before the actual accou
       Deno.errors.NotFound,
     );
     assertEquals(
-      [...Deno.readDirSync(f.root)].filter((entry) =>
+      [...Deno.readDirSync(`${f.root}/.identity-scratch`)].filter((entry) =>
         entry.name.startsWith(".config-")
       ),
       [],
@@ -174,7 +174,10 @@ Deno.test("credential import: reentrant publication has one exact winner, not an
     const winner = identityAccount({ id: ACCOUNT_B, login: "winner" });
     Deno.writeTextFileSync = (file, data, options) => {
       write(file, data, options);
-      if (!entered && String(file).startsWith(`${f.root}/.config-`)) {
+      if (
+        !entered &&
+        String(file).startsWith(`${f.root}/.identity-scratch/.config-`)
+      ) {
         entered = true;
         f.accounts.credentials.importAccount(owner.authority, winner);
       }

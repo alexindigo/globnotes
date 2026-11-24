@@ -243,6 +243,50 @@ function configBinding(configured: string): StoredConfigSnapshot["binding"] {
   });
 }
 
+// Instance-owned, never adjacent to the resolved identity destination.
+const scratchName = ".identity-scratch";
+const candidateName = /^\.config-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+function identityScratch(root: string) {
+  const directory = path.join(physicalStateRoot(root), scratchName);
+  const node = configNode(directory);
+  if (
+    node.identity && (node.identity.kind !== "directory" ||
+      (node.identity.mode !== null && (node.identity.mode & 0o077) !== 0))
+  ) throw new StoredConfigConflict();
+  return node;
+}
+
+/** Caller proves the exclusive instance lock and absence of live/journaled
+ * candidates. Never traverse a link or sweep any ordinary staging directory. */
+export function discardIdentityScratch(
+  root: string,
+  assertCurrent: () => void,
+): void {
+  assertCurrent();
+  const { location, identity } = identityScratch(root);
+  if (!identity) return;
+  const entries = [...Deno.readDirSync(location)];
+  if (
+    entries.some((entry) => !entry.isFile || !candidateName.test(entry.name))
+  ) {
+    throw new StoredConfigConflict();
+  }
+  for (const { name } of entries) {
+    assertCurrent();
+    if (
+      JSON.stringify(configNode(location).identity) !== JSON.stringify(identity)
+    ) {
+      throw new StoredConfigConflict();
+    }
+    Deno.removeSync(path.join(location, name));
+  }
+  // Also confirm an empty directory: a prior owner's sync could have failed
+  // after removing the last entry.
+  assertCurrent();
+  syncStoredDirectory(location);
+}
+
 // A destination can have several bound writer instances (including symlink
 // aliases). Track each live custody hold independently of those instances.
 const reservedTargets = new Map<string, Set<symbol>>();
@@ -271,6 +315,7 @@ export class BoundFileStore {
   constructor(
     readonly filename: string,
     readonly root = path.dirname(path.resolve(filename)),
+    private readonly staging: "adjacent" | "identity-scratch" = "adjacent",
   ) {
     registerPublicationWriter(
       this,
@@ -419,7 +464,7 @@ export class BoundFileStore {
     )?.identity;
     // Replacement authority on the directory must not bypass target write access.
     this.#assertWritable(target, !!identity);
-    const custody = this.#createCandidate(path.dirname(target));
+    const custody = this.#createCandidate(this.#stagingDirectory(target));
     const temporary = custody.temporary;
     try {
       const owned = this.#inspectCandidate(custody).identity;
@@ -475,6 +520,17 @@ export class BoundFileStore {
       }
       throw error;
     }
+  }
+
+  #stagingDirectory(target: string): string {
+    if (this.staging === "adjacent") return path.dirname(target);
+    const directory = identityScratch(this.root);
+    if (below(directory.location, target)) throw new StoredConfigConflict();
+    if (!directory.identity) {
+      Deno.mkdirSync(directory.location, { mode: 0o700 });
+      syncStoredDirectory(path.dirname(directory.location));
+    }
+    return directory.location;
   }
 
   #createCandidate(directory: string): CandidateCustody {
@@ -556,6 +612,9 @@ export class BoundFileStore {
       const { identity, nlink } = this.#inspectCandidate(custody);
       if (nlink !== 0) this.#discardExact(custody.temporary, identity);
       custody.unlinked = true;
+    }
+    if (this.staging === "identity-scratch" && custody.handle) {
+      syncStoredDirectory(path.dirname(custody.temporary));
     }
     // Revoke pathname unlink authority before releasing the original inode.
     custody.identity = null;
@@ -765,9 +824,7 @@ export class BoundFileStore {
       data.version !== 1 || data.setId !== setId || data.role !== role ||
       data.root !== path.resolve(this.root) ||
       typeof data.candidate !== "string" ||
-      !/^\.config-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(
-        data.candidate,
-      )
+      !candidateName.test(data.candidate)
     ) throw new StoredConfigConflict();
     // Schema-check every serialized node; neither roots nor destinations can be
     // selected by journal bytes. Compare the entire binding to the actual store.
@@ -848,7 +905,15 @@ export class BoundFileStore {
     ) {
       throw new StoredConfigConflict();
     }
-    const temporary = path.join(path.dirname(target), data.candidate);
+    const adjacent = path.join(path.dirname(target), data.candidate);
+    const scratch = this.staging === "identity-scratch"
+      ? identityScratch(this.root)
+      : undefined;
+    const owned = scratch?.identity &&
+      path.join(scratch.location, data.candidate);
+    // Older journals used an adjacent alias. It is still checked against the
+    // recorded bytes and inode; it is never part of the orphan sweep.
+    const temporary = owned && configNode(owned).identity ? owned : adjacent;
     // A decided rename may have consumed its alias; an undecided cleanup may
     // have removed it. Neither case grants the recovery owner unlink custody.
     const alias = configNode(temporary).identity;

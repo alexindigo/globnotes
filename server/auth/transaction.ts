@@ -45,6 +45,18 @@ export interface IdentityDecision {
   readonly actorId: string;
   readonly vaultId: string;
 }
+export type IdentityCheckpoint =
+  | "staged-access"
+  | "staged-accounts"
+  | "prepared"
+  | "decision-attempt"
+  | "decided"
+  | "published-access"
+  | "published-accounts"
+  | "installed"
+  | "retiring"
+  | "journal-unlinked"
+  | "retired";
 interface Journal extends IdentityDecision {
   readonly version: 1;
   readonly phase: "prepared" | "decided";
@@ -80,7 +92,7 @@ export class IdentityTransaction {
   readonly #vaultRoot: string;
   readonly #lease: OperationLease<"live">;
   readonly #recoveryLease: OperationLease<"live" | "recovery">;
-  readonly #checkpoint: (phase: string) => void;
+  readonly #checkpoint: (phase: IdentityCheckpoint) => void;
   #saved: StoredConfigSnapshot;
   #unlinked?: { set: PublicationSet; phase: Journal["phase"] };
   #ready = false;
@@ -103,7 +115,7 @@ export class IdentityTransaction {
       lease: OperationLease<"live">;
       /** For owners whose recovery custody can outlive request admission. */
       recoveryLease?: OperationLease<"recovery">;
-      checkpoint?: (phase: string) => void;
+      checkpoint?: (phase: IdentityCheckpoint) => void;
     },
   ) {
     const { lease, recoveryLease } = options;
@@ -144,6 +156,7 @@ export class IdentityTransaction {
         },
         undefined,
         this.#root,
+        "identity-scratch",
       );
       this.#saved = this.#journal.capture();
       this.#assertJournal(this.#saved);
@@ -306,11 +319,13 @@ export class IdentityTransaction {
     access: PublicationParticipant,
     prepareAccount: () => PublicationParticipant,
   ): IdentityParticipants {
-    let account: PublicationParticipant;
+    let account: PublicationParticipant | undefined;
     try {
+      this.#checkpoint("staged-access");
       account = prepareAccount();
+      this.#checkpoint("staged-accounts");
     } catch (cause) {
-      const errors = this.#discardParts([access]);
+      const errors = this.#discardParts(account ? [access, account] : [access]);
       if (errors.length) {
         throw new AggregateError(
           [cause, ...errors],
@@ -457,6 +472,7 @@ export class IdentityTransaction {
       assertCurrent();
       syncOwnedStoredDirectory(dirname(this.#saved.binding.target), this.#root);
       this.#journal.assertUnchanged(this.#saved);
+      this.#checkpoint("retired");
     }
   }
   #discardPrepared(set: PublicationSet, assertCurrent: () => void): void {
@@ -630,7 +646,11 @@ export class IdentityTransaction {
       this.#checkpoint("decision-attempt");
       this.#write({ ...value, phase: "decided" }, lease);
       this.#checkpoint("decided");
-      const outcome = set.publish();
+      const outcome = set.publish((role) =>
+        this.#checkpoint(
+          role === "accounts" ? "published-accounts" : "published-access",
+        )
+      );
       if (outcome.state !== "committed") {
         throw new PublicationRecoveryRequired(outcome);
       }

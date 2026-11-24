@@ -124,6 +124,7 @@ export class IdentityFile<T> {
       },
       notify,
       publicationRoot,
+      "identity-scratch",
     );
     const persistence = this.#publication.capture();
     let value: T;

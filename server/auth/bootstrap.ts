@@ -10,7 +10,10 @@ import {
   IdentityTransaction,
   IdentityTransactionUnavailable,
 } from "./transaction.ts";
-import { BoundFileStore } from "../config/file_store.ts";
+import {
+  BoundFileStore,
+  discardIdentityScratch,
+} from "../config/file_store.ts";
 import { loadInstanceConfig, type Sources } from "../config/loader.ts";
 import { instanceMetadataPath, vaultMetadataPath } from "../config/paths.ts";
 import { singleVaultBindings } from "../config/single_vault.ts";
@@ -23,7 +26,10 @@ import {
 } from "../operation_lease.ts";
 import { fields, identity, IdentityStateError, record } from "./records.ts";
 import { readRequestJson } from "./request_json.ts";
-import type { OfflineRecoveryAuthority } from "./offline_recovery.ts";
+import {
+  assertOfflineRecovery,
+  type OfflineRecoveryAuthority,
+} from "./offline_recovery.ts";
 import { parseLoginName } from "./login_name.ts";
 import { logger } from "../logger.ts";
 
@@ -106,10 +112,14 @@ export function openIdentityTransaction(
   } = {},
 ) {
   IdentityTransaction.assertUnowned(accounts.root);
+  const offline = assertOfflineRecovery(authority, accounts.root);
   const raw =
     new BoundFileStore(join(accounts.root, "identity-transaction.json"))
       .capture().raw;
-  if (raw === null) return undefined;
+  if (raw === null) {
+    discardIdentityScratch(accounts.root, offline.assertCurrent);
+    return undefined;
+  }
   let value: unknown;
   try {
     value = JSON.parse(raw);

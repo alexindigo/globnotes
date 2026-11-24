@@ -22,6 +22,7 @@ for (
       Deno.mkdirSync(instance);
       Deno.mkdirSync(`${root}/vault`);
       const filename = `${instance}/single-vault.json`, link = Deno.linkSync;
+      const scratch = `${instance}/.identity-scratch`;
       let entered = false,
         candidate = "",
         bytes = "",
@@ -56,11 +57,17 @@ for (
         assertThrows(
           () =>
             openSingleVaultBinding(instance, acl, () => {
-              const candidates = [...Deno.readDirSync(instance)].filter((e) =>
+              if (
+                entered ||
+                ![...Deno.readDirSync(instance)].some((e) =>
+                  e.name === ".identity-scratch"
+                )
+              ) return;
+              const candidates = [...Deno.readDirSync(scratch)].filter((e) =>
                 e.name.startsWith(".config-")
               );
               if (entered || candidates.length === 0) return;
-              candidate = `${instance}/${candidates[0].name}`;
+              candidate = `${scratch}/${candidates[0].name}`;
               if (failure === "publication") return;
               entered = true;
               if (failure === "ownership") throw Error("fixture owner retired");
@@ -91,12 +98,14 @@ for (
       }
       assertEquals(entered, true);
       assertEquals(
-        [...Deno.readDirSync(instance)].map((e) => e.name),
-        failure === "foreign"
-          ? [candidate.slice(instance.length + 1)]
-          : failure === "competing"
-          ? ["single-vault.json"]
-          : [],
+        [...Deno.readDirSync(instance)].map((e) => e.name).sort(),
+        failure === "competing"
+          ? [".identity-scratch", "single-vault.json"]
+          : [".identity-scratch"],
+      );
+      assertEquals(
+        [...Deno.readDirSync(scratch)].map((e) => e.name),
+        failure === "foreign" ? [candidate.slice(scratch.length + 1)] : [],
       );
       if (failure === "foreign") {
         assertEquals([

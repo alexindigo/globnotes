@@ -9,6 +9,7 @@ import { identityFixture, UPDATE, VAULT_A } from "./helpers/identity.ts";
 import {
   identityRecoveryLease,
   transactionContext,
+  transactionScratch,
 } from "./helpers/identity_transaction.ts";
 import {
   type IdentityParticipants,
@@ -32,6 +33,81 @@ const unavailable =
 const setUnavailable =
   "Publication set is unavailable; settlement or recovery is required.";
 const schema = objectRecordSchema("identity transaction", (value) => value);
+
+for (const fail of [false, true]) {
+  Deno.test(`identity transaction: ${fail ? "failed" : "successful"} journal directory fsync gates reservation release`, () =>
+    identityFixture(async (root, scope) => {
+      const journal = `${root}/identity-transaction.json`;
+      const recovery = recoveryForRoot(root);
+      scope.defer(() => recovery.close());
+      let armed = false, syncs = 0, successes = 0, failOnce = fail;
+      const f = transactionContext(root, scope, (phase) => {
+        if (phase === "retiring") armed = true;
+      });
+      const held = () => {
+        assertThrows(
+          () => f.accounts.capture(),
+          PublicationSetUnavailable,
+          setUnavailable,
+        );
+        assertThrows(
+          () => f.acl.capture(),
+          PublicationSetUnavailable,
+          setUnavailable,
+        );
+      };
+      const staged = await f.stage();
+      const open = Deno.openSync;
+      Deno.openSync = (filename, options) => {
+        const fd = open(filename, options);
+        if (String(filename) === root && armed) {
+          const sync = fd.syncSync.bind(fd);
+          fd.syncSync = () => {
+            syncs++;
+            assertThrows(() => Deno.statSync(journal), Deno.errors.NotFound);
+            held();
+            if (failOnce) {
+              failOnce = false;
+              throw new Deno.errors.PermissionDenied(
+                "fixture journal directory fsync",
+              );
+            }
+            sync();
+            successes++;
+          };
+        }
+        return fd;
+      };
+      try {
+        if (fail) {
+          assertThrows(
+            () => f.transaction.commit(staged.meta, staged.parts, f.lease),
+            IdentityTransactionUnavailable,
+            unavailable,
+          );
+          assertEquals([syncs, successes], [1, 0]);
+          held();
+          assertThrows(
+            f.transaction.assertReady,
+            IdentityTransactionUnavailable,
+            unavailable,
+          );
+          f.transaction.recover(recovery.authority);
+        } else {
+          assertEquals(
+            f.transaction.commit(staged.meta, staged.parts, f.lease).state,
+            "committed",
+          );
+        }
+        assertEquals([syncs, successes], [fail ? 2 : 1, 1]);
+        f.transaction.assertReady();
+        assertEquals(f.accounts.byLogin("alice"), staged.identity);
+        assertEquals(f.acl.capture().value.grants[staged.identity.id], "admin");
+      } finally {
+        Deno.openSync = open;
+      }
+    }));
+}
 
 for (
   const change of [
@@ -149,6 +225,7 @@ Deno.test("identity transaction: exact account/marker and creator ACL settle bef
     const events: unknown[] = [];
     const f = transactionContext(root, scope, (phase) => {
       events.push(phase);
+      if (phase === "staged-access" || phase === "staged-accounts") return;
       if (phase === "journal-unlinked") {
         assertThrows(
           () => Deno.statSync(`${root}/identity-transaction.json`),
@@ -175,12 +252,17 @@ Deno.test("identity transaction: exact account/marker and creator ACL settle bef
     const result = f.transaction.commit(staged.meta, staged.parts, f.lease);
     assertEquals(result.state, "committed");
     assertEquals(events, [
+      "staged-access",
+      "staged-accounts",
       "prepared",
       "decision-attempt",
       "decided",
+      "published-access",
+      "published-accounts",
       "installed",
       "retiring",
       "journal-unlinked",
+      "retired",
     ]);
     f.transaction.assertReady();
     assertEquals(f.accounts.capture().value, {
@@ -214,6 +296,7 @@ Deno.test("identity transaction: exact account/marker and creator ACL settle bef
       staged.identity.id,
     );
     assertEquals([...Deno.readDirSync(root)].map((e) => e.name).sort(), [
+      ".identity-scratch",
       "accounts.json",
       "sessions.json",
       "vault",
@@ -238,7 +321,11 @@ Deno.test("identity transaction: prepared rejection discards both without public
     assertStrictEquals(f.accounts.capture(), staged.before);
     assertEquals(f.acl.capture().persistence.raw, null);
     f.transaction.assertReady();
-    assertEquals([...Deno.readDirSync(root)].map((e) => e.name), ["vault"]);
+    assertEquals([...Deno.readDirSync(root)].map((e) => e.name).sort(), [
+      ".identity-scratch",
+      "vault",
+    ]);
+    assertEquals([...Deno.readDirSync(transactionScratch(root))], []);
     assertEquals([...Deno.readDirSync(`${root}/vault`)], []);
   }));
 
@@ -315,18 +402,22 @@ for (
           (saved.participants as { candidate: string }[])
             .map((participant) => participant.candidate);
         assertEquals(names(root), [
-          ...(phase === "decision-attempt" || phase === "cleanup-accounts"
-            ? [accounts]
-            : []),
+          ".identity-scratch",
           "identity-transaction.json",
           "vault",
         ]);
         assertEquals(
-          names(`${root}/vault`),
-          phase === "decision-attempt" || phase === "cleanup-access"
-            ? [access]
-            : [],
+          names(transactionScratch(root)),
+          [
+            ...(phase === "decision-attempt" || phase === "cleanup-accounts"
+              ? [accounts]
+              : []),
+            ...(phase === "decision-attempt" || phase === "cleanup-access"
+              ? [access]
+              : []),
+          ].sort(),
         );
+        assertEquals(names(`${root}/vault`), []);
       }
       const recovery = recoveryForRoot(root);
       scope.defer(() => recovery.close());
@@ -367,9 +458,16 @@ for (
       assertEquals(
         [...Deno.readDirSync(root)].map((e) => e.name).sort(),
         undecided
-          ? ["identity.lock", "sessions.json", "vault"]
-          : ["accounts.json", "identity.lock", "sessions.json", "vault"],
+          ? [".identity-scratch", "identity.lock", "sessions.json", "vault"]
+          : [
+            ".identity-scratch",
+            "accounts.json",
+            "identity.lock",
+            "sessions.json",
+            "vault",
+          ],
       );
+      assertEquals(names(transactionScratch(root)), []);
       if (undecided) assertEquals(names(`${root}/vault`), []);
     }));
 }

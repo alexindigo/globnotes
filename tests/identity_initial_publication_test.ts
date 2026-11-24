@@ -21,8 +21,11 @@ for (const role of ["accounts", "access"] as const) {
       assertEquals(Deno.readTextFileSync(file), "foreign winner");
       assertEquals(
         [...Deno.readDirSync(root)].map((e) => e.name).sort(),
-        role === "accounts" ? ["accounts.json", "vault"] : ["vault"],
+        role === "accounts"
+          ? [".identity-scratch", "accounts.json", "vault"]
+          : [".identity-scratch", "vault"],
       );
+      assertEquals([...Deno.readDirSync(`${root}/.identity-scratch`)], []);
       assertEquals(
         [...Deno.readDirSync(`${root}/vault`)].map((e) => e.name),
         role === "access" ? ["access.json"] : [],

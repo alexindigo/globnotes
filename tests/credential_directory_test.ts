@@ -87,7 +87,7 @@ Deno.test("credential import: recovery lock remains a parent through the actual 
     let staged = false;
     Deno.readTextFileSync = (file) => {
       const value = read(file);
-      if (String(file).startsWith(`${root}/.config-`)) {
+      if (String(file).startsWith(`${root}/.identity-scratch/.config-`)) {
         staged = true;
         owner.close();
       }

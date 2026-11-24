@@ -40,6 +40,7 @@ Deno.test("identity ACL: all named levels override, rather than maximize, Everyb
     const acl = new AclRepository(`${root}/vault`, VAULT_A, { accounts });
     assertEquals(acl.effectiveLevel(GUEST), "none");
     assertEquals([...Deno.readDirSync(root)].map((e) => e.name).sort(), [
+      ".identity-scratch",
       "accounts.json",
       "identity.lock",
     ]);
@@ -89,6 +90,7 @@ Deno.test("identity ACL: guest Admin, malformed grants, unknown account IDs and 
     }
     assertEquals(acl.capture(), before);
     assertEquals([...Deno.readDirSync(root)].map((e) => e.name).sort(), [
+      ".identity-scratch",
       "accounts.json",
       "identity.lock",
     ]);
@@ -102,6 +104,7 @@ Deno.test("identity ACL: creator/adopter preparation gives only that account Adm
     const prepared = prepareInitialAcl(VAULT_A, creator, "view");
     assertEquals(prepared.grants, { [creator.id]: "admin" });
     assertEquals([...Deno.readDirSync(root)].map((e) => e.name).sort(), [
+      ".identity-scratch",
       "accounts.json",
       "identity.lock",
     ]);

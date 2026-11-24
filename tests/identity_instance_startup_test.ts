@@ -21,7 +21,11 @@ import type { PluginManager } from "../server/plugins/manager.ts";
 import { fixturePasswordHash, GlobalConfig } from "./helpers/config.ts";
 import { testEnvironment } from "./helpers/environment.ts";
 import { identityFixture, UPDATE, VAULT_A } from "./helpers/identity.ts";
-import { transactionContext } from "./helpers/identity_transaction.ts";
+import {
+  stagedIdentityFile,
+  transactionContext,
+  transactionScratch,
+} from "./helpers/identity_transaction.ts";
 import {
   prepareFixtureInitialAccount,
   recoveryForRoot,
@@ -655,7 +659,6 @@ Deno.test("instance startup: a live close failure hands an unjournaled discard t
     const instanceRoot = config.resolved.instancePath;
     const instanceDirectory = Deno.realPathSync(instanceRoot);
     const journal = `${instanceDirectory}/identity-transaction.json`;
-    const accessDirectory = Deno.realPathSync(config.statePath);
     const access = `${config.statePath}/access.json`;
     const accounts = `${instanceRoot}/accounts.json`;
     const link = Deno.linkSync, remove = Deno.removeSync;
@@ -696,8 +699,7 @@ Deno.test("instance startup: a live close failure hands an unjournaled discard t
           try {
             Deno.linkSync = (from, to) => {
               if (to === journal) {
-                const [staged] = [...Deno.readDirSync(accessDirectory)];
-                candidate = `${accessDirectory}/${staged.name}`;
+                candidate = stagedIdentityFile(instanceDirectory, "grants");
                 throw new Error("prepared journal publication refused");
               }
               link(from, to);
@@ -765,14 +767,11 @@ Deno.test("instance startup: recovery of an abandoned staged group releases cand
   identityFixture(async (root, scope) => {
     const config = configuration(root);
     const joinRecovery = recoveryJoin(scope, config);
-    const paths = [config.resolved.instancePath, config.statePath];
+    const rootPath = config.resolved.instancePath;
+    const scratch = transactionScratch(rootPath);
     const candidates = () =>
-      paths.flatMap((dir) =>
-        [...Deno.readDirSync(dir)].filter((entry) =>
-          entry.name.startsWith(".config-")
-        )
-          .map((entry) => `${dir}/${entry.name}`)
-      );
+      [...Deno.readDirSync(scratch)]
+        .map((entry) => `${scratch}/${entry.name}`);
     await assertRejects(
       () =>
         fixtureScope(async (live) => {
@@ -800,7 +799,8 @@ Deno.test("instance startup: recovery of an abandoned staged group releases cand
       IdentityTransactionUnavailable,
       "Identity publication requires recovery; no partial state is available.",
     );
-    const [accountCandidate, accessCandidate] = candidates();
+    const accountCandidate = stagedIdentityFile(rootPath, "accounts");
+    const accessCandidate = stagedIdentityFile(rootPath, "grants");
     const physicalAccessCandidate = Deno.realPathSync(accessCandidate);
     const remove = Deno.removeSync;
     const refusal = new Error("staged access candidate could not be removed");

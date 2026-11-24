@@ -45,6 +45,7 @@ Deno.test("identity declarations: missing login stays pending; the eventual acco
     assertEquals(acl.declaredAdmin.pending, false);
     assertEquals(acl.effectiveLevel(principal(ACCOUNT_A)), "admin");
     assertEquals([...Deno.readDirSync(root)].map((e) => e.name).sort(), [
+      ".identity-scratch",
       "accounts.json",
       "identity.lock",
     ]);

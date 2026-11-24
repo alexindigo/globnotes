@@ -355,6 +355,7 @@ export const PREPARATION_OWNERSHIP: OwnershipRules = {
       "tests/credential_bootstrap_preparation_test.ts",
     ],
     [OFFLINE_RECOVERY]: [
+      "server/auth/bootstrap.ts",
       "server/auth/transaction.ts",
       "server/auth/cli.ts",
       "server/auth/instance.ts",
@@ -663,6 +664,8 @@ export const RECORD_MODULE_RULES = {
   "jsr:@std/fs@^1.0.20": [],
   "jsr:/@std/fs@^1.0.20/copy": [],
   [RECORD_CHANNEL]: [
+    "tests/helpers/identity_crash_child.ts",
+    "tests/identity_races_test.ts",
     "tests/identity_transaction_test.ts",
     "tests/recorded_publication_set_test.ts",
     SYNC_CONTROL,

@@ -41,9 +41,13 @@ Deno.test("single-vault binding: fresh identity persists without accounts or ACL
     );
     assertEquals(Object.keys(binding).sort(), ["createdAt", "id", "version"]);
     assertEquals(Object.isFrozen(binding), true);
-    assertEquals([...Deno.readDirSync(`${root}/instance`)].map((e) => e.name), [
-      "single-vault.json",
-    ]);
+    assertEquals(
+      [...Deno.readDirSync(`${root}/instance`)].map((e) => e.name).sort(),
+      [
+        ".identity-scratch",
+        "single-vault.json",
+      ],
+    );
     assertEquals([...Deno.readDirSync(`${root}/vault`)], []);
     assertEquals(
       Deno.statSync(`${root}/instance/single-vault.json`).mode! & 0o777,

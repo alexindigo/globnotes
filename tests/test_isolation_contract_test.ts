@@ -244,6 +244,18 @@ const STATE_WRITES_ALLOWED: NonNullable<Rule["allowed"]> = [
   },
   {
     file: "server/config/file_store.ts",
+    line: "Deno.removeSync(path.join(location, name));",
+    reason:
+      "retire orphan candidates in reserved instance scratch under recovery ownership",
+  },
+  {
+    file: "server/config/file_store.ts",
+    line: "Deno.mkdirSync(directory.location, { mode: 0o700 });",
+    reason:
+      "create the private instance staging directory for identity records",
+  },
+  {
+    file: "server/config/file_store.ts",
     line: "Deno.removeSync(temporary);",
     reason: "stored configuration in the state directory",
   },

@@ -83,7 +83,7 @@ Deno.test("credential commands: storage validation retirement reaches the actual
     let staged = false;
     Deno.readTextFileSync = (file) => {
       const value = read(file);
-      if (String(file).startsWith(`${f.root}/.config-`)) {
+      if (String(file).startsWith(`${f.root}/.identity-scratch/.config-`)) {
         staged = true;
         f.retire();
       }
@@ -1280,7 +1280,7 @@ for (const boundary of ["domain retirement", "abort"] as const) {
       let staged = false;
       Deno.writeTextFileSync = (file, data, options) => {
         write(file, data, options);
-        if (String(file).startsWith(`${f.root}/.config-`)) {
+        if (String(file).startsWith(`${f.root}/.identity-scratch/.config-`)) {
           staged = true;
           if (boundary === "abort") abort.abort();
           else f.retire();

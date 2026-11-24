@@ -111,7 +111,7 @@ for (const fresh of [false, true]) {
           next.slice(publication + 1).filter((e) => e.kind === "directory").map(
             (e) => e.file,
           ),
-          chain(directory),
+          [`${directory}/.identity-scratch`, ...chain(directory)],
         );
       });
       assertEquals(repo.initialized, true);
