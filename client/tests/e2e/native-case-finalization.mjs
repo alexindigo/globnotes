@@ -71,6 +71,18 @@ async function releaseNativeCase(report, cleanup) {
   return await scope.releaseAll();
 }
 
+/** Artifact failures do not become the primary case failure. */
+export async function runWithNativeDiagnostics(run, diagnostics, recordFailures) {
+  try { return await run(); }
+  catch (error) {
+    const entries = Object.entries(diagnostics);
+    const results = await Promise.allSettled(entries.map(async ([, collect]) => collect()));
+    recordFailures(error, results.flatMap((result, i) => result.status === "rejected"
+      ? [{ artifact: entries[i][0], error: String(result.reason) }] : []));
+    throw error;
+  }
+}
+
 // Compatibility entry: callers retain their existing retention decisions and
 // rethrow their case error when finalization succeeds. The core owns all release.
 /** @param {{ report?: () => unknown, cleanup?: (() => unknown)[], error?: unknown }} [options] */

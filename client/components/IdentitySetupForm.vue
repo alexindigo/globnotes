@@ -12,7 +12,7 @@
           <SettingRow id="setup-login" label="Login name"><TextInput id="setup-login" variant="field" :model-value="state.username" autocomplete="username" required @update:model-value="controller.setField('username', $event)" /></SettingRow>
           <SettingRow id="setup-password" label="Password"><PasswordField id="setup-password" :model-value="state.password" autocomplete="new-password" required @update:model-value="controller.setField('password', $event)" /></SettingRow>
         </div>
-        <SettingRow id="setup-authenticator" label="Use an authenticator" help="Optional: sign in with your password and a code." short><template #default="row"><Toggle :id="row.id" :is-on="state.totpEnabled" :aria-labelledby="row.labelledby" @click="controller.toggleAuthenticator" /></template></SettingRow>
+        <SettingRow id="setup-authenticator" label="Use an authenticator" help="Optional: sign in with your password and a code." paired><template #default="row"><Toggle :id="row.id" :is-on="state.totpEnabled" :aria-labelledby="row.labelledby" :aria-describedby="row.describedby" @click="controller.toggleAuthenticator" /></template></SettingRow>
         <AuthenticatorEnrollment v-if="state.totpEnabled" :state="state.enrollment" :code="state.totpCode" code-id="setup-authenticator-code" :copy-key="controller.copyKey" @update:code="controller.setField('totpCode', $event)" />
       </fieldset>
     </div>
@@ -36,6 +36,7 @@ const state = computed(() => props.controller.state);
 .identity-setup { min-height:100%; font-size:14px; }
 .setup-columns { display:grid; grid-template-columns:288px minmax(0,1fr); gap:24px; flex:1; }
 .setup-visibility { border-right:1px solid rgb(var(--theme-border)); padding-right:24px; }
+.setup-visibility > p { font-size:13px; }
 .setup-choice { display:grid; grid-template-columns:20px minmax(0,1fr); align-items:start; gap:8px; margin-bottom:8px; border:1px solid rgb(var(--theme-border)); border-radius:4px; padding:12px; }
 .setup-choice input { margin-top:4px; accent-color:rgb(var(--theme-brand)); }
 .setup-choice-on { border-color:rgb(var(--theme-brand)); background:rgb(var(--theme-background-elevated)); }

@@ -48,7 +48,7 @@ export function createIdentityRouteGuard({ status, credentials, session = () => 
     const current = admitted.config;
     if (fragmentOnly && (current.setupRequired || current.principal?.passwordChangeRequired || !current.capabilities.canRead)) return false;
     if (to.name === "account") return current.capabilities.canManageOwnAccount ? allow() : signIn(to);
-    if (current.setupRequired) return to.name === "setup" ? allow() : { name: "setup" };
+    if (current.setupRequired) return to.name === "setup" ? allow() : { name: "setup", query: { redirect: to.fullPath } };
     if (to.name === "setup") return { name: "home" };
     if (current.principal?.passwordChangeRequired) return { name: "account" };
     if (to.name === "new" && current.capabilities.canRead && !canCreateNote(current)) return { name: "home" };

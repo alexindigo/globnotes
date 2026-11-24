@@ -7,7 +7,7 @@ import { createIdentityNoteIndex } from "./noteIndex.js";
 import { createIdentityPluginRuntime } from "./pluginRuntime.js";
 import { createVaultChanges } from "./vaultChanges.js";
 import { createOwnershipScope } from "../shared/ownership.js";
-import { hasUnsavedWork, resolveParticipants } from "./sessionActions.js";
+import { hasUnsavedWork, resolveParticipants, resolveParticipantSettlement } from "./sessionActions.js";
 import { getToastOptions } from "./helpers.js";
 import { connectionLifetime } from "./connectionLifetime.js";
 import { createIdentityLoginState } from "./loginFlow.js";
@@ -20,7 +20,7 @@ export const IDENTITY_APPLICATION = Symbol("identity application");
  * transport, route or active application. All workflows stay in plain modules. */
 export function createIdentityApplication({ config, setConfig, tokens, transport, store,
   navigate, toast, loaded = () => {}, failed = () => {}, outage = () => {}, currentRoute = () => null,
-  reauthenticate, resolve = resolveParticipants, applyBrand,
+  reauthenticate, resolve = resolveParticipants, settle = resolve === resolveParticipants ? resolveParticipantSettlement : resolve, applyBrand,
   index: indexAdapters, runtime: runtimeAdapters, changes: changesAdapters,
   setup: setupAdapters, account, access, confirmDeparture, setSettingsVisible = () => {} } = {}) {
   const custody = createOwnershipScope(), signInVisible = ref(false);
@@ -44,11 +44,27 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
   custody.defer(async () => { const report = await changes.dispose(); if (report.errors.length) throw new AggregateError(report.errors, "Vault changes cleanup failed"); });
   const setup = createIdentitySetupFormState({ ...setupAdapters,
     beforeCommit: async () => await resolve("finishing setup") === "proceed",
-    completed: async result => {
-      const accepted = await session.signIn(result.access_token, { login: setup.state.username });
-      if (accepted?.current()) await navigate({ name: "home" });
+    captureHandoff({ username, everybody }) {
+      const route = currentRoute();
+      const redirect = route?.name === "setup" ? route.query?.redirect : null;
+      return Object.freeze({ username, everybody,
+        redirect: typeof redirect === "string" && /^\/(?![\\/])/.test(redirect) ? redirect : null,
+        current: () => currentRoute() === route });
     },
-    signIn: async message => { toast.add(getToastOptions(message, "Sign in", "info")); await navigate({ name: "login" }); },
+    completed: async (result, { username, everybody, redirect, current }) => {
+      const accepted = await session.signIn(result.access_token, { login: username });
+      if (!accepted?.current() || !current()) return;
+      const failure = await navigate(redirect ?? { name: "home" });
+      if (!failure && accepted.current()) {
+        const access = { edit: "Everybody else can view and edit this vault.", view: "Everybody else can view this vault.", none: "Everybody else has no access to this vault." };
+        toast.add(getToastOptions(`Signed in as ${accepted.principal.login}. ${access[everybody]}`, "Setup finished", "success"));
+      }
+    },
+    signIn: async (message, { redirect, current }) => {
+      if (!current()) return;
+      const failure = await navigate({ name: "login", ...(redirect ? { query: { redirect } } : {}) });
+      if (!failure) toast.add(getToastOptions(message, "Sign in", "info"));
+    },
   });
   custody.defer(async () => { (await setup.dispose()).throwIfFailed(); });
   return Object.freeze({ session, setup, index, runtime, changes,
@@ -60,7 +76,7 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
     },
     createSettings() {
       custody.assertCurrent();
-      const controllers = createIdentitySettingsControllers({ session, config, navigate, toast, account, access, confirmDeparture, resolve });
+      const controllers = createIdentitySettingsControllers({ session, config, navigate, toast, account, access, confirmDeparture, resolve: settle });
       custody.defer(async () => { (await controllers.dispose()).throwIfFailed(); }); return controllers;
     },
     createAccountPage() {

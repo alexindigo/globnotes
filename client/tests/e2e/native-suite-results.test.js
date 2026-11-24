@@ -8,7 +8,7 @@ import { MATRIX_CASES, nativeMatrixSelection, parseFixtureArguments } from "./na
 describe("native suite child result ownership", () => {
   it("keeps every authenticator fixture and its held-boundary proof in CI", () => {
     const cases = FILE_CASES["client/tests/e2e/native-totp-fixture.mjs"];
-    expect(cases).toEqual(["setup-totp-desktop", "plugin-review-repairs---variant-access-conflict",
+    expect(cases).toEqual(["setup-totp-desktop", "identity-session-native", "identity-account-native", "plugin-review-repairs---variant-access-conflict",
       ...["totp-in-place", "current-totp-password", "replace-authenticator", "protected-current-totp-geometry"].map(label => `access-settings---variant-${label}`)]);
     expect(cases.every(name => SELECTION.some(item => caseName(item) === name))).toBe(true);
     expect(NATIVE_HELPERS["native-totp-fixture.mjs"]).toContain("authenticator");
@@ -55,7 +55,13 @@ describe("native suite child result ownership", () => {
     }
   });
   it("uses the canonical complete fixture inventory for native scheduling and CLI admission", () => {
-    expect(SELECTION).toHaveLength(129);
+    const identity = ["identity-session-native", "identity-account-native", "identity-access-native"];
+    expect(selectCases(identity.join(","))).toEqual([
+      ["native-ownership-control"], ["native-actions-control"], ...identity.map(name => [name]),
+    ]);
+    expect(FILE_CASES["client/tests/e2e/identity-fixture.mjs"]).toEqual(identity);
+    expect(identity.filter(name => Object.hasOwn(SERIAL_CASES, name))).toEqual(["identity-account-native"]);
+    for (const name of identity) expect(nativeChildArguments(name, [], "/owned")).toEqual(["--artifacts", "/owned/consumers"]);
     for (const [driver, cases] of Object.entries(MATRIX_CASES)) {
       const selection = nativeMatrixSelection(driver);
       expect(selection[0]).toEqual([driver]);

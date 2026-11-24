@@ -28,7 +28,8 @@ async function assertAccountPaneGeometry(session){
     const fields=[...form.querySelectorAll('input')].map(input=>{const control=input.closest('.password-field')??input,r=control.getBoundingClientRect(),box=control.parentElement.getBoundingClientRect(),label=page.querySelector('label[for="'+input.id+'"]');return {id:input.id,left:r.left,right:r.right,width:r.width,laneLeft:box.left,laneRight:box.right,label:!!label,visible:!!r.width};});
     return {viewport:innerWidth,paneLeft:paneBox.left,paneRight:paneBox.right,pageLeft:pageBox.left,pageRight:pageBox.right,rows,fields,overflow:page.scrollWidth-page.clientWidth};
   })()`);
-  if(Math.abs(value.pageLeft-value.paneLeft)>.5||Math.abs(value.pageRight-value.paneRight)>.5||value.rows.length!==2||value.rows.some(row=>Math.abs(row.left-value.paneLeft)>.5||Math.abs(row.right-value.paneRight)>.5)||value.fields.length<3||value.fields.some(field=>!field.label||!field.visible||Math.abs(field.left-field.laneLeft)>.5||Math.abs(field.right-field.laneRight)>.5||field.left<value.paneLeft-.5||field.right>value.paneRight+.5)||value.overflow>1)throw Error('Account form lanes: '+JSON.stringify(value));
+  const expectedRight=Math.min(value.paneRight,value.paneLeft+672);
+  if(Math.abs(value.pageLeft-value.paneLeft)>.5||Math.abs(value.pageRight-expectedRight)>.5||value.rows.length!==2||value.rows.some(row=>Math.abs(row.left-value.pageLeft)>.5||Math.abs(row.right-value.pageRight)>.5)||value.fields.length<3||value.fields.some(field=>!field.label||!field.visible||Math.abs(field.left-field.laneLeft)>.5||Math.abs(field.right-field.laneRight)>.5||field.left<value.pageLeft-.5||field.right>value.pageRight+.5)||value.overflow>1)throw Error('Account form lanes: '+JSON.stringify(value));
   return {...value,headerGeometry};
 }
 
@@ -39,7 +40,8 @@ async function assertAccessPaneGeometry(session){
     const content=el=>{const r=el.getBoundingClientRect(),s=getComputedStyle(el);return {left:r.left+parseFloat(s.borderLeftWidth)+parseFloat(s.paddingLeft),right:r.right-parseFloat(s.borderRightWidth)-parseFloat(s.paddingRight)-(el.offsetWidth-el.clientWidth-parseFloat(s.borderLeftWidth)-parseFloat(s.borderRightWidth))};};
     const p=content(pane),q=content(page);return {viewport:innerWidth,paneLeft:p.left,paneRight:p.right,pageLeft:q.left,pageRight:q.right,overflow:page.scrollWidth-page.clientWidth,rows:[...list.querySelectorAll('.access-row')].map(row=>{const r=row.getBoundingClientRect(),field=row.querySelector('.setting-row'),f=field.getBoundingClientRect(),s=row.querySelector('select'),c=s?.getBoundingClientRect();return {left:r.left,right:r.right,label:field.querySelector('.setting-row-label').textContent.trim(),contained:f.left>=r.left&&f.right<=r.right,selectContained:!c||c.left>=f.left&&c.right<=f.right,everybody:row.hasAttribute('data-everybody-row'),levels:s?[...s.options].map(option=>JSON.parse(option.value)):[]};})};
   })()`);
-  if(Math.abs(value.pageLeft-value.paneLeft)>.5||Math.abs(value.pageRight-value.paneRight)>.5||value.rows.length<2||value.rows.some(row=>Math.abs(row.left-value.paneLeft)>.5||Math.abs(row.right-value.paneRight)>.5||!row.contained||!row.selectContained)||!value.rows.at(-1).everybody||value.rows.at(-1).levels.includes('admin')||value.overflow>1)throw Error('Access list lanes: '+JSON.stringify(value));
+  const expectedRight=Math.min(value.paneRight,value.paneLeft+672);
+  if(Math.abs(value.pageLeft-value.paneLeft)>.5||Math.abs(value.pageRight-expectedRight)>.5||value.rows.length<2||value.rows.some(row=>Math.abs(row.left-value.pageLeft)>.5||Math.abs(row.right-value.pageRight)>.5||!row.contained||!row.selectContained)||!value.rows.at(-1).everybody||value.rows.at(-1).levels.includes('admin')||value.overflow>1)throw Error('Access list lanes: '+JSON.stringify(value));
   return {...value,headerGeometry};
 }
 

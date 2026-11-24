@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: LGPL-3.0-only -->
 <template>
-  <SettingRow :id="id || `settings-field-${field.key}`" :label="field.label" :as="presentation.valueOnly ? 'value' : 'control'" :help="field.description" :error="error" :pin="pin || presentation.pin" :short="presentation.short" :form="form" :class="{'settings-field-form':form}">
+  <SettingRow :id="id || `settings-field-${field.key}`" :label="field.label" :emphasized="field.emphasized" :paired="field.paired" :as="presentation.valueOnly ? 'value' : 'control'" :help="field.description" :error="error" :pin="pin || presentation.pin" :short="presentation.short" :form="form" :class="{'settings-field-form':form}">
     <template v-if="field.type === 'slider' && !presentation.valueOnly" #value><output :for="id || `settings-field-${field.key}`">{{ value }}</output></template>
     <template #default="{ id, labelledby, describedby, invalid }">
       <span v-if="presentation.valueOnly" :id="id" :aria-labelledby="labelledby" :aria-describedby="describedby" class="settings-text" :class="{'settings-field-multiline-value':field.type==='textarea'}">{{ presentation.display }}</span>
@@ -41,7 +41,7 @@ const { edit, commit, change, toggle, select, enter } = createSettingsFieldInten
 </script>
 <style scoped>
 .settings-field-input { min-width:0; max-width:100%; border:1px solid rgb(var(--theme-border)); border-radius:0.25rem; padding:0.375rem 0.5rem; background:rgb(var(--theme-background)); color:rgb(var(--theme-text)); font-size:14px; accent-color:rgb(var(--theme-brand)); }
-.settings-field-select { display:grid; grid-template-columns:minmax(0,1fr) 2.75rem; align-items:center; min-width:0; max-width:24rem; }
+.settings-field-select { display:grid; grid-template-columns:minmax(0,1fr) 2.75rem; align-items:center; min-width:0; width:var(--settings-select-width,auto); max-width:min(24rem,100%); }
 .settings-field-select select { grid-area:1 / 1 / 2 / -1; width:100%; min-height:2.75rem; appearance:none; padding-inline:0.75rem 2.75rem; }
 .settings-field-select-icon { grid-area:1 / 2; display:grid; place-items:center; width:2.75rem; aspect-ratio:1; pointer-events:none; }
 .settings-field-text { display:flex; flex-wrap:wrap; align-items:stretch; gap:1rem; min-width:0; max-width:24rem; }

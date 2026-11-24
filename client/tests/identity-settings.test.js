@@ -44,6 +44,21 @@ it.each([[AccountSettings, "account"], [AccessSettings, "access"]])("clean repla
   await wrapper.setProps({ controller: f.controllers[kind] });
   expect([wrapper.text().includes("alice"), wrapper.text().includes("bob")]).toEqual([false, true]);
 });
+it("an authority refresh during account creation does not lose the confirmed success notice", async () => {
+  const response = Promise.withResolvers(), started = Promise.withResolvers();
+  const f = fixture();
+  f.access.createAccount.mockImplementation(request => { started.resolve(request); return response.promise; });
+  const access = f.controllers.access;
+  await access.load(); await access.openDialog("create");
+  access.setField("login", "jordan"); access.setField("temporaryPassword", "temporary");
+  const creation = access.submitDialog();
+  const { operationId } = await started.promise;
+  f.config.value = configFor("alice", 1);
+  expect(f.controllers.access).toBe(access);
+  response.resolve({ committed: true, operationId, accountId: "jordan" });
+  expect(await creation).toBe(true);
+  expect(f.toast.add.mock.calls).toEqual([[expect.objectContaining({ summary: "Account created and added", detail: "jordan can edit this vault after choosing a password." })]]);
+});
 it("clean full-identity replacement fences the original held Account read", async () => {
   const f = fixture(), old = f.controllers.account; let hold;
   f.account.read.mockImplementationOnce(async () => { await hold(); return accountView("obsolete"); });
@@ -251,29 +266,75 @@ it.each(["review", "save"])("a late branding %s cannot apply to a replacement ac
     expect([brand.brandSnapshot().name, brand.brandSnapshot().dirty, applyBrand.mock.calls]).toEqual([stale.name, true, []]);
   });
 });
-it("prepared application hands setup to the accepted account and reader catalog, without a manifest request", async () => {
+it.each([[null, { name: "home" }], ["/Welcome#heading", "/Welcome#heading"], ["//other.test", { name: "home" }]])("prepared setup opens its authorized destination %s and the reader catalog", async (redirect, target) => {
   const config = ref({ ...configFor(null), setupRequired: true, principal: { kind: "guest" }, sessionGeneration: "guest", capabilities: { canRead: false } });
   let token = null;
   const read = vi.fn(async path => path === "note-index" ? [] : ({ plugins: [{ id: "on", name: "On", enabled: true, version: "1", client: { editor: true }, manifest: "private" }, { id: "off", enabled: false }] }));
   const submit = vi.fn(async () => ({ access_token: "alice-token" })), navigate = vi.fn();
+  const route = redirect ? { name: "setup", query: { redirect } } : null;
   const app = createIdentityApplication({ config: () => config.value, setConfig: value => { config.value = value; },
     tokens: { getStoredToken: () => token, storeToken: value => { token = value; } },
     transport: { read, getConfig: async () => configFor(), openPluginHostEvents: async () => () => {}, openVaultChanges: async () => () => {} },
     store: { notePaths: [], noteMeta: [], recentlyOpened: [] }, index: { subscribeAction: () => () => {}, subscribeChanges: () => () => {} },
     runtime: { createSdk: () => ({}), importModule: async () => ({}), removeOwner() {} },
-    setup: { submit }, navigate, toast: { add() {} }, applyBrand() {}, resolve: async () => "proceed" }); closes.push(app.dispose);
+    setup: { submit }, navigate, currentRoute: () => route,
+    toast: { add() {} }, applyBrand() {}, resolve: async () => "proceed" }); closes.push(app.dispose);
   expect(read.mock.calls).toEqual([]); app.session.adopt(config.value);
   app.setup.setField("username", "alice"); app.setup.setField("password", "password"); app.setup.setField("everybody", "none");
   expect(await app.setup.finish()).toBe(true);
-  expect([token, app.session.state.valid, navigate.mock.calls, app.setup.state.password]).toEqual(["alice-token", true, [[{ name: "home" }]], ""]);
+  expect([token, app.session.state.valid, navigate.mock.calls, app.setup.state.password]).toEqual(["alice-token", true, [[target]], ""]);
   expect(submit.mock.calls.map(([payload]) => [payload.username, payload.password, payload.everybody])).toEqual([["alice", "password", "none"]]);
   expect(await app.readerPlugins()).toEqual([{ id: "on", name: "On", version: "1", client: { editor: true } }]);
   expect(read.mock.calls).toEqual([["plugin-host"], ["note-index"], ["plugin-host"]]);
-  expect([app.state.configReady, app.state.hasLiveConfig, app.state.noteShell]).toEqual([true, true, true]);
+  expect([app.state.configReady, app.state.hasLiveConfig, app.state.noteShell]).toEqual([true, true, !redirect]);
   const accepted = config.value;
   expect(app.session.acceptToken("replacement-token", false)).toBe(true);
   expect([app.state.configReady, app.state.hasLiveConfig, app.state.noteShell, config.value]).toEqual([true, false, false, accepted]);
   expect(await app.readerPlugins()).toEqual([]);
   expect(read.mock.calls).toEqual([["plugin-host"], ["note-index"], ["plugin-host"]]);
   const closing = app.dispose(); expect(app.dispose()).toBe(closing); expect((await closing).errors).toEqual([]);
+});
+it.each([["/Welcome?source=local#heading", { redirect: "/Welcome?source=local#heading" }], ["//other.test", undefined]])("lost setup sends only a validated destination to sign-in (%s)", async (redirect, query) => {
+  const config = ref({ ...configFor(null), setupRequired: true }), navigate = vi.fn();
+  const submit = vi.fn(async () => { throw Error("reply lost"); });
+  const status = vi.fn(async () => ({ setupRequired: false }));
+  const route = { name: "setup", query: { redirect } };
+  const app = createIdentityApplication({ config: () => config.value, setConfig: value => { config.value = value; },
+    tokens: { getStoredToken: () => null }, transport: {}, store: { notePaths: [], noteMeta: [], recentlyOpened: [] },
+    toast: { add() {} }, setup: { submit, readStatus: status }, navigate, currentRoute: () => route,
+    resolve: async () => "proceed" });
+  closes.push(app.dispose);
+  app.setup.setField("username", "alice"); app.setup.setField("password", "fixture-password");
+  expect(await app.setup.finish()).toBe(false);
+  expect([submit.mock.calls.length, status.mock.calls.length, navigate.mock.calls]).toEqual([1, 1, [[{ name: "login", ...(query ? { query } : {}) }]]]);
+});
+
+it.each(["ack-config", "ack-post", "lost-reply"])("setup settlement cannot navigate from a retired route (%s)", async stage => {
+  const config = ref({ ...configFor(null), setupRequired: true });
+  let route = { name: "setup", fullPath: "/_/setup?redirect=/Original", query: { redirect: "/Original" } }, token = null;
+  const navigate = vi.fn(), toast = { add: vi.fn() };
+  let hold;
+  const submit = vi.fn(async () => {
+    if (stage !== "ack-config") await hold();
+    if (stage === "lost-reply") throw Error("reply lost");
+    return { access_token: "alice-token" };
+  });
+  const status = vi.fn(async () => ({ setupRequired: false }));
+  const app = createIdentityApplication({ config: () => config.value, setConfig: value => { config.value = value; },
+    tokens: { getStoredToken: () => token, storeToken: value => { token = value; } },
+    transport: identityFixtureIO({ getConfig: async () => { if (stage === "ack-config") await hold(); return configFor(); } }),
+    store: { notePaths: [], noteMeta: [], recentlyOpened: [] }, setup: { submit, readStatus: status },
+    navigate, currentRoute: () => route, toast, applyBrand() {}, resolve: async () => "proceed" });
+  closes.push(app.dispose);
+  app.session.adopt(config.value);
+  app.setup.setField("username", "alice"); app.setup.setField("password", "fixture-password");
+  await heldOperation(controlled(`setup ${stage}`, app.setup), boundary => {
+    hold = boundary; return app.setup.finish();
+  }, async operation => {
+    await operation.reached();
+    route = { name: "login", fullPath: "/_/login?redirect=/Replacement", query: { redirect: "/Replacement" } };
+    expect(await operation.result()).toBe(stage !== "lost-reply");
+    expect([app.setup.state.password, navigate.mock.calls, toast.add.mock.calls]).toEqual(["", [], []]);
+    expect(status).toHaveBeenCalledTimes(stage === "lost-reply" ? 1 : 0);
+  });
 });

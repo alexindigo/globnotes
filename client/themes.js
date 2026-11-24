@@ -6,7 +6,7 @@ import { publish, TOPICS } from "./bus/index.js";
 // don't define themselves.
 
 export const GLOBNOTES_LIGHT = {
-  brand: "#0284c7",
+  brand: "#38bdf8",
   warning: "#92400e",
   success: "#047857",
   danger: "#be123c",

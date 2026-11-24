@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: LGPL-3.0-only -->
 <template>
   <Modal :model-value="true" name="setup" anchor="viewport-center" trap-focus
-    labelledby="identity-setup-title" :close-handler-override="keepOpen" class="!w-full !max-w-[760px] p-6">
+    labelledby="identity-setup-title" :close-handler-override="keepOpen" class="!w-[calc(100%-2rem)] !max-w-screen-lg p-6">
     <IdentitySetupForm :controller="setup" />
   </Modal>
 </template>

@@ -1,4 +1,5 @@
 // Real layout/paint/focus consumers replacing CSS spelling and DOM anatomy pins.
+import { showSidebar } from './sidebar-navigation-native.mjs';
 import { runCase } from "./legacy-fixture.mjs";
 import { assert } from "./test-outcomes.mjs";
 import { visibleElement } from "./native-actions.mjs";
@@ -25,10 +26,10 @@ export async function exercise(f) {
     assert(logo.name.width > 0 && logo.image.width > 0 && logo.centerDelta <= 0.5 && logo.sameRow && logo.contained, "Logo lockup lost its aligned contained row");
      const cta = await f.page.poll("(()=>{const button=[...document.querySelectorAll('button')].find(el=>el.textContent.trim()==='Create new note');if(!button)return false;const r=button.getBoundingClientRect(),parent=button.parentElement.getBoundingClientRect(),style=getComputedStyle(button);return{rect:r.toJSON(),parent:parent.toJSON(),background:style.backgroundColor,color:style.color,paintOrder:style.paintOrder,stroke:style.webkitTextStrokeWidth,strokeColor:style.webkitTextStrokeColor,weight:style.fontWeight};})()");
     assert(cta.rect.width > 0 && Math.abs(cta.rect.width - cta.parent.width) <= 0.5 && cta.color === "rgb(255, 255, 255)" && cta.paintOrder.includes("stroke") && parseFloat(cta.stroke)===1.5 && cta.strokeColor==='rgb(75, 85, 99)' && cta.weight==='600', "CTA painted/width contract failed");
-    const brand = mode === "light" ? "rgb(2, 132, 199)" : "rgb(56, 189, 248)";
+    const brand = "rgb(56, 189, 248)";
     assert(cta.background === brand, "CTA did not consume theme brand");
     await f.page.screenshot(f.directory + `/home-${width}-${height}-dpr${dpr}-${mode}.png`);
-    await f.page.click('[title="Open sidebar"]'); await f.page.click('[aria-label="Settings"]');
+    await showSidebar(f.page); await f.page.click('[aria-label="Settings"]');
     await f.page.poll("!!document.querySelector('#settings-modal-title')"); await settled(f.page);
      const dialog = await f.page.read('[data-modal-top=true] [role=dialog]', "(()=>{const el=document.querySelector('[data-modal-top=true] [role=dialog]'),r=el.getBoundingClientRect();return{rect:r.toJSON(),contained:r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,center:Math.abs(r.x+r.width/2-innerWidth/2),overflow:el.scrollWidth-el.clientWidth};})()");
     assert(dialog.contained && dialog.center <= 0.5 && dialog.overflow <= 1, "Centered modal escaped the viewport");

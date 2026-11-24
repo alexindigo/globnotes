@@ -7,7 +7,8 @@
  * every participant BEFORE credentials clear or access changes. */
 
 const participants = new Map();
-let resolution = null;
+let handoff = null;
+const cancelled = Object.freeze({ outcome: "cancel", saved: false, discarded: false });
 
 export function registerSessionParticipant(id, callbacks) {
   participants.get(id)?.abandon();
@@ -31,9 +32,8 @@ export function registerSessionParticipant(id, callbacks) {
 /** Resolve one participant: "save" | "discard" | "cancel" — the
  * participant's own UI decides (its confirmation modal); cancel aborts
  * the whole handoff and preserves credentials and work. */
-async function collectAndResolve(action) {
+async function collectAndResolve(action, admitted) {
   const decisions = [];
-  const admitted = [...participants.entries()];
   const current = (id, entry) => entry.active && participants.get(id) === entry;
   for (const [id, entry] of admitted) {
     if (!current(id, entry)) return "cancel";
@@ -68,14 +68,22 @@ async function collectAndResolve(action) {
     if (entry.callbacks.settlePending && await Promise.race([entry.callbacks.settlePending(action), entry.abandoned.then(() => false)]) !== true) return "cancel";
     if (entry.callbacks.settlePending && entry.callbacks.hasUnsavedChanges?.()) return "cancel";
   }
-  return "proceed";
+  return Object.freeze({ outcome: "proceed", saved: decisions.some(({ decision }) => decision === "save"),
+    discarded: decisions.some(({ decision }) => decision === "discard") });
 }
 
-export function resolveParticipants(action) {
-  if (resolution) return resolution;
-  resolution = collectAndResolve(action).catch(() => "cancel").finally(() => { resolution = null; });
-  return resolution;
+function resolveHandoff(action) {
+  if (handoff) return handoff;
+  const admitted = [...participants.entries()];
+  const settled = Promise.resolve().then(() => collectAndResolve(action, admitted))
+    .then(result => result === "cancel" ? cancelled : result, () => cancelled)
+    .finally(() => { handoff = null; });
+  handoff = { settled, decision: settled.then(result => result.outcome) };
+  return handoff;
 }
+
+export const resolveParticipants = action => resolveHandoff(action).decision;
+export const resolveParticipantSettlement = action => resolveHandoff(action).settled;
 
 /** True when any participant reports unsaved work. */
 export function hasUnsavedWork() {

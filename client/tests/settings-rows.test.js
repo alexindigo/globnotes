@@ -82,4 +82,10 @@ describe('shared settings rows', () => {
     expect(wrapper.get('[data-settings-select] [data-select-icon]').exists()).toBe(true);
     await wrapper.get('select').setValue('2');expect(wrapper.emitted('edit')).toEqual([[{key:'choice',raw:2}]]);
   });
+  it('keeps a paired label and helper in one copy lane beside the shared select control',()=>{
+    const wrapper=mount(SettingsField,{props:{id:'paired-access',field:{key:'access',label:'Alex',description:'You',emphasized:true,paired:true,type:'select',options:[{label:'Admin',value:'admin'}]},value:'admin'}});
+    expect(wrapper.classes()).toContain('setting-row-paired');
+    expect(wrapper.get('.setting-row-copy').text()).toContain('AlexYou');expect(wrapper.find('.setting-row-copy select').exists()).toBe(false);
+    expect(wrapper.get('select').attributes('aria-describedby')).toBe(wrapper.get('.setting-row-copy p').attributes('id'));
+  });
 });

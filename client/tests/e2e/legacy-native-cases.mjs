@@ -1,4 +1,5 @@
 // Actual browser/API/disk consumers. The runner injects only owned resources.
+import { showSidebar } from './sidebar-navigation-native.mjs';
 import { CHAIN } from "./legacy-fixture.mjs";
 import { assert, copiedText, renamedConsumer, tokenColors } from "./test-outcomes.mjs";
 import { visibleElement } from "./native-actions.mjs";
@@ -6,7 +7,7 @@ import { captureClipboard, prepareClipboardWitness, restoreClipboard } from "./n
 import { done, pending, waitUntil } from "../../../tests/helpers/wait.ts";
 
 const PALETTES = [
-  ["globnotes-light", false, "ffffff", "0284c7", "2c3139", "eceef0"],
+  ["globnotes-light", false, "ffffff", "38bdf8", "2c3139", "eceef0"],
   ["globnotes-dark", true, "22262c", "38bdf8", "c1c7d0", "5e6b80"],
   ["dracula", true, "282a36", "bd93f9", "f8f8f2", "44475a"],
   ["dracula-alucard", false, "fffbeb", "644ac9", "1f1f1f", "cfcfde"],
@@ -118,7 +119,7 @@ export const cases = {
     return outcomes;
   },
   async surfaces(f) {
-    await open(f); await f.page.click('[title="Open sidebar"]');
+    await open(f); await showSidebar(f.page);
     const outcomes = [];
     for (const id of ["globnotes-light", "globnotes-dark", "dracula", "catppuccin-latte"]) {
       const [, , background, , text, border] = PALETTES.find(row => row[0] === id);
@@ -244,7 +245,7 @@ export const cases = {
     return outcomes;
   },
   async "recent-files"(f) {
-    await open(f); await f.page.click('[title="Open sidebar"]');
+    await open(f); await showSidebar(f.page);
     assert(!await f.page.evaluate("[...document.querySelectorAll('aside p')].some(el=>el.textContent.trim()==='Recent')"), "Recent fixture was not initially off");
     await f.page.click('[title="Recent notes"]');
     await f.page.poll("[...document.querySelectorAll('aside p')].some(el=>el.textContent.trim()==='Recent')");
@@ -255,6 +256,7 @@ export const cases = {
     const actual = await f.page.poll("(()=>{const title=[...document.querySelectorAll('aside p')].find(el=>el.textContent.trim()==='Recent');if(!title||title.parentElement.querySelectorAll('a').length!==5)return false;return [...title.parentElement.querySelectorAll('a')].map(el=>el.getAttribute('href'));})()");
     assert(JSON.stringify(actual) === JSON.stringify(expected), `Recent notes have wrong identity/order: ${JSON.stringify({ actual, expected })}`);
     await f.page.reload(); await f.page.poll("document.querySelector('aside')?.getBoundingClientRect().width>0");
+    await showSidebar(f.page);
     await f.page.poll("[...document.querySelectorAll('aside p')].some(el=>el.textContent.trim()==='Recent')");
     await f.page.click('[title="Recent notes"]');
     await f.page.poll("![...document.querySelectorAll('aside p')].some(el=>['Recent','Files'].includes(el.textContent.trim()))");
@@ -263,6 +265,7 @@ export const cases = {
   async "sidebar-refresh"(f) {
     await f.page.addInitScript('localStorage.setItem("sidebarVisible","true");localStorage.setItem("sidebarPinned","true");');
     await f.page.goto(f.baseUrl + "/"); await f.page.poll("!!document.querySelector('aside')?.getBoundingClientRect().width");
+    await showSidebar(f.page);
     assert((await f.api("notes/SidebarProbe")).status === 404, "Live-refresh fixture is not fresh");
     await f.page.click('[title="New note"]'); await f.page.poll("!!document.querySelector('input[placeholder=Title]')");
     await f.page.fill('input[placeholder="Title"]', "SidebarProbe");

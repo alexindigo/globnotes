@@ -40,7 +40,7 @@
           @click="sidebar.togglePin"
         />
       </div>
-      <div class="flex items-center">
+      <div v-if="showNotes" class="flex items-center">
         <CustomButton
           :iconPath="tabFold"
           label=""
@@ -58,7 +58,7 @@
     </div>
 
     <!-- Filter input -->
-    <div v-if="state.filterVisible" class="relative mb-1 px-2">
+    <div v-if="showNotes && state.filterVisible" class="relative mb-1 px-2">
       <TextInput
         :model-value="state.filterText"
         @update:model-value="sidebar.setFilterText"
@@ -76,7 +76,7 @@
     </div>
 
     <!-- Scrollable sections -->
-    <div class="min-h-0 flex-1 overflow-y-auto pr-2 pl-4">
+    <div v-if="showNotes" class="min-h-0 flex-1 overflow-y-auto pr-2 pl-4">
       <!-- Recent notes (toggled via the bottom-row clock) -->
       <section v-if="state.recentEnabled" class="mt-4">
         <p
@@ -168,11 +168,13 @@
       </div>
       </section>
     </div>
+    <div v-else class="flex-1" />
 
     <!-- Bottom row: section toggles left, Settings gear right — one flex
          row, shared centerline by construction. -->
     <div class="flex items-center justify-between border-t border-theme-border px-4 pt-1 pb-1">
       <CustomButton
+        v-if="showNotes"
         :iconPath="tabClock"
         label=""
         title="Recent notes"
@@ -181,6 +183,7 @@
       />
       <CustomButton
         :iconPath="tabSettings"
+        class="ml-auto"
         label=""
         title="Settings"
         aria-label="Settings"
@@ -216,18 +219,20 @@ import { dispatchAction } from "../keybindings/dispatcher.js";
 import { folderSearchTarget, notePath } from "../notePath.js";
 
 const route = useRoute();
-
-const sidebar = createSidebarTree();
+const props = defineProps({ showNotes: { type: Boolean, default: true } });
+const sidebar = createSidebarTree({ canBrowse: () => props.showNotes });
 const state = computed(sidebar.snapshot);
 
+watch(() => props.showNotes, sidebar.browsingChanged, { flush: "sync" });
+
 watch(
-  () => state.value.sidebarVisible,
+  () => props.showNotes && state.value.sidebarVisible,
   sidebar.visibilityChanged,
   { immediate: true },
 );
 
 watch(
-  () => route.name === "note" ? route.params.path : null,
+  () => props.showNotes && route.name === "note" ? route.params.path : null,
   sidebar.setActivePath,
   { immediate: true },
 );

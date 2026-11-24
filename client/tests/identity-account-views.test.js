@@ -78,6 +78,8 @@ it("setup displays View, no guest Admin, and forwards radio and field intents", 
   const c = createIdentitySetupFormState({ submit: vi.fn() }), w = render(IdentitySetupForm, c);
   expect(w.find('input[value="view"]').element.checked).toBe(true);
   expect(w.findAll('input[type="radio"]').map(n => n.attributes('value'))).toEqual(["edit", "view", "none"]);
+  expect(w.get('h1').text()).toBe("Set up globnotes");
+  expect(w.text()).toContain("You will be its Admin and can change this later.");
   await w.find('input[value="none"]').setValue(true); await w.find('#setup-login').setValue("alex");
   expect([c.state.everybody, c.state.username]).toEqual(["none", "alex"]);
 });
@@ -99,6 +101,8 @@ it("the shared sign-in form advances to the code step and clears proof on anothe
   const c = createIdentityLoginState({ session, navigate: vi.fn(), toast: { add: vi.fn() } }), w = render(IdentityLoginForm, c);
   await w.find('#identity-login-name').setValue("alice"); await w.find('#identity-login-password').setValue("password"); await c.submit();
   expect([w.find('#identity-login-code').exists(), w.find('#identity-login-password').exists(), w.find('h1').text()]).toEqual([true, false, "Authenticator code"]);
+  expect(w.text()).toContain("Signing in as alice.");
+  expect(w.findAll('button').find(button => button.text() === 'Use another account').attributes('data-variant')).toBe('secondary');
   c.useAnotherAccount(); expect([c.state.password, c.state.username]).toEqual(["", ""]);
 });
 it("public-note dialog uses the same form without another password-page heading", () => {

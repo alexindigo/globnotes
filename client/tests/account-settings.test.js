@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createAccountSettingsState } from "../accountSettingsState.js";
 import { createIdentitySetupFormState } from "../setupFormState.js";
+import { registerSessionParticipant } from "../sessionActions.js";
 
 const candidate = { key: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", qr: "data:image/png;base64,qr" };
 const controllers = [];
@@ -47,7 +48,7 @@ it("confirmation follows departure; cancel retains fields and candidate without 
   f.password(); await f.controller.beginAuthenticator("enable"); f.controller.setField("newTotpCode", "123456");
   expect(await f.controller.requestChange("enable")).toBe(true);
   expect(resolve.mock.calls).toEqual([["changing your credentials"]]); expect(f.write.mock.calls).toEqual([]);
-  expect(f.controller.state.confirmation.message).toContain("other devices");
+  expect(f.controller.state.confirmation.effect).toContain("other devices");
   f.controller.cancelConfirmation();
   expect([f.controller.state.dialog, f.controller.state.currentPassword, f.controller.state.enrollment.candidate]).toEqual(["enable", "old", candidate]);
   expect(f.clearToken.mock.calls).toEqual([]);
@@ -56,6 +57,25 @@ it("cancelled departure never opens a confirmation or changes credentials", asyn
   const f = await account({ resolve: async () => "cancel" }); f.password();
   expect(await f.controller.requestChange()).toBe(false);
   expect([f.controller.state.confirmation, f.write.mock.calls, f.controller.state.newPassword]).toEqual([null, [], "new"]);
+});
+it.each(["save", "discard", "clean"])("only a completed Save claims notes were saved (%s)", async decision => {
+  const reached = Promise.withResolvers(), saving = Promise.withResolvers();
+  let dirty = decision !== "clean";
+  const release = registerSessionParticipant("receipt-note", { hasUnsavedChanges: () => dirty,
+    requestDecision: async () => decision,
+    save: async () => { reached.resolve(); await saving.promise; dirty = false; return true; },
+    discard: () => { dirty = false; } });
+  try {
+    const f = await account({ resolve: undefined }); f.password();
+    const confirmation = f.controller.requestChange();
+    if (decision === "save") {
+      await reached.promise;
+      expect(f.controller.state.confirmation).toBeNull();
+      saving.resolve();
+    }
+    expect(await confirmation).toBe(true);
+    expect([f.controller.state.confirmation.notesSaved, f.write.mock.calls]).toEqual([decision === "save", []]);
+  } finally { saving.resolve(); release(); }
 });
 it("one admitted credential change clears secrets and goes to normal sign-in", async () => {
   const f = await account(); f.password(); await f.controller.requestChange();

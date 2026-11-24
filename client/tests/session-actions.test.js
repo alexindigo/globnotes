@@ -3,6 +3,7 @@ import {
   hasUnsavedWork,
   registerSessionParticipant,
   resolveParticipants,
+  resolveParticipantSettlement,
 } from "../sessionActions.js";
 
 describe("sessionActions", () => {
@@ -64,5 +65,18 @@ describe("sessionActions", () => {
     });
     expect(await resolveParticipants("logout")).toBe("proceed");
     expect(calls2).toEqual(["discard"]);
+  });
+  it('shares one held handoff between legacy outcome and truthful settlement consumers',async()=>{
+    const held=Promise.withResolvers();let dirty=true,saves=0;
+    dispose=registerSessionParticipant('a',{hasUnsavedChanges:()=>dirty,requestDecision:async()=> 'save',save:async()=>{saves++;await held.promise;dirty=false;return true;}});
+    const legacy=resolveParticipants('credentials'),detailed=resolveParticipantSettlement('credentials');
+    expect(resolveParticipants('credentials')).toBe(legacy);expect(resolveParticipantSettlement('credentials')).toBe(detailed);
+    held.resolve();expect(await legacy).toBe('proceed');expect(await detailed).toEqual({outcome:'proceed',saved:true,discarded:false});expect(saves).toBe(1);
+  });
+  it('retains explicit Discard in a mixed successful settlement instead of calling every change saved',async()=>{
+    let dirty=true;
+    dispose=registerSessionParticipant('a',{hasUnsavedChanges:()=>dirty,requestDecision:async()=> 'save',save:async()=>{dirty=false;return true;}});
+    const other=registerSessionParticipant('b',{hasUnsavedChanges:()=>true,requestDecision:async()=> 'discard',discard:()=>{}});
+    try{expect(await resolveParticipantSettlement('credentials')).toEqual({outcome:'proceed',saved:true,discarded:true});}finally{other();}
   });
 });

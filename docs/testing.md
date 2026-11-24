@@ -138,8 +138,8 @@ The generic production aggregate executes the same Settings, prefix and
 Access leaves. Its 300000ms child and 900000ms overall bounds are unchanged.
 Each leaf retains distinct logs and diagnostics before the aggregate combines
 their complete outcome projection at the original reader path. Fixture paths
-and create-new ownership evidence are unchanged. Native selection totals 128
-cases, with an exact-once union across the three duration-balanced shards.
+and create-new ownership evidence are unchanged. The native registry and its
+directory inventory check define the exact-once union of the three shards.
 New Settings/Access weights use observed one-CPU fixture intervals plus startup
 overhead; permissions and generic startup overhead remain labeled estimates.
 
@@ -261,6 +261,14 @@ clipboard copy and TOTP use browser-global clipboard state, ownership-control
 observes explicit ownership in the target/context rosters, background-connections changes activation,
 and autosave-timer asserts real-time input/timer budgets. Each drains the pool
 and runs alone. The same reasons appear in `suite.json`.
+
+The account acceptance selection is `identity-session-native,identity-account-native,identity-access-native`.
+It follows setup and sign-in on ordinary HTTP, personal settings before sign-in,
+credential changes, Access and temporary passwords to rendered and persisted
+outcomes. The Account case joins the existing serial clipboard lane. The cases
+own each fixture with the P03 callback facade, share the verifier clock and
+native input owners, and serve an issued P15 completed build. Check each
+`consumers/result.json` and the suite's child exit records, not stdout alone.
 
 Native click admission also checks the actual event-time owner. Layout can move
 after a CDP geometry sample, even in serial runs. A missed press is suppressed

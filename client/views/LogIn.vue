@@ -1,5 +1,7 @@
 <template>
-  <LoginForm :redirect="redirect" />
+  <main class="grid min-h-full place-items-center px-4">
+    <LoginForm :redirect="redirect" />
+  </main>
 </template>
 
 <script setup>

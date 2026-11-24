@@ -14,7 +14,7 @@
         <button type="button" class="self-end rounded px-3 py-2 hover:bg-theme-background-elevated" @click="reauthentication.cancel">Cancel</button>
       </div>
     </Modal>
-    <IdentityDialog v-if="app.state.signInVisible && !app.session.state.reloadRequired" :open="true" title="Sign in" :cancel="app.closeSignIn">
+    <IdentityDialog v-if="app.state.signInVisible && !app.session.state.reloadRequired" :open="true" title="Sign in" size="compact" :cancel="app.closeSignIn">
       <LoginForm :on-authenticated="app.closeSignIn" dialog />
     </IdentityDialog>
     <div class="contents" data-app-shell :inert="modalStack.length || app.session.state.reloadRequired ? '' : undefined">
@@ -40,7 +40,7 @@
         @confirm="finishPermissionRisk(true)" @cancel="finishPermissionRisk(false)" />
       <!-- Sidebar chrome (open button, backdrop, drawer/docked panel)
            positions itself — fixed, outside the page column. -->
-      <SidebarPanel v-if="app.state.noteShell" />
+      <SidebarPanel v-if="showSidebar" :show-notes="app.state.noteShell" />
       <SyncBanner v-if="app.state.noteShell" />
       <!-- Page column: the old centered container geometry (see
            style.css). The header lives INSIDE it, so header and content
@@ -121,7 +121,7 @@ const toast = useToast();
 const isSettingsVisible = ref(false);
 const app = createIdentityApplication({
   config: () => globalStore.config, setConfig: value => { globalStore.config = value; },
-  tokens: activeTokenStorage(), store: globalStore, currentRoute: () => route,
+  tokens: activeTokenStorage(), store: globalStore, currentRoute: () => router.currentRoute.value,
   confirmDeparture: request => settingsModal.value.confirmDeparture(request),
   setSettingsVisible: value => { isSettingsVisible.value = value; },
   navigate: target => router.push(target), toast,
@@ -190,6 +190,7 @@ onMounted(app.load);
 const showNavBar = computed(() => {
   return app.state.noteShell;
 });
+const showSidebar = computed(() => app.state.noteShell || route.name === "login");
 
 const showNavBarLogo = computed(() => {
   return route.name !== "home";
@@ -200,14 +201,14 @@ function toggleQuickSwitcher() {
 }
 
 subscribeApp(TOPICS.APP_OPEN_PALETTE, () => {
-  isCommandPaletteVisible.value = true;
+  if (app.state.noteShell) isCommandPaletteVisible.value = true;
 });
 
 // Settings: gear, palette, remapped keys and plugin SDK dispatch all
 // invoke this ONE handler; an already-open modal focuses the page.
 const settingsModal = ref();
 subscribeApp(TOPICS.APP_OPEN_SETTINGS, ({ page } = {}) => {
-  if (!app.state.noteShell) return;
+  if (!showSidebar.value) return;
   settingsModal.value?.openSettings?.(page);
 });
 

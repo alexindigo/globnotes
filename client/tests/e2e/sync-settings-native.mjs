@@ -2,7 +2,7 @@ import {syncCase,assert,until} from "./sync-native-fixture.mjs";
 import { assertSettingsHeaderGeometry, assertSettingsPaneEdges, assertSettingRowAlignment, assertSettingsUiRules, assertSettingsFormRows } from './settings-frame-native.mjs';
 
 // The identity Account forms and Access list have nested grid lanes. Assert
-// the pane edges on the outer bands, then measure their actual inner columns.
+// the approved content-column edges, then measure the actual inner columns.
 async function identityPaneEdges(session, page, width) {
   const headerGeometry = await assertSettingsHeaderGeometry(session);
   const account = page === 'account';
@@ -18,7 +18,8 @@ async function identityPaneEdges(session, page, width) {
   })()`);
   const near = (a,b) => Math.abs(a-b) <= .5;
   const spans = (inside,outside) => near(inside.left,outside.left) && near(inside.right,outside.right);
-  assert(spans(geometry.page,geometry.pane) && geometry.bands.length === (account ? 4 : 2) && geometry.bands.every(band=>spans(band,geometry.pane)), `${page}: identity row bands no longer span the settings pane: ${JSON.stringify(geometry)}`);
+  const column = { left: geometry.pane.left, right: Math.min(geometry.pane.right, geometry.pane.left + 672) };
+  assert(spans(geometry.page,column) && geometry.bands.length === (account ? 4 : 2) && geometry.bands.every(band=>spans(band,column)), `${page}: identity row bands no longer span the approved settings column: ${JSON.stringify(geometry)}`);
   if (account) {
     const [current,next,confirm] = geometry.controlRows;
     const ends = width === 360

@@ -18,7 +18,7 @@ const snapshot = values => Object.freeze({ everybody: values.everybody, grants: 
 export function createIdentityAccessSettingsState({ read = getIdentityAccess, write = putIdentityAccess,
   readStatus = getIdentityAccessOutcome, createAccount = postIdentityAccount, readCreation = getIdentityAccountOutcome,
   token = getStoredToken, sessionKey = token, currentAccount = () => null, canManage = () => false,
-  completed = () => {}, notify = () => {}, beforeCommit = async () => true,
+  completed = () => {}, notify = () => {}, canNotifyCreation, beforeCommit = async () => true,
   confirmDeparture = async () => "cancel", timeoutMs = 5000,
 } = {}) {
   const account = currentAccount();
@@ -334,7 +334,9 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
     if (!ownsCreation(attempt) || result.operationId !== attempt.operationId || result.committed !== true || typeof result.accountId !== "string" || !result.accountId) return;
     attempt.committed = true;
     fields.temporaryPassword = ""; fields.error = ""; fields.status = "Account created and added.";
-    if (original()) notify({ summary: "Account created and added", detail: `${attempt.login} has ${accessLevelLabel(attempt.level)} access after choosing a password.` });
+    // Notify the credential owning this receipt even if the authority stream
+    // already observed the saved grant, but never notify a replacement account.
+    if (canNotifyCreation ? canNotifyCreation() : original()) notify({ summary: "Account created and added", detail: `${attempt.login} ${attempt.level === "edit" ? "can edit this vault" : `has ${accessLevelLabel(attempt.level)} access`} after choosing a password.` });
     fields.dialog = null;
     creation.value = null;
   }

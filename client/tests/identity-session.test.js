@@ -205,7 +205,7 @@ it.each(["this tab", "another tab"])("a different account in %s freezes the old 
 
 it("accepting a renewed credential for the same account does not require reload", async () => {
   const f = app({ transport: { getToken: async () => "alice-renewed.jwt",
-     getConfig: async () => ({ ...projection("alice", "edit"), sessionGeneration: "renewed" }) } });
+    getConfig: async () => ({ ...projection("alice", "edit"), sessionGeneration: "renewed" }) } });
   const authenticated = vi.fn(), fresh = flow(f, { authenticated, credentials: () => ({ username: "alice", password: "password" }) });
   await fresh.login.logIn();
   expect(authenticated).toHaveBeenCalledExactlyOnceWith();

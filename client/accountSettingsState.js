@@ -2,7 +2,7 @@
 import { computed, reactive, readonly } from "vue";
 import { getOwnAccount, patchOwnAccount, postAccountTotpEnrolment } from "./api.js";
 import { getStoredToken, clearStoredToken } from "./tokenStorage.js";
-import { resolveParticipants, retainUnsavedWork } from "./sessionActions.js";
+import { resolveParticipantSettlement, retainUnsavedWork } from "./sessionActions.js";
 import { createUuid } from "../shared/uuid.ts";
 import { createAuthenticatorEnrollment } from "./authenticatorEnrollment.js";
 import { createOperationOwner } from "./operationOwner.js";
@@ -15,7 +15,7 @@ const credentialFields = ["currentPassword", "currentTotp", "newPassword", "conf
  * different lifetimes; neither may select a replacement account's credentials. */
 export function createAccountSettingsState({ read = getOwnAccount, write = patchOwnAccount,
   enrol = postAccountTotpEnrolment, token = getStoredToken, sessionKey = token,
-  resolve = resolveParticipants, clearToken = clearStoredToken, signedOut = () => {}, captureCredential,
+  resolve = resolveParticipantSettlement, clearToken = clearStoredToken, signedOut = () => {}, captureCredential,
   logout = async () => false, retire = retainUnsavedWork, copy, consumeProof, beginHandoff = () => () => {},
 } = {}) {
   const fields = reactive({ view: null, activity: idle, dialog: null, confirmation: null,
@@ -150,12 +150,14 @@ export function createAccountSettingsState({ read = getOwnAccount, write = patch
     try {
       const decision = (await owner.dispatch(operation, { kind: "resolve", token: form.token })).value;
       if (!current()) return false;
-      if (decision !== "proceed") { final = refusal("departure-cancelled", "Credential change cancelled."); return false; }
+      if ((decision?.outcome ?? decision) !== "proceed") { final = refusal("departure-cancelled", "Credential change cancelled."); return false; }
       proposed = request; fields.dialog = null;
       const name = kind === "password" ? "password" : "authenticator";
       const usesCode = kind === "enable" || kind === "replace" || kind === "password" && fields.view.totpEnabled;
-      fields.confirmation = { title: `Change ${name} and log out?`,
-        message: `This will change your ${name} and log you out here and on your other devices. Sign in again with your ${kind === "password" ? "new password" : "password"}${usesCode ? " and your authenticator." : "."}`,
+      const effect = `This will change your ${name} and log you out here and on your other devices.`;
+      const guidance = `Sign in again with your ${kind === "password" ? "new password" : "password"}${usesCode ? " and your authenticator." : "."}`;
+      fields.confirmation = { title: `Change ${name} and log out?`, effect, guidance,
+        notesSaved: decision?.saved === true && decision.discarded !== true,
         confirmLabel: "Change and log out" };
       return true;
     } catch {

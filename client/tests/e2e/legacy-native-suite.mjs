@@ -12,6 +12,7 @@ export const SELECTION = [
   ["rename-options", "move"], ["rename-options", "relink"], ["rename-options", "none"],
   ["quick-switcher"], ["test-quality-geometry"],
   ["native-ownership-control"], ["native-actions-control"], ["button-icons"], ["save-preview"],
+  ["identity-session-native"], ["identity-account-native"], ["identity-access-native"],
   ["line-wrap"], ["ctrl-f-search"], ["anchor-history"], ["setup-wizard"], ["setup-totp-desktop"], ["layered-config-native"],
   ["autosave-timer"], ["hub-safe-saves-native"], ["hub-writers-gate-native"], ["html-safety"], ["background-connections-native"], ["reauthentication-native"], ["account-reload-native"],
   ["conflict-inbox-native"], ["conflict-inbox-native", "narrow-status"], ["conflict-resolution-native"], ["conflict-review-native"],
@@ -39,6 +40,7 @@ export const NATIVE_HELPERS = {
   "harness-arguments.mjs": "argument parser",
   "harness-helpers.mjs": "server fixture adapter",
   "http-origin.mjs": "ordinary HTTP origin adapter",
+  "identity-fixture.mjs": "account acceptance fixture and frame measurements",
   "legacy-fixture.mjs": "shared application fixture",
   "legacy-native-cases.mjs": "shared case bodies",
   "legacy-native-suite.mjs": "suite orchestrator, not a recursive child",
@@ -94,6 +96,7 @@ const ARTIFACT_ARGUMENT_CASES = new Set([
   "access-extra-states", "access-settings", "backup-plugin", "generic-plugin-system",
   "note-save-fifo", "note-save-owner-guards", "plugin-guard-preservation", "plugin-permissions",
   "plugin-review-repairs", "settings-design", "settings-foundations", "settings-ui",
+  "identity-session-native", "identity-account-native", "identity-access-native",
 ]);
 export function nativeChildArguments(name, args, artifacts) {
   const selected = !args.length && MATRIX_CASES[name] ? ["--variant", MATRIX_CASES[name][0].label] : args;
@@ -109,6 +112,9 @@ export const caseName = selection => selection.join("-");
 // Prefix leaves use CI fixture wire spans +3s startup/closure estimate; the
 // unfinished notes read_only/setup leaves use their empty-prefix counterparts.
 export const CASE_DURATION_MS = {
+  "identity-session-native": 53661,
+  "identity-account-native": 42178,
+  "identity-access-native": 25722,
   "layered-config-native": 25113,
   "tour-chain": 45776,
   "test-vault": 43354,
@@ -251,6 +257,7 @@ export const CASE_DURATION_MS = {
 // Exclusive cases drain the pool before admission and run alone. Contexts do
 // not isolate the clipboard, target roster or browser activation/timing.
 export const SERIAL_CASES = {
+  "identity-account-native": "reads and restores the browser-global authenticator setup clipboard",
   "copy-button": "reads and restores the browser-global clipboard",
   "setup-totp-desktop": "reads and restores the browser-global clipboard",
   "native-ownership-control": "asserts preservation of the browser-global target roster",
@@ -329,8 +336,9 @@ export const SHARED_CASE_FILES = [
 ].map(file => "client/tests/e2e/" + file);
 
 export const FILE_CASES = Object.fromEntries([
+  ["client/tests/e2e/identity-fixture.mjs", ["identity-session-native", "identity-account-native", "identity-access-native"]],
   ["client/tests/e2e/fixture-ownership.mjs", ["native-ownership-control"]],
-  ["client/tests/e2e/native-totp-fixture.mjs", ["setup-totp-desktop", "plugin-review-repairs---variant-access-conflict", ...["totp-in-place", "current-totp-password", "replace-authenticator", "protected-current-totp-geometry"].map(label => `access-settings---variant-${label}`)]],
+  ["client/tests/e2e/native-totp-fixture.mjs", ["setup-totp-desktop", "identity-session-native", "identity-account-native", "plugin-review-repairs---variant-access-conflict", ...["totp-in-place", "current-totp-password", "replace-authenticator", "protected-current-totp-geometry"].map(label => `access-settings---variant-${label}`)]],
   ["client/tests/e2e/native-response-gate.mjs", [...nativeMatrixSelection("plugin-permissions"), ["note-save-fifo"], ["note-save-owner-guards"]].map(caseName)],
   ...SHARED_CASE_FILES.map(file => [file, SELECTION.map(caseName)]),
   ...["prefix-auth-fixture.mjs", "prefix-auth-cases.mjs"].map(file => [`client/tests/e2e/${file}`, prefixAuthSelection().map(caseName)]),

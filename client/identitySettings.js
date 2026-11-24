@@ -2,7 +2,7 @@
 import { shallowRef, watch } from "vue";
 import { createAccountSettingsState } from "./accountSettingsState.js";
 import { createIdentityAccessSettingsState } from "./identityAccessSettingsState.js";
-import { resolveParticipants } from "./sessionActions.js";
+import { resolveParticipantSettlement } from "./sessionActions.js";
 import { getToastOptions } from "./helpers.js";
 import { createOwnershipScope } from "../shared/ownership.js";
 
@@ -40,7 +40,7 @@ export function createIdentityAccountPage(options) {
 /** Prepared Settings composition. No production session or route is installed.
  * Excluding the submitter from a departure decision must not end its custody. */
 export function createIdentitySettingsControllers({ session, config = session.snapshot, navigate,
-  toast, confirmDeparture = async () => "cancel", resolve = resolveParticipants,
+  toast, confirmDeparture = async () => "cancel", resolve = resolveParticipantSettlement,
   account: accountIO, access: accessIO } = {}) {
   let excluded = null, disposed = false, closing = null, resolvingDeparture = false;
   const custody = createOwnershipScope();
@@ -50,22 +50,28 @@ export function createIdentitySettingsControllers({ session, config = session.sn
   const active = shallowRef();
   async function before(kind) {
     excluded = kind;
-    try { return await resolve(kind === "account" ? "changing your credentials" : "changing your access") === "proceed"; }
+    try { return await resolve(kind === "account" ? "changing your credentials" : "changing your access"); }
     finally { excluded = null; }
   }
   function create() {
     const id = config().accountId, vault = config().vaultId;
+    const token = session.tokens.getStoredToken();
+    const currentCredential = session.captureCredential?.() ?? (() => session.tokens.getStoredToken() === token);
     const account = createAccountSettingsState({
       ...accountAdapters({ session, navigate, toast, account: accountIO }),
       sessionKey: retainedScope(session, id, null),
-      resolve: async () => await before("account") ? "proceed" : "cancel",
+      resolve: () => before("account"),
     });
     custody.defer(async () => { (await account.dispose()).throwIfFailed(); });
     const access = createIdentityAccessSettingsState({ ...accessIO,
       token: () => session.isDisposed?.() ? null : session.tokens.getStoredToken(), sessionKey: retainedScope(session, id, vault),
       canManage: () => session.key() != null && config().accountId === id && config().vaultId === vault && config().capabilities?.canManageVault === true,
       currentAccount: () => ({ id, login: config().principal?.login }),
-      beforeCommit: () => before("access"), confirmDeparture,
+      canNotifyCreation: () => id != null && config().accountId === id && config().vaultId === vault && currentCredential(),
+      beforeCommit: async () => {
+        const settlement = await before("access");
+        return (settlement?.outcome ?? settlement) === "proceed";
+      }, confirmDeparture,
       completed: () => { void session.refresh(); },
       notify: value => toast.add(getToastOptions(value.detail, value.summary, "success")),
     });

@@ -14,13 +14,14 @@ export const identitySetupLevels = [
 /** Prepared public setup form; account/ACL publication stays on the server. */
 export function createIdentitySetupFormState({ submit = postIdentitySetup, readStatus = getSetupStatus,
   enrol = postIdentitySetupEnrolment, completed = () => {}, signIn = () => {},
-  beforeCommit = async () => true, copy, sessionKey,
+  beforeCommit = async () => true, captureHandoff = () => undefined, copy, sessionKey,
 } = {}) {
   const identity = Object.freeze({});
   const scopeKey = sessionKey ?? (() => identity), scope = scopeKey();
   const fields = reactive({ username: "", password: "", everybody: "view", totpEnabled: false, totpCode: "", busy: false, error: "" });
   let disposed = false, pending = null, completing;
   const current = () => !disposed && scope != null && scope === scopeKey();
+  const complete = (callback, value, handoff) => handoff === undefined ? callback(value) : callback(value, handoff);
   fields.editable = computed(() => !fields.busy && current());
   const enrollment = createAuthenticatorEnrollment({ enrol, copy, owner: identity, capture: () => {
     const name = fields.username; return () => current() && fields.totpEnabled && fields.username === name;
@@ -37,10 +38,10 @@ export function createIdentitySetupFormState({ submit = postIdentitySetup, readS
       if (await beforeCommit() !== true || !current()) return null;
       return submit(intent.payload);
     },
-    channels: { completed: { prepare(result) { const value = { ...result }; if (!current()) owner.revoke(); return { value }; },
-      deliver(result) { erase(); completing = completed(result); } },
-    signIn: { prepare(message) { if (!current()) owner.revoke(); return { value: message }; },
-      deliver(message) { erase(); completing = signIn(message); } } },
+    channels: { completed: { prepare({ result, handoff }) { const value = { result: { ...result }, handoff }; if (!current()) owner.revoke(); return { value }; },
+      deliver({ result, handoff }) { erase(); completing = complete(completed, result, handoff); } },
+    signIn: { prepare(intent) { if (!current()) owner.revoke(); return { value: intent }; },
+      deliver({ message, handoff }) { erase(); completing = complete(signIn, message, handoff); } } },
   });
   function setField(name, value) {
     if (!current() || fields.busy || !["username", "password", "everybody", "totpCode"].includes(name)) return;
@@ -64,6 +65,7 @@ export function createIdentitySetupFormState({ submit = postIdentitySetup, readS
     }
     const payload = { username: fields.username, password: fields.password, everybody: fields.everybody, updateId: createUuid(),
       ...(fields.totpEnabled ? { totp: { key: enrollment.state.candidate.key, code: fields.totpCode } } : {}) };
+    const handoff = captureHandoff({ username: payload.username, everybody: payload.everybody });
     fields.busy = true;
     const operation = owner.operation();
     pending = (async () => {
@@ -71,7 +73,7 @@ export function createIdentitySetupFormState({ submit = postIdentitySetup, readS
         const result = (await owner.dispatch(operation, { kind: "submit", payload })).value;
         if (result === null || !current()) return false;
         if (!result?.access_token) throw Error("Missing setup acknowledgment.");
-        if (!owner.deliver(operation, "completed", result)) return false;
+        if (!owner.deliver(operation, "completed", { result, handoff })) return false;
         await completing; return true;
       } catch (error) {
         if (!current()) return false;
@@ -84,7 +86,7 @@ export function createIdentitySetupFormState({ submit = postIdentitySetup, readS
             const status = (await owner.dispatch(statusOperation, { kind: "status" })).value;
             if (!current()) return false;
             if (status.setupRequired === false) {
-              owner.deliver(operation, "signIn", "Setup finished. Sign in to continue."); await completing;
+              owner.deliver(operation, "signIn", { message: "Setup finished. Sign in to continue.", handoff }); await completing;
             } else if (status.setupRequired === true) fields.error = statusCode === 409
               ? "Setup is already in progress. Please try again after it finishes."
               : "Connection lost. Please try again.";

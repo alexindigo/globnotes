@@ -1,6 +1,22 @@
 import { expect, it, vi } from "vitest";
 import { rejects } from "node:assert/strict";
-import { closeNativeCase, createNativeFailureReporter, finalizeNativeCase, runNativeCase } from "./native-case-finalization.mjs";
+import { closeNativeCase, createNativeFailureReporter, finalizeNativeCase, runNativeCase, runWithNativeDiagnostics } from "./native-case-finalization.mjs";
+
+it.each([true, false])("identity diagnostics retain the case failure if the screenshot rejects (state success: %s)", async stateSucceeds => {
+  const primary = Error("interaction CDP target disconnected");
+  const diagnostics = {
+    screenshot: vi.fn(async () => { throw Error("capture unavailable"); }),
+    state: vi.fn(async () => { if (!stateSucceeds) throw Error("DOM unavailable"); }),
+  };
+  const record = vi.fn();
+  await expect(runWithNativeDiagnostics(() => { throw primary; }, diagnostics, record)).rejects.toBe(primary);
+  expect(diagnostics.screenshot).toHaveBeenCalledOnce();
+  expect(diagnostics.state).toHaveBeenCalledOnce();
+  expect(record).toHaveBeenCalledExactlyOnceWith(primary, [
+    { artifact: "screenshot", error: "Error: capture unavailable" },
+    ...(stateSucceeds ? [] : [{ artifact: "state", error: "Error: DOM unavailable" }]),
+  ]);
+});
 
 it("keeps teardown and publication failures when the report rejects", async () => {
   const failure = new Error("teardown failed"), write = new Error("report failed");

@@ -44,6 +44,7 @@ export function createSidebarTree({
   loadNotes = getNotes,
   notePaths = () => useGlobalStore().notePaths,
   refreshIndex = refreshNoteIndex,
+  canBrowse = () => true,
   preferences = sidebarPreferences,
   subscribe = subscribeToBus,
 } = {}) {
@@ -62,12 +63,12 @@ export function createSidebarTree({
   const tree = computed(() => buildTree(notePaths() || []));
 
   async function loadLevel(path) {
-    if (disposed || levels.value[path]) return;
+    if (disposed || !canBrowse() || levels.value[path]) return;
     // Each path has its own latest request. Invalidation retires every ticket,
     // including requests started by folder toggles and active-note ancestors.
     const ticket = {};
     levelRequests.set(path, ticket);
-    const isCurrent = () => levelRequests.get(path) === ticket;
+    const isCurrent = () => canBrowse() && levelRequests.get(path) === ticket;
     try {
       const data = await loadTree(path);
       if (!isCurrent()) return;
@@ -81,7 +82,7 @@ export function createSidebarTree({
   }
 
   async function toggleFolder(path) {
-    if (disposed) return;
+    if (disposed || !canBrowse()) return;
     if (filterText.value.trim()) {
       if (filterCollapsed.value.has(path)) filterCollapsed.value.delete(path);
       else filterCollapsed.value.add(path);
@@ -91,14 +92,14 @@ export function createSidebarTree({
     if (expanded.value.has(path)) expanded.value.delete(path);
     else {
       await loadLevel(path);
-      if (disposed) return;
+      if (disposed || !canBrowse()) return;
       expanded.value.add(path);
     }
     setExpandedFolders(expanded.value);
   }
 
   function collapseAll() {
-    if (disposed) return;
+    if (disposed || !canBrowse()) return;
     setExpandedFolders([]);
   }
 
@@ -109,7 +110,7 @@ export function createSidebarTree({
   }
 
   function toggleFilter() {
-    if (disposed) return;
+    if (disposed || !canBrowse()) return;
     filterVisible.value = !filterVisible.value;
     if (!filterVisible.value) {
       setFilterText("");
@@ -157,11 +158,11 @@ export function createSidebarTree({
   });
 
   async function loadRecentNotes() {
-    if (disposed) return;
+    if (disposed || !canBrowse()) return;
     const own = ++recentTicket;
     try {
       const results = await loadNotes("*", undefined, undefined, undefined);
-      if (disposed || own !== recentTicket) return;
+      if (disposed || !canBrowse() || own !== recentTicket) return;
       recentNotes.value = [...results]
         .sort((a, b) => b.lastModified - a.lastModified).slice(0, 5)
         .map(n => ({ path: n.path, name: basenameOf(n.path) }));
@@ -171,7 +172,7 @@ export function createSidebarTree({
   }
 
   function toggleRecent() {
-    if (disposed) return;
+    if (disposed || !canBrowse()) return;
     setSidebarRecent(!recentEnabled.value);
     if (recentEnabled.value) loadRecentNotes();
   }
@@ -182,11 +183,21 @@ export function createSidebarTree({
   }
 
   function invalidateTree() {
-    if (disposed) return;
+    if (disposed || !canBrowse()) return;
     levelRequests.clear();
     levels.value = {};
     hydrateLevels();
     if (recentEnabled.value) loadRecentNotes();
+  }
+
+  function browsingChanged(available) {
+    if (available) return;
+    levelRequests.clear();
+    levels.value = {};
+    recentTicket++;
+    recentNotes.value = [];
+    filterVisible.value = false;
+    setFilterText("");
   }
 
   const unsubscribers = [
@@ -198,7 +209,7 @@ export function createSidebarTree({
 
   function visibilityChanged(visible) {
     if (disposed) return;
-    if (visible) {
+    if (visible && canBrowse()) {
       hydrateLevels();
       if (!(notePaths() || []).length) refreshIndex();
       if (recentEnabled.value) loadRecentNotes();
@@ -208,12 +219,12 @@ export function createSidebarTree({
   async function setActivePath(title) {
     if (disposed) return;
     activePath.value = title;
-    if (!title) return;
+    if (!title || !canBrowse()) return;
     const parts = title.split("/");
     for (let i = 1; i < parts.length; i++) {
       const path = parts.slice(0, i).join("/");
       await loadLevel(path);
-      if (disposed) return;
+      if (disposed || !canBrowse()) return;
       if (!expanded.value.has(path)) expanded.value.add(path);
     }
     setExpandedFolders(expanded.value);
@@ -227,18 +238,19 @@ export function createSidebarTree({
   }
 
   function snapshot() {
+    const browse = canBrowse();
     return {
       sidebarVisible: sidebarVisible.value, sidebarPinned: sidebarPinned.value,
-      recentEnabled: recentEnabled.value, showSectionTitles: recentEnabled.value,
-      canCollapse: expanded.value.size > 0, filterVisible: filterVisible.value,
-      filterText: filterText.value, recentNotes: recentNotes.value,
-      activePath: activePath.value, visibleRows: visibleRows.value,
+      recentEnabled: browse && recentEnabled.value, showSectionTitles: browse && recentEnabled.value,
+      canCollapse: browse && expanded.value.size > 0, filterVisible: browse && filterVisible.value,
+      filterText: browse ? filterText.value : "", recentNotes: browse ? recentNotes.value : [],
+      activePath: browse ? activePath.value : null, visibleRows: browse ? visibleRows.value : [],
     };
   }
 
   return {
     snapshot, toggleFolder, collapseAll, setFilterText, toggleFilter,
-    toggleRecent, visibilityChanged, setActivePath, dispose,
+    toggleRecent, browsingChanged, visibilityChanged, setActivePath, dispose,
     closeSidebar: () => { if (!disposed) setSidebarVisible(false); },
     openSidebar: () => { if (!disposed) setSidebarVisible(true); },
     togglePin: () => { if (!disposed) setSidebarPinned(!sidebarPinned.value); },

@@ -13,9 +13,14 @@ export async function fillNativeInput(session, selector, value) {
   await session.poll(`document.querySelector(${JSON.stringify(selector)})?.value===${JSON.stringify(value)}`);
 }
 
-export async function signInNative(session, server, { login, password, totp }, { prefix = server.prefix ?? "", returnPath } = {}) {
+export async function signInNative(session, server, { login, password, totp }, { prefix = server.prefix ?? "", returnPath, expectReload = false } = {}) {
   if (!await session.evaluate("!!document.querySelector('#identity-login-name')")) {
     await session.goto(`${server.baseUrl}${prefix}/_/login`);
+  }
+  // The sign-in route now honors the existing preference for an open
+  // sidebar. Dismiss its non-pinned overlay before using the page form.
+  if (await session.evaluate(`location.pathname === ${JSON.stringify(prefix + "/_/login")} && document.querySelector('[title="Pin sidebar"]')?.getBoundingClientRect().width > 0`)) {
+    await session.click('[title="Close sidebar"]');
   }
   await fillNativeInput(session, "#identity-login-name", login);
   await fillNativeInput(session, "#identity-login-password", password);
@@ -54,10 +59,16 @@ export async function signInNative(session, server, { login, password, totp }, {
     const { body, base64Encoded } = await session.send("Network.getResponseBody", { requestId: receipt.id });
     const issued = JSON.parse(base64Encoded ? atob(body) : body).access_token;
     assert(typeof issued === "string" && issued.length > 0, "Native sign-in token receipt contained no credential");
+    // A different account can be accepted without retiring the sign-in form:
+    // the old document must become inert until the user explicitly reloads.
+    const reloadNotice = JSON.stringify(`You're now signed in as ${login}. Reload to continue.`);
     token = await waitUntil(async () => {
-      const result = await session.evaluate(`({ token: ${tokenExpression(prefix)}, loginOpen: !!document.querySelector('.identity-login') })`);
+      const result = await session.evaluate(`({ token: ${tokenExpression(prefix)}, loginOpen: !!document.querySelector('.identity-login'),
+        reloadRequired: !!document.querySelector('[data-app-shell]')?.inert &&
+          !!document.querySelector('[role=alert] [data-sticky-toast]')?.textContent.includes(${reloadNotice}) })`);
       const storedReceipt = result.token === issued;
-      return storedReceipt && !result.loginOpen ? done(result.token) : pending({ storedReceipt, loginOpen: result.loginOpen });
+      const landed = expectReload ? result.reloadRequired : !result.loginOpen && !result.reloadRequired;
+      return storedReceipt && landed ? done(result.token) : pending({ storedReceipt, loginOpen: result.loginOpen, reloadRequired: result.reloadRequired });
     }, { label: "browser accepts the native sign-in receipt" });
     assert(attempts.length === expected.length, "Native sign-in replayed its token request");
   } finally {
@@ -68,7 +79,7 @@ export async function signInNative(session, server, { login, password, totp }, {
   });
   const status = await response.json();
   assert(response.status === 200 && status.principal?.login === login, `Native sign-in did not admit ${login}: ${response.status}`);
-  if (returnPath && await session.evaluate("location.pathname") !== prefix + returnPath) {
+  if (!expectReload && returnPath && await session.evaluate("location.pathname") !== prefix + returnPath) {
     await session.goto(`${server.baseUrl}${prefix}${returnPath}`);
   }
   return { token, status };
@@ -99,9 +110,9 @@ export async function selectAccessLevel(session, selector, level) {
 
 // Dismissing a confirmation is not a receipt. Follow the exact native PUT
 // through completion, verify the echoed update ID, and always release the observer.
-export async function commitNativeAccess(session, url, action) {
+export async function commitNativeAccess(session, url, action, scope) {
   let request, response, finished = false, error;
-  const stop = session.page.onEvent(({ method, params }) => {
+  const observe = () => session.page.onEvent(({ method, params }) => {
     if (method === "Network.requestWillBeSent" && params.request.method === "PUT" && params.request.url === url) {
       if (request) { error = "Duplicate Access PUT"; return; }
       request = { id: params.requestId, updateId: JSON.parse(params.request.postData).updateId };
@@ -111,6 +122,7 @@ export async function commitNativeAccess(session, url, action) {
     if (method === "Network.loadingFinished") finished = true;
     if (method === "Network.loadingFailed") error = params.errorText;
   });
+  const stop = scope ? (await scope.acquire(observe, release => release())).value : observe();
   try {
     await action();
     await waitUntil(() => error ? failed(error) : finished && response ? done() : pending({ request, finished }), { label: "committed native Access PUT" });

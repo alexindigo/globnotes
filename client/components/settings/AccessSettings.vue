@@ -1,17 +1,17 @@
 <!-- SPDX-License-Identifier: LGPL-3.0-only -->
 <template>
-  <SettingsPage title="Vault Access" description="Choose who can use this vault and what they can do." :status="state.status">
+  <SettingsPage title="Vault Access" description="Choose who can use this vault and what they can do." :status="state.status" account>
     <div v-if="state.view" class="access-list">
       <div v-for="row in state.rows" :key="row.id" class="access-row" :data-account-row="row.id">
-        <SettingRow v-if="row.serverSet" :label="row.login" :help="row.you ? 'You' : ''" short as="value" class="access-server-row"><span class="text-theme-text-muted">Admin, Set by server</span></SettingRow>
+        <SettingRow v-if="row.serverSet" :label="row.login" :help="row.you ? 'You' : ''" emphasized paired short as="value" class="access-server-row"><span class="text-theme-text-muted">Admin, Set by server</span></SettingRow>
         <template v-else>
-          <AccessLevelField :id="`access-${row.id}`" :label="row.login" :help="row.you ? 'You' : ''" :options="state.namedLevels" :value="row.level" :readonly="!row.canEdit" @change="controller.setLevel(row.id, $event)" />
+          <AccessLevelField :id="`access-${row.id}`" :label="row.login" :help="row.you ? 'You' : ''" :options="state.namedLevels" :value="row.level" :readonly="!row.canEdit" emphasized @change="controller.setLevel(row.id, $event)" />
           <CustomButton v-if="row.canEdit" type="button" :icon-path="tabClose" :aria-label="`Remove ${row.login}`" variant="text" text-tone="normal" @click="controller.remove(row.id)" />
           <span v-else aria-hidden="true" class="access-remove-slot" />
         </template>
       </div>
       <div class="access-row" data-everybody-row>
-        <AccessLevelField id="access-everybody" label="Everybody else" help="Visitors and accounts not listed above" :options="state.everybodyLevels" :value="state.everybody" :readonly="!state.mutable" @change="controller.setEverybody" />
+        <AccessLevelField id="access-everybody" label="Everybody else" help="Visitors and accounts not listed above" :options="state.everybodyLevels" :value="state.everybody" :readonly="!state.mutable" emphasized @change="controller.setEverybody" />
         <span aria-hidden="true" class="access-remove-slot" />
       </div>
     </div>
@@ -58,7 +58,6 @@ const state = computed(() => props.controller.presentation);
 <style scoped>
 .access-list { border-top: 1px solid rgb(var(--theme-border)); }
 .access-row { display: grid; grid-template-columns: minmax(0, 1fr) 28px; column-gap: 16px; align-items: center; border-bottom: 1px solid rgb(var(--theme-border)); padding: 16px 8px; min-height: 76px; }
-.access-row :deep(.setting-row-label) { font-weight: 600; }
 .access-server-row { grid-column: 1 / -1; }
 .access-remove-slot { width: 28px; }
 .access-explanation { display: flex; flex-direction: column; gap: 12px; border-top: 1px solid rgb(var(--theme-border)); padding-top: 20px; font-size: 14px; }
