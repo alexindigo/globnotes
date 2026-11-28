@@ -65,15 +65,16 @@ async function fixture(kind, label) {
   if (["cross-browser", "menu-parity"].includes(label)) { await Deno.mkdir(`${state}/plugins/session-guard/endpoints/ping`, { recursive: true }); await Deno.writeTextFile(`${state}/plugins/session-guard/endpoints/ping/get.js`, "export default ()=>({available:true});"); }
   const directory = `${artifacts}/${label}`;
   await Deno.mkdir(directory);
+  session = null;
   server = await bootServer(vault, state, { fixtureScenario, env: { TMPDIR:Deno.env.get('TMPDIR') }, logsDir: directory });
-  const { headers } = await nativeFixtureAdmin(server);
-  if (label === "cross-browser") server = createSettingsRestartFixture({ initialServer: server, directory, launch: async count => {
+  const owned = { label, directory, vault, state, server, closed: false };
+  fixtures.push(owned);
+  ({ headers: owned.headers } = await nativeFixtureAdmin(server));
+  if (label === "cross-browser") owned.server = server = createSettingsRestartFixture({ initialServer: server, directory, launch: async count => {
     const logsDir=`${directory}/backend-${count}`;await Deno.mkdir(logsDir);
     return bootServer(vault,state,{fixtureScenario:storedScenario(fixtureScenario),env:{TMPDIR:Deno.env.get('TMPDIR')},logsDir});
   } });
-  session = await nativeSession({ port: Number(Deno.env.get("CDP_PORT") ?? 9333) });
-  const owned = { label, directory, vault, state, server, session, headers, closed: false };
-  fixtures.push(owned);
+  owned.session = session = await nativeSession({ port: Number(Deno.env.get("CDP_PORT") ?? 9333) });
   await Deno.writeTextFile(`${directory}/ownership.json`, JSON.stringify({
     label, vault, state, pid: server.pid, baseUrl: server.baseUrl,
     targetId: session.targetId, browserContextId: session.browserContextId,
@@ -251,15 +252,15 @@ finally {
       await Deno.writeTextFile(`${artifacts}/diagnostics.json`, JSON.stringify(report, null, 2));
       console.log(`settings-ui diagnostics: ${artifacts}/diagnostics.json`);
       const owned = fixtures.at(-1);
-      if (failure && owned && !owned.closed) {
+      if (failure && owned?.session && !owned.closed) {
         const picture = await owned.session.send("Page.captureScreenshot", { format: "png" }).catch(() => null);
         if (picture) await Deno.writeFile(`${owned.directory}/failure.png`, Uint8Array.from(atob(picture.data), char => char.charCodeAt(0)), { createNew: true });
       }
     },
     cleanup: (failure ? [fixtures.at(-1)] : fixtures).filter(owned => owned && !owned.closed).map(owned => async () => {
-      await finalizeNativeCase({ cleanup: [() => owned.session.close(), () => owned.server.close()] });
+      await finalizeNativeCase({ cleanup: [() => owned.session?.close(), () => owned.server.close()] });
       owned.closed = true;
-      if (failure) await Deno.writeTextFile(`${owned.directory}/failed-fixture-closure.json`, JSON.stringify({ targetClosed: true, serverClosed: true, failureCapturedBeforeClosure: true, filesRetained: true }), { createNew: true });
+      if (failure) await Deno.writeTextFile(`${owned.directory}/failed-fixture-closure.json`, JSON.stringify({ targetClosed: owned.session ? true : null, serverClosed: true, failureCapturedBeforeClosure: true, filesRetained: true }), { createNew: true });
     }),
   });
 }

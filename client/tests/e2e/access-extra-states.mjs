@@ -38,16 +38,20 @@ try{
     await fixture(granted?'clipboard-success':'clipboard-denied',!granted,async()=>{const s=f.session;
     await prepareClipboardWitness(s);await f.settings();const before=await Deno.readTextFile(f.accountsFile);
     assert(await s.evaluate('!isSecureContext&&navigator.clipboard===undefined'),'Normal insecure HTTP copy fallback');
-    const prior=await captureClipboard(s),marker=`before-${label}`;await writeClipboardText(s,marker);
-    if(!granted)await s.evaluate("(()=>{const native=document.execCommand;document.execCommand=function(command,...rest){return command==='copy'?false:native.call(this,command,...rest);};return true;})()");
-    const bundles=[];s.page.onEvent(event=>{if(event.method==='Network.responseReceived'&&event.params.response.url.endsWith('/account/totp-enrolment'))bundles.push(event.params.requestId);});
-    await s.button('Add authenticator');await s.poll("document.querySelector('.authenticator-qr')?.naturalWidth>0");assert(bundles.length===1,'One actual enrollment');
-    const wire=await s.send('Network.getResponseBody',{requestId:bundles[0]}),bundle=JSON.parse(wire.base64Encoded?atob(wire.body):wire.body);
-    await s.button('Copy setup key');await s.poll(`document.querySelector('.authenticator-enrollment')?.textContent.includes(${JSON.stringify(granted?'Setup key copied.':'Could not copy the setup key. Please try again.')})`);
-    assert(await readClipboardText(s)===(granted?bundle.secret:marker),'Real clipboard matches copy capability');
-    await f.fill('#account-dialog-current-password','still-owned-password');await s.poll("document.activeElement===document.querySelector('#account-dialog-current-password')");
-    await retained();assert(await Deno.readTextFile(f.accountsFile)===before&&(await f.api('auth-check')).status===200,'Copy never changes credentials/session');
-    await restoreClipboard(s,prior);await finish({nativeCopyAction:true,actualClipboardMatchesBundle:granted,refusedCopyLeftClipboardUnchanged:!granted,regularHttpOrigin:true,followingFieldFocusable:true,configAndSessionUnchanged:true,literalDirtyBufferRetained:true,priorClipboardRestored:true});
+    await fixtureScope(async clipboard => {
+      const prior=await captureClipboard(s),marker=`before-${label}`;
+      clipboard.defer(()=>restoreClipboard(s,prior));
+      await writeClipboardText(s,marker);
+      if(!granted)await s.evaluate("(()=>{const native=document.execCommand;document.execCommand=function(command,...rest){return command==='copy'?false:native.call(this,command,...rest);};return true;})()");
+      const bundles=[];clipboard.defer(s.page.onEvent(event=>{if(event.method==='Network.responseReceived'&&event.params.response.url.endsWith('/account/totp-enrolment'))bundles.push(event.params.requestId);}));
+      await s.button('Add authenticator');await s.poll("document.querySelector('.authenticator-qr')?.naturalWidth>0");assert(bundles.length===1,'One actual enrollment');
+      const wire=await s.send('Network.getResponseBody',{requestId:bundles[0]}),bundle=JSON.parse(wire.base64Encoded?atob(wire.body):wire.body);
+      await s.button('Copy setup key');await s.poll(`document.querySelector('.authenticator-enrollment')?.textContent.includes(${JSON.stringify(granted?'Setup key copied.':'Could not copy the setup key. Please try again.')})`);
+      assert(await readClipboardText(s)===(granted?bundle.secret:marker),'Real clipboard matches copy capability');
+      await f.fill('#account-dialog-current-password','still-owned-password');await s.poll("document.activeElement===document.querySelector('#account-dialog-current-password')");
+      await retained();assert(await Deno.readTextFile(f.accountsFile)===before&&(await f.api('auth-check')).status===200,'Copy never changes credentials/session');
+    });
+    await finish({nativeCopyAction:true,actualClipboardMatchesBundle:granted,refusedCopyLeftClipboardUnchanged:!granted,regularHttpOrigin:true,followingFieldFocusable:true,configAndSessionUnchanged:true,literalDirtyBufferRetained:true,priorClipboardRestored:true});
     });
   }
   for(const lost of [false,true]){

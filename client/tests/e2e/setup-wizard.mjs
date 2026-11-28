@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { finalizeNativeCase } from "./native-case-finalization.mjs";
 import { assertToggleGeometry } from "./settings-frame-native.mjs";
 import { identityTokenScope } from "../../../shared/identity_token.ts";
+import { assertBlankSetupBlocked } from "./setup-validation-native.mjs";
+import { assertEquals } from "@std/assert";
 
 const CDP_PORT = Number(process.env.CDP_PORT || 9399);
 const ARTIFACTS = await Deno.makeTempDir({ prefix: "setup-wizard-shots-" });
@@ -346,15 +348,26 @@ try {
   await page.goto(`${C.baseUrl}/`);
   await page.poll(`document.querySelector("[role=dialog]") !== null`);
   await selectMode(page, "edit");
-  await page.click("button[type=submit]");
-  assert((await (await fetch(`${C.baseUrl}/_/api/setup`)).json()).setupRequired === true,
-    "setup cannot complete before the owner supplies credentials");
-  await fillField(page, "#setup-login", "edit-owner");
-  await fillField(page, "#setup-password", "edit-password");
-  await page.click("button[type=submit]");
-  await page.poll(`location.pathname === '/' && !document.querySelector('.identity-setup')`, {
-    timeout: 15000,
+  const setupPosts = [];
+  const stopSetup = page.onEvent(({ method, params }) => {
+    if (method === "Network.requestWillBeSent" && params.request.method === "POST" && params.request.url === `${C.baseUrl}/_/api/setup`) {
+      setupPosts.push({ id:params.requestId });
+    }
+    if (method === "Network.responseReceived") {
+      const setup = setupPosts.find(post => post.id === params.requestId);
+      if (setup) setup.status = params.response.status;
+    }
   });
+  try {
+    await assertBlankSetupBlocked(page);
+    assertEquals(setupPosts, [], "The blank native attempt must not send a setup POST");
+    await fillField(page, "#setup-login", "edit-owner");
+    await fillField(page, "#setup-password", "edit-password");
+    await page.click("button[type=submit]");
+    await page.poll(`location.pathname === '/' && !document.querySelector('.identity-setup')`, { timeout: 15000 });
+    await page.poll(`fetch('/_/api/auth-check').then(r=>r.json()).then(s=>s.principal.login==='edit-owner' && s.capabilities.canManageVault)`);
+    assertEquals(setupPosts.map(post => post.status), [200], "Only the completed credential submission initialized C");
+  } finally { stopSetup(); }
   await page.evaluate(clearSession);
   await page.reload();
   await page.poll(`fetch('/_/api/auth-check').then(r=>r.json()).then(s=>s.principal.kind==='guest' && s.capabilities.canEdit)`);

@@ -175,6 +175,13 @@ try {
       await current.session.poll("!!document.querySelector('#account-current-password')");
       for(const [selector,value] of [['#account-current-password','fifo-secret'],['#account-new-password','fifo-private'],['#account-confirm-password','fifo-private']]){await current.session.click(selector);await current.session.type(value);}
       await current.session.button('Change password');
+      const handoff = await current.session.poll(`(() => {
+        const preparing = document.querySelector('#account-status')?.textContent.trim() === 'Preparing to change your credentials...';
+        const confirmationOpen = [...document.querySelectorAll('[role=dialog] h2')].some(title => title.textContent.trim() === 'Change password and log out?');
+        const saving = document.querySelector('[data-note-save-status]')?.textContent.startsWith('Saving...') === true;
+        return (preparing || confirmationOpen) && { preparing, confirmationOpen, saving };
+      })()`);
+      assert(handoff.preparing && handoff.saving && !handoff.confirmationOpen, `Password handoff did not wait for Save acknowledgement: ${JSON.stringify(handoff)}`);
     }
     assert(await current.session.evaluate("sessionStorage.getItem('globnotes:session:root') === window.__fifoToken && !!document.querySelector('.cm-content')"), "Pending handoff revoked credentials/editor");
     await release(0);

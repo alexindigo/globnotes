@@ -7,6 +7,7 @@ import { applicationServer } from "./http-origin.mjs";
 import { connect, launchBrowser, stopBrowser } from "./cdp.mjs";
 import { createNativeTotpClock } from "./native-totp-fixture.mjs";
 import { captureClipboard, prepareClipboardWitness, restoreClipboard, writeClipboardText } from "./native-clipboard.mjs";
+import { assertBlankSetupBlocked } from "./setup-validation-native.mjs";
 
 const login = "desktop-user", password = "desktop-password";
 const setup = "/_/api/setup", account = "/_/api/account", enrollment = `${account}/totp-enrolment`;
@@ -63,7 +64,7 @@ await fixtureScope(async scope => {
   await page.goto(server.baseUrl);
   await page.poll("!!document.querySelector('.identity-setup')");
   assertEquals(await page.evaluate("document.querySelector('input[name=identity-everybody]:checked')?.value"), "view");
-  await page.click(".identity-setup button[type=submit]");
+  await assertBlankSetupBlocked(page);
   assertEquals(setupWrites().length, 0, "Missing credentials must not submit setup");
   await page.fill("#setup-login", login);
   await page.fill("#setup-password", password);
@@ -121,6 +122,7 @@ await fixtureScope(async scope => {
       await page.evaluate("document.fonts.ready");
       const count = wire.filter(row => row.path === enrollment).length;
       held = undefined;
+      await writeClipboardText(page, "desktop-copy-sentinel");
       await page.send("Fetch.enable", { patterns: [{ urlPattern: `*${enrollment}`, requestStage: "Request" }] });
       try {
         await page.clickText("Add authenticator");
@@ -134,23 +136,27 @@ await fixtureScope(async scope => {
       assertEquals(wire.filter(row => row.path === enrollment).slice(count).map(row => [row.method, row.status]), [["POST", 200]]);
       assert(typeof bundle.secret === "string" && bundle.secret.length > 0);
       await page.poll("document.querySelector('.authenticator-qr')?.complete && document.querySelector('.authenticator-qr').naturalWidth > 0");
+      assertEquals(await page.readClipboard(), "desktop-copy-sentinel", "Opening enrollment does not copy the key");
       assertEquals(await page.evaluate("document.querySelector('.manual-key')?.textContent"), bundle.secret, "Manual key is the exact issued key");
       assert(!await page.evaluate(`document.querySelector('main').textContent.includes(${JSON.stringify(bundle.secret)})`), "Manual key is confined to the enrollment dialog");
       actionGeometry = await fit(label);
       await page.screenshot(`${artifacts}/${label}-ready.png`);
 
-      await writeClipboardText(page, "desktop-copy-sentinel");
-      assertEquals(await page.readClipboard(), "desktop-copy-sentinel", "Opening enrollment does not copy the key");
       await page.clickText("Copy setup key");
       await page.poll("document.querySelector('.authenticator-enrollment')?.textContent.includes('Setup key copied')");
       assertEquals(await page.readClipboard(), bundle.secret);
       assertEquals(await fit(`${label} copy feedback`), actionGeometry);
       await page.screenshot(`${artifacts}/${label}-copied.png`);
       await writeClipboardText(page, "desktop-keyboard-sentinel");
+      assertEquals(await page.readClipboard(), "desktop-keyboard-sentinel", "Mouse copy cannot satisfy the keyboard proof");
       await page.evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(dialog + " button")})).find(b=>b.textContent.trim()==='Copy setup key').focus()`);
       await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" });
       await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
-      assertEquals(await page.readClipboard(), bundle.secret, "Keyboard activates another copy of the same key");
+      const keyboardCopy = await waitUntil(async () => {
+        const observed = await page.readClipboard();
+        return observed === bundle.secret ? done(observed) : pending({ clipboardChanged: observed !== "desktop-keyboard-sentinel" });
+      }, { label: "keyboard copy reaches the clipboard" });
+      assertEquals(keyboardCopy, bundle.secret, "Keyboard activates another copy of the same key");
       await page.click(apply);
       assertEquals(await page.evaluate(`document.querySelector('${nextCode}').validity.valueMissing`), true);
       assertEquals(accountWrites().length, 0, "Copying and incomplete form submission do not change credentials");

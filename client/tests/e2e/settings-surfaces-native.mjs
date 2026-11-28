@@ -6,6 +6,7 @@ import { awaitHealthy, bootServer, nativeFixtureAdmin } from './harness-helpers.
 import { applicationServer, assertHttpTestUrl } from './http-origin.mjs';
 import { nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
 import { signInNative, tokenExpression } from "./settings-access-native.mjs";
+import { finalizeNativeCase } from './native-case-finalization.mjs';
 import { assertSettingsActionHierarchy, assertSettingsHeaderRuleEdge, assertSettingsHeaderGeometry, assertSettingRowAlignment, assertSettingsVisualLanes, assertSettingsPaneEdges, assertSettingsProseMeasure, assertSettingsUiRules } from './settings-frame-native.mjs';
 import { assertSettingsActionZones } from './settings-primitives-native.mjs';
 
@@ -105,13 +106,15 @@ export async function exerciseSettingsSurfaces({port,directory,matrix=cells,fixt
       const child=new Deno.Command(Deno.execPath(),{args:['run','--cached-only','--frozen',`--config=${ROOT}/deno.json`,'--unstable-worker-options','--allow-read','--allow-write','--allow-net','--allow-env',`${ROOT}/server/main.ts`],cwd,clearEnv:true,env:{PATH:Deno.env.get('PATH'),HOME:Deno.env.get('HOME'),TMPDIR:Deno.env.get('TMPDIR'),GLOBNOTES_GLOBNOTES_PATH:vault,GLOBNOTES__METADATA_PATH:metadataBase(vault,state),GLOBNOTES__SERVER_HOST:host,GLOBNOTES__SERVER_PORT:String(appPort),GLOBNOTES_GLOBNOTES_PLUGINS_AUTOENABLE:'false'},stdout:'piped',stderr:'piped'}).spawn();
       const drains=['stdout','stderr'].map(async channel=>{const file=await Deno.open(`${logs}/server-${channel}.log`,{write:true,createNew:true});try{for await(const bytes of child[channel]){let at=0;while(at<bytes.length)at+=await file.write(bytes.subarray(at));}}finally{file.close();}});
       server={baseUrl:origin(appPort),pid:child.pid,cwd,async close(){try{child.kill('SIGTERM');await child.status;await Promise.all(drains);}finally{await Deno.remove(cwd,{recursive:true});}}};
+      owners.push({name,vault,state,pid:server.pid,cwd:server.cwd,origin:server.baseUrl});
       await awaitHealthy(server.baseUrl,{label:'Surface first-run health',child});
     }else{
       const input = await nativeFixtureInput(nativeAccountScenario({ account: actor, everybody: name === "protected" ? "none" : "edit" }));
       server = await bootServer(vault,state,{...input,env:{TMPDIR:Deno.env.get('TMPDIR')},logsDir:logs});
-      ({ headers: adminHeaders } = await nativeFixtureAdmin(server));
+      owners.push({name,vault,state,pid:server.pid,cwd:server.cwd,origin:server.baseUrl});
+      ({headers:adminHeaders}=await nativeFixtureAdmin(server));
     }
-    session=await nativeSession({port});owners.push({name,vault,state,pid:server.pid,cwd:server.cwd,origin:server.baseUrl,targetId:session.targetId});
+    session=await nativeSession({port});owners.at(-1).targetId=session.targetId;
   }
   async function visit(cell,name){
     await session.send('Emulation.setDeviceMetricsOverride',{width:cell.width,height:cell.height,deviceScaleFactor:cell.dpr,mobile:false});
@@ -126,11 +129,20 @@ export async function exerciseSettingsSurfaces({port,directory,matrix=cells,fixt
   }
   async function close(){
     if(!session&&!server)return;
-    const owner=owners.at(-1),errors=[...session.errors];
-    try{await session.close();}finally{await server.close();}
-    const targets=await fetch(`http://127.0.0.1:${port}/json/list`).then(r=>r.json());owner.targetClosed=!targets.some(target=>target.id===owner.targetId);
-    try{await fetch(`${server.baseUrl}/_/api/health`,{signal:AbortSignal.timeout(1500)});owner.serverClosed=false;}catch{owner.serverClosed=true;}
-    session=null;server=null;assert(!errors.length&&owner.targetClosed&&owner.serverClosed,`Surface fixture cleanup/errors: ${JSON.stringify(errors)}`);
+    const target=session,backend=server,owner=owners.at(-1);
+    session=null;server=null;
+    await finalizeNativeCase({cleanup:[()=>target?.close(),()=>backend?.close(),async()=>{
+      if(target){
+        const targets=await fetch(`http://127.0.0.1:${port}/json/list`).then(r=>r.json());
+        owner.targetClosed=!targets.some(row=>row.id===target.targetId);
+        assert(owner.targetClosed&&!target.errors.length,`Surface target cleanup/errors: ${JSON.stringify(target.errors)}`);
+      }
+    },async()=>{
+      owner.serverClosed=false;
+      try{const response=await fetch(`${backend.baseUrl}/_/api/health`,{signal:AbortSignal.timeout(1500)});await response.body?.cancel();}
+      catch(error){if(!(error instanceof TypeError))throw error;owner.serverClosed=true;}
+      assert(owner.serverClosed,'Surface server still accepts connections');
+    }]});
   }
   try{
     if(fixtures.includes('main')){
@@ -173,11 +185,11 @@ export async function exerciseSettingsSurfaces({port,directory,matrix=cells,fixt
     failure=error;
     if(session){
       const observation=await inspect("(async()=>{const token=sessionStorage.getItem('globnotes:session:root'),headers=token?{authorization:'Bearer '+token}:{},config=await fetch('/_/api/config',{headers}).then(r=>r.json()),response=await fetch('/_/api/access',{headers}),view=await response.json();return {url:location.href,hasToken:!!token,body:document.body.innerText,access:{status:response.status,everybody:view.everybody},config:{principal:config.principal,capabilities:config.capabilities,setupRequired:config.setupRequired,authorityRevision:config.authorityRevision}};})()").catch(cause=>({diagnosticError:cause.message}));
-      await Deno.writeTextFile(`${directory}/failure-observation.json`,JSON.stringify(observation,null,2),{createNew:true});
+      await finalizeNativeCase({error,report:()=>Deno.writeTextFile(`${directory}/failure-observation.json`,JSON.stringify(observation,null,2),{createNew:true})});
     }
     throw error;
   }
-  finally{if(session)await close();await Deno.writeTextFile(`${directory}/matrix.json`,JSON.stringify({cells:matrix,observations,owners,failure:failure?.message??null},null,2),{createNew:true});}
+  finally{await finalizeNativeCase({error:failure,cleanup:[close,()=>Deno.writeTextFile(`${directory}/matrix.json`,JSON.stringify({cells:matrix,observations,owners,failure:failure?.message??null},null,2),{createNew:true})]});}
   return {cells:matrix.length,surfaces:observations.length,maximumOverflow:Math.max(...observations.flatMap(row=>row.owners.map(owner=>owner.overflow))),owners};
 }
 import { metadataBase, metadataDirectory } from "./config-fixture.mjs";
