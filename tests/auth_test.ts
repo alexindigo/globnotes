@@ -110,16 +110,21 @@ for (const everybody of ["none", "view", "edit"] as const) {
         detail: "This account cannot perform that operation.",
         code: "operation_not_permitted",
       }]);
-      assertEquals(
-        (await api("notes/Seed", "GET", undefined, bearer)).body.content,
-        "first account note",
-      );
       const cookieName = identityTokenScope("").cookieName;
       const cookie = { cookie: `${cookieName}=${setup.body.access_token}` };
-      assertEquals(
-        (await api("notes/Seed", "GET", undefined, cookie)).body.content,
-        "first account note",
-      );
+      for (const credentials of [bearer, cookie]) {
+        const status = await api("auth-check", "GET", undefined, credentials);
+        assertEquals([
+          status.status,
+          status.body.principal.kind,
+          status.body.principal.id,
+        ], [200, "account", person.id]);
+        const note = await api("notes/Seed", "GET", undefined, credentials);
+        assertEquals([note.status, note.body.content], [
+          200,
+          "first account note",
+        ]);
+      }
       const invalid = await api("token", "POST", {
         username: "alice",
         password: "bad",

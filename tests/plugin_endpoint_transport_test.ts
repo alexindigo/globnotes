@@ -13,7 +13,10 @@ import { ObservedClock } from "../server/observed_time.ts";
 import { LivenessClock } from "./helpers/worker_liveness.ts";
 import type { PluginRuntime } from "../server/plugins/runtime.ts";
 import { state } from "../server/state.ts";
-import { pluginFixture } from "./helpers/plugin_fixture.ts";
+import {
+  pluginFixture,
+  preparePluginFixture,
+} from "./helpers/plugin_fixture.ts";
 import { bootServer } from "./helpers/boot.ts";
 import { fixtureAdmin } from "./helpers/fixture_http.ts";
 import {
@@ -404,116 +407,107 @@ Deno.test("review repairs: R04 body wait admitted to A cannot invoke B reused en
 });
 
 async function endpointFixture(prefix = "", invalid?: "grammar" | "shape") {
-  const fixture = await pluginFixture();
-  const common = {
-    "service.js":
-      "export function activate(ctx){ctx.commands.register({id:'calls',label:'Calls',target:'server'},async()=>await ctx.data.load())}",
-    "endpoints/item/#name/get.js":
-      "export default req=>({value:req.params.name,path:req.path,query:req.query})",
-    "endpoints/shared/get.js":
-      "export default async(req,ctx)=>{const data=await ctx.data.load();await ctx.data.save({calls:(data.values.calls??0)+1},data.revision);return{method:'GET'}}",
-    "endpoints/shared/post.js":
-      "export default async(req,ctx)=>{const data=await ctx.data.load();await ctx.data.save({calls:(data.values.calls??0)+1},data.revision);return{method:'POST'}}",
-    "endpoints/shared/put.js":
-      "export default async(req,ctx)=>{const data=await ctx.data.load();await ctx.data.save({calls:(data.values.calls??0)+1},data.revision);return{method:'PUT'}}",
-    "endpoints/post-only/post.js": "export default()=>({method:'POST'})",
-    "endpoints/huge/get.js":
-      "export default()=>({text:'é'.repeat(8*1024*1024)})",
-    "endpoints/exact/get.js": "export default()=>('x'.repeat(16*1024*1024-2))",
-  };
-  await fixture.install(
-    "transport",
-    {
-      runtime: { server: "service.js" },
-      ...(invalid ? { hooks: ["pre-save"] } : {}),
-      capabilities: { network: false, imports: false },
-    },
-    invalid
-      ? {
+  const { value, close } = await preparePluginFixture(
+    async (fixture, scope) => {
+      const common = {
         "service.js":
-          "export function activate(ctx){ctx.hooks.on('pre-save',()=>{});ctx.commands.register({id:'calls',label:'Calls',target:'server'},async()=>await ctx.data.load())}",
-        "endpoints/item/#name/get.js": common["endpoints/item/#name/get.js"],
-        ...(invalid === "grammar"
-          ? {
-            "endpoints/bad/#(unknown)value/get.js":
-              "export default()=>({bad:true})",
-          }
-          : {
-            "endpoints/item/#other/get.js":
-              "export default()=>({duplicate:true})",
-          }),
-      }
-      : common,
-  );
-  await fixture.install("transport-unrelated", {
-    runtime: { server: "service.js" },
-  }, {
-    "service.js":
-      "export function activate(ctx){ctx.commands.register({id:'alive',label:'Alive',target:'server'},()=>({alive:true}))}",
-    "endpoints/get.js": "export default()=>({alive:true})",
-  });
-  const server = await bootServer({
-    GLOBNOTES_GLOBNOTES_PATH: fixture.vault,
-    GLOBNOTES__METADATA_PATH: fixture.metadataBase,
-    fixtureScenario: publicScenario(),
-    GLOBNOTES__SERVER_PATHPREFIX: prefix,
-  });
-  const base = `${server.baseUrl}${prefix}`;
-  const admin = await fixtureAdmin(server, prefix);
-  type Entry = { id: string; status: string; diagnostics: unknown[] };
-  let current: Entry;
-  try {
-    // `transport` must reach its expected terminal state (R24's invalid
-    // tables fail activation) and the unrelated plugin must be ready. The
-    // other terminal state fails at once; both states are always reported.
-    const expected = invalid ? "failed" : "ready";
-    current = await waitUntil(async (signal) => {
-      const catalog = await (await admin.fetch(`${base}/_/api/plugin-host`, {
-        signal,
-      })).json();
-      const find = (id: string) =>
-        catalog.plugins.find((plugin: Entry) => plugin.id === id) as
-          | Entry
-          | undefined;
-      const state = {
-        transport: find("transport"),
-        "transport-unrelated": find("transport-unrelated"),
+          "export function activate(ctx){ctx.commands.register({id:'calls',label:'Calls',target:'server'},async()=>await ctx.data.load())}",
+        "endpoints/item/#name/get.js":
+          "export default req=>({value:req.params.name,path:req.path,query:req.query})",
+        "endpoints/shared/get.js":
+          "export default async(req,ctx)=>{const data=await ctx.data.load();await ctx.data.save({calls:(data.values.calls??0)+1},data.revision);return{method:'GET'}}",
+        "endpoints/shared/post.js":
+          "export default async(req,ctx)=>{const data=await ctx.data.load();await ctx.data.save({calls:(data.values.calls??0)+1},data.revision);return{method:'POST'}}",
+        "endpoints/shared/put.js":
+          "export default async(req,ctx)=>{const data=await ctx.data.load();await ctx.data.save({calls:(data.values.calls??0)+1},data.revision);return{method:'PUT'}}",
+        "endpoints/post-only/post.js": "export default()=>({method:'POST'})",
+        "endpoints/huge/get.js":
+          "export default()=>({text:'é'.repeat(8*1024*1024)})",
+        "endpoints/exact/get.js":
+          "export default()=>('x'.repeat(16*1024*1024-2))",
       };
-      if (state["transport-unrelated"]?.status === "failed") {
-        return failed("plugin 'transport-unrelated' failed", state);
-      }
-      const settled = ["ready", "failed"].includes(
-        state.transport?.status ?? "",
+      await fixture.install(
+        "transport",
+        {
+          runtime: { server: "service.js" },
+          ...(invalid ? { hooks: ["pre-save"] } : {}),
+          capabilities: { network: false, imports: false },
+        },
+        invalid
+          ? {
+            "service.js":
+              "export function activate(ctx){ctx.hooks.on('pre-save',()=>{});ctx.commands.register({id:'calls',label:'Calls',target:'server'},async()=>await ctx.data.load())}",
+            "endpoints/item/#name/get.js":
+              common["endpoints/item/#name/get.js"],
+            ...(invalid === "grammar"
+              ? {
+                "endpoints/bad/#(unknown)value/get.js":
+                  "export default()=>({bad:true})",
+              }
+              : {
+                "endpoints/item/#other/get.js":
+                  "export default()=>({duplicate:true})",
+              }),
+          }
+          : common,
       );
-      if (settled && state.transport!.status !== expected) {
-        return failed(
-          `plugin 'transport' is ${
-            state.transport!.status
-          }, expected ${expected}`,
-          state,
+      await fixture.install("transport-unrelated", {
+        runtime: { server: "service.js" },
+      }, {
+        "service.js":
+          "export function activate(ctx){ctx.commands.register({id:'alive',label:'Alive',target:'server'},()=>({alive:true}))}",
+        "endpoints/get.js": "export default()=>({alive:true})",
+      });
+      const server = (await scope.acquire(() =>
+        bootServer({
+          GLOBNOTES_GLOBNOTES_PATH: fixture.vault,
+          GLOBNOTES__METADATA_PATH: fixture.metadataBase,
+          fixtureScenario: publicScenario(),
+          GLOBNOTES__SERVER_PATHPREFIX: prefix,
+        }), (server) => server.close())).value;
+      const base = `${server.baseUrl}${prefix}`;
+      const admin = await fixtureAdmin(server, prefix);
+      type Entry = { id: string; status: string; diagnostics: unknown[] };
+      // `transport` must reach its expected terminal state (R24's invalid
+      // tables fail activation) and the unrelated plugin must be ready. The
+      // other terminal state fails at once; both states are always reported.
+      const expected = invalid ? "failed" : "ready";
+      const current = await waitUntil(async (signal) => {
+        const catalog = await (await admin.fetch(`${base}/_/api/plugin-host`, {
+          signal,
+        })).json();
+        const find = (id: string) =>
+          catalog.plugins.find((plugin: Entry) => plugin.id === id) as
+            | Entry
+            | undefined;
+        const state = {
+          transport: find("transport"),
+          "transport-unrelated": find("transport-unrelated"),
+        };
+        if (state["transport-unrelated"]?.status === "failed") {
+          return failed("plugin 'transport-unrelated' failed", state);
+        }
+        const settled = ["ready", "failed"].includes(
+          state.transport?.status ?? "",
         );
-      }
-      if (settled && state["transport-unrelated"]?.status === "ready") {
-        return done(state.transport!);
-      }
-      return waitPending(state);
-    }, { label: "endpoint fixture settled", children: [server] });
-  } catch (error) {
-    await server.close().catch(() => {});
-    throw error;
-  }
-  return {
-    fixture,
-    server,
-    base,
-    current,
-    async close() {
-      await server.close();
-      console.log(
-        JSON.stringify({ retainedEndpointTransportFixture: fixture.root }),
-      );
+        if (settled && state.transport!.status !== expected) {
+          return failed(
+            `plugin 'transport' is ${
+              state.transport!.status
+            }, expected ${expected}`,
+            state,
+          );
+        }
+        if (settled && state["transport-unrelated"]?.status === "ready") {
+          return done(state.transport!);
+        }
+        return waitPending(state);
+      }, { label: "endpoint fixture settled", children: [server] });
+      return { fixture, base, current };
     },
-  };
+    { retain: true },
+  );
+  return { ...value, close };
 }
 
 for (const prefix of ["", "/notes"]) {

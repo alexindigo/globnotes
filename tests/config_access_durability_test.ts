@@ -19,6 +19,8 @@ Deno.test("access durability: committed ACL reaches readers and projects a redac
       rename = Deno.renameSync,
       warning = logger.warning;
     const warnings: unknown[][] = [];
+    const privateError = "private fixture payload must not leak";
+    const durabilityBefore = config.storageDurability;
     let published = false;
     const updateId = createUuid(), epoch = lifecycle.epoch;
     try {
@@ -33,7 +35,7 @@ Deno.test("access durability: committed ACL reaches readers and projects a redac
             published && String(file) === config.statePath &&
             handle.statSync().isDirectory
           ) {
-            throw new Error("private fixture payload must not leak");
+            throw new Error(privateError);
           }
           sync();
         };
@@ -83,7 +85,7 @@ Deno.test("access durability: committed ACL reaches readers and projects a redac
     ]);
     assertEquals(warnings.length, 1);
     assertFalse(JSON.stringify(warnings).includes(config.statePath));
-    assertFalse(JSON.stringify(warnings).includes("private fixture"));
+    assertFalse(JSON.stringify(warnings).includes(privateError));
     const disk = JSON.parse(
       Deno.readTextFileSync(`${config.statePath}/access.json`),
     );
@@ -100,9 +102,11 @@ Deno.test("access durability: committed ACL reaches readers and projects a redac
       view.capabilities.canRead,
       view.capabilities.canEdit,
     ], [false, { kind: "guest" }, true, false]);
-    assertEquals(view.storageDurability.warning, true);
-    assertEquals(view.storageDurability.warningCount > 0, true);
-    assertFalse(
-      JSON.stringify(view.storageDurability).includes(config.statePath),
-    );
+    assertEquals(view.storageDurability, {
+      warning: true,
+      warningCount: durabilityBefore.warningCount + 1,
+    });
+    const publicResponse = JSON.stringify(view);
+    assertFalse(publicResponse.includes(config.statePath));
+    assertFalse(publicResponse.includes(privateError));
   }));

@@ -560,22 +560,6 @@
     "family": "legacy-clock-roots"
   },
   {
-    "file": "tests/config_consumers_test.ts",
-    "capability": "Date.now",
-    "line": 160,
-    "source": "Date.now",
-    "context": "const before = Math.floor(Date.now() / 1000);",
-    "family": "legacy-clock-roots"
-  },
-  {
-    "file": "tests/config_consumers_test.ts",
-    "capability": "Date.now",
-    "line": 166,
-    "source": "Date.now",
-    "context": "const after = Math.floor(Date.now() / 1000);",
-    "family": "legacy-clock-roots"
-  },
-  {
     "file": "tests/helpers/catalog_work_stall_server.ts",
     "capability": "Date.now",
     "line": 41,

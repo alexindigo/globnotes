@@ -9,7 +9,10 @@ import { publicScenario } from "./helpers/fixture_scenarios.ts";
 import { assert, assertEquals } from "@std/assert";
 import { bootServer } from "./helpers/boot.ts";
 import { ENDPOINT_PLUGIN } from "./helpers/endpoint_plugin.ts";
-import { pluginFixture, withPluginFixture } from "./helpers/plugin_fixture.ts";
+import {
+  preparePluginFixture,
+  withPluginFixture,
+} from "./helpers/plugin_fixture.ts";
 import { createIdentityPluginEvents } from "../server/plugins/identity_events.ts";
 import { fixtureAdmin } from "./helpers/fixture_http.ts";
 import { accountRouteFixture } from "./helpers/account_route_fixture.ts";
@@ -20,23 +23,27 @@ import type { PathfinderRequest } from "@pathfinder/pathfinder";
 import { catalogPluginReady } from "./helpers/plugin_ready.ts";
 import { done, pending as waitPending, waitUntil } from "./helpers/wait.ts";
 
-async function pluginApiServer(opts: Record<string, string> = {}) {
-  const fixture = await pluginFixture();
-  await fixture.install("ep", ENDPOINT_PLUGIN.manifest, ENDPOINT_PLUGIN.files);
-  const server = await bootServer({
-    GLOBNOTES_GLOBNOTES_PATH: fixture.vault,
-    GLOBNOTES__METADATA_PATH: fixture.metadataBase,
-    fixtureScenario: publicScenario(),
-    GLOBNOTES__SERVER_PATHPREFIX: "",
-    ...opts,
-  });
-  // Wait until the service runtime reports ready through the catalog.
-  const admin = await fixtureAdmin(server);
-  await catalogPluginReady(server, "ep", { headers: admin.headers });
-  const catalog =
-    await (await admin.fetch(`${server.baseUrl}/_/api/plugin-host`))
-      .json();
-  return { fixture, server, catalog, admin };
+async function pluginApiServer() {
+  const { value, close } = await preparePluginFixture(
+    async (fixture, scope) => {
+      await fixture.install(
+        "ep",
+        ENDPOINT_PLUGIN.manifest,
+        ENDPOINT_PLUGIN.files,
+      );
+      const server = (await scope.acquire(() =>
+        bootServer({
+          GLOBNOTES_GLOBNOTES_PATH: fixture.vault,
+          GLOBNOTES__METADATA_PATH: fixture.metadataBase,
+          fixtureScenario: publicScenario(),
+          GLOBNOTES__SERVER_PATHPREFIX: "",
+        }), (server) => server.close())).value;
+      const admin = await fixtureAdmin(server);
+      await catalogPluginReady(server, "ep", { headers: admin.headers });
+      return { fixture, server, admin };
+    },
+  );
+  return { ...value, close };
 }
 
 for (const prefix of ["", "/notes"]) {
@@ -133,7 +140,7 @@ for (const prefix of ["", "/notes"]) {
 }
 
 Deno.test("plugin api: root/rest routes, decoded params, query data and actual results", async () => {
-  const { fixture, server, admin } = await pluginApiServer();
+  const { server, admin, close } = await pluginApiServer();
   try {
     const root = await fetch(`${server.baseUrl}/_/api/plugins/ep`);
     assertEquals(root.status, 200);
@@ -174,13 +181,12 @@ Deno.test("plugin api: root/rest routes, decoded params, query data and actual r
     assertEquals(shaped.headers.get("set-cookie"), null);
     assertEquals(await shaped.text(), "payload");
   } finally {
-    await server.close();
-    await fixture.dispose();
+    await close();
   }
 });
 
 Deno.test("plugin api: 404/405/Allow semantics and disabled-plugin unavailability", async () => {
-  const { fixture, server, admin } = await pluginApiServer();
+  const { server, admin, close } = await pluginApiServer();
   try {
     assertEquals(
       (await fetch(`${server.baseUrl}/_/api/plugins/ep/unknown`)).status,
@@ -281,13 +287,12 @@ Deno.test("plugin api: 404/405/Allow semantics and disabled-plugin unavailabilit
       children: [server],
     });
   } finally {
-    await server.close();
-    await fixture.dispose();
+    await close();
   }
 });
 
 Deno.test("plugin api: body bound returns 413 before plugin code runs", async () => {
-  const { fixture, server } = await pluginApiServer();
+  const { server, close } = await pluginApiServer();
   try {
     const big = new Uint8Array(16 * 1024 * 1024 + 1);
     const res = await fetch(`${server.baseUrl}/_/api/plugins/ep`, {
@@ -297,13 +302,12 @@ Deno.test("plugin api: body bound returns 413 before plugin code runs", async ()
     assertEquals(res.status, 413);
     await res.body?.cancel();
   } finally {
-    await server.close();
-    await fixture.dispose();
+    await close();
   }
 });
 
 Deno.test("plugin api: host catalog, settings round-trip, commands and blocking badges", async () => {
-  const { fixture, server, admin } = await pluginApiServer();
+  const { fixture, server, admin, close } = await pluginApiServer();
   try {
     const catalog =
       await (await admin.fetch(`${server.baseUrl}/_/api/plugin-host`))
@@ -433,13 +437,12 @@ Deno.test("plugin api: host catalog, settings round-trip, commands and blocking 
     );
     assertEquals(blocker.blocking.actions, ["delete"]);
   } finally {
-    await server.close();
-    await fixture.dispose();
+    await close();
   }
 });
 
 Deno.test("plugin api: invalidation stream delivers changes and closes on policy epoch change", async () => {
-  const { fixture, server, admin } = await pluginApiServer();
+  const { server, admin, close } = await pluginApiServer();
   const controller = new AbortController();
   try {
     const res = await fetch(`${server.baseUrl}/_/api/plugin-host/events`, {
@@ -522,13 +525,12 @@ Deno.test("plugin api: invalidation stream delivers changes and closes on policy
     await refused.body?.cancel();
   } finally {
     controller.abort();
-    await server.close();
-    await fixture.dispose();
+    await close();
   }
 });
 
 Deno.test("plugin api: vault policy endpoint materializes inventory and honors pins", async () => {
-  const { fixture, server, admin } = await pluginApiServer();
+  const { server, admin, close } = await pluginApiServer();
   try {
     const catalog =
       await (await admin.fetch(`${server.baseUrl}/_/api/plugin-host`))
@@ -558,8 +560,7 @@ Deno.test("plugin api: vault policy endpoint materializes inventory and honors p
       true,
     );
   } finally {
-    await server.close();
-    await fixture.dispose();
+    await close();
   }
 });
 

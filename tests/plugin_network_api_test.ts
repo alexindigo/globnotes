@@ -7,7 +7,8 @@ import { fixturePasswordHash } from "./helpers/config.ts";
 // SPDX-License-Identifier: LGPL-3.0-only
 
 import { assert, assertEquals } from "@std/assert";
-import { fixturePage, pluginFixture } from "./helpers/plugin_fixture.ts";
+import { fixturePage, preparePluginFixture } from "./helpers/plugin_fixture.ts";
+import type { FixtureScope } from "./helpers/fixture_scope.ts";
 import { bootServer } from "./helpers/boot.ts";
 import { catalogPluginReady } from "./helpers/plugin_ready.ts";
 import { fixtureAdmin } from "./helpers/fixture_http.ts";
@@ -20,19 +21,21 @@ import {
 
 /** Feature-owned normal launcher; importAuthority is an isolated positive control only. */
 async function bootNetworkServer(
+  scope: FixtureScope,
   env: Record<string, unknown>,
   importAuthority?: string,
   privateLockPath?: string,
 ) {
   // jsr.io:443 is an existing normal-parent import right needed by the host graph.
-  const server = await bootServer(env, {
-    denoArgs: [
-      ...importAuthority
-        ? [`--allow-import=jsr.io:443,${importAuthority}`]
-        : [],
-      ...privateLockPath ? [`--lock=${privateLockPath}`] : [],
-    ],
-  });
+  const server = (await scope.acquire(() =>
+    bootServer(env, {
+      denoArgs: [
+        ...importAuthority
+          ? [`--allow-import=jsr.io:443,${importAuthority}`]
+          : [],
+        ...privateLockPath ? [`--lock=${privateLockPath}`] : [],
+      ],
+    }), (server) => server.close())).value;
   console.log(
     JSON.stringify({
       networkFixtureParent: {
@@ -67,71 +70,78 @@ async function apiFixture(
   imports: "none" | "parent-missing" | "parent-granted" = "none",
   runtimeOnly = false,
 ) {
-  const fixture = await pluginFixture();
-  let traffic = 0;
-  let afterGateTraffic = 0;
-  const held = Promise.withResolvers<void>(),
-    releaseHeld = Promise.withResolvers<void>();
-  // Remote modules live under a per-fixture path: Deno caches remote modules
-  // by URL in the shared, persistent DENO_DIR, and the receiver's ephemeral
-  // port recurs across runs — a reused URL would be served from that cache
-  // without reaching this receiver.
-  const modules = `/${crypto.randomUUID()}`;
-  const receiver = Deno.serve(
-    { hostname: "127.0.0.1", port: 0, onListen() {} },
-    async (request) => {
-      traffic++;
-      const path = new URL(request.url).pathname;
-      if (path === "/held" || path === `${modules}/held-module.js`) {
-        held.resolve();
-        await releaseHeld.promise;
-      }
-      if (path === "/after-held" || path === `${modules}/after-module.js`) {
-        afterGateTraffic++;
-      }
-      return path.endsWith("module.js")
-        ? new Response("export const value='approved remote code'", {
-          headers: { "content-type": "application/javascript" },
-        })
-        : new Response("approved API receiver");
-    },
-  );
-  const authority = `127.0.0.1:${receiver.addr.port}`;
-  await fixture.install("networked", {
-    runtime: { server: "service.js" },
-    ...(runtimeOnly ? { hooks: ["pre-save"] } : {}),
-    settings: [fixturePage],
-    capabilities: {
-      network: runtimeOnly ? false : [authority],
-      imports: runtimeOnly || imports === "none" ? false : [authority],
-      read: [],
-      write: [],
-    },
-  }, {
-    "service.js":
-      `const instance=crypto.randomUUID(); export async function activate(ctx) {
+  const { value, close } = await preparePluginFixture(
+    async (fixture, scope) => {
+      let traffic = 0;
+      let afterGateTraffic = 0;
+      const held = Promise.withResolvers<void>(),
+        releaseHeld = Promise.withResolvers<void>();
+      scope.onCancel(() => {
+        releaseHeld.resolve();
+      });
+      // Remote modules live under a per-fixture path: Deno caches remote modules
+      // by URL in the shared, persistent DENO_DIR, and the receiver's ephemeral
+      // port recurs across runs — a reused URL would be served from that cache
+      // without reaching this receiver.
+      const modules = `/${crypto.randomUUID()}`;
+      const receiver = (await scope.acquire(() =>
+        Deno.serve(
+          { hostname: "127.0.0.1", port: 0, onListen() {} },
+          async (request) => {
+            traffic++;
+            const path = new URL(request.url).pathname;
+            if (path === "/held" || path === `${modules}/held-module.js`) {
+              held.resolve();
+              await releaseHeld.promise;
+            }
+            if (
+              path === "/after-held" || path === `${modules}/after-module.js`
+            ) {
+              afterGateTraffic++;
+            }
+            return path.endsWith("module.js")
+              ? new Response("export const value='approved remote code'", {
+                headers: { "content-type": "application/javascript" },
+              })
+              : new Response("approved API receiver");
+          },
+        ), (receiver) => receiver.shutdown())).value;
+      const authority = `127.0.0.1:${receiver.addr.port}`;
+      await fixture.install("networked", {
+        runtime: { server: "service.js" },
+        ...(runtimeOnly ? { hooks: ["pre-save"] } : {}),
+        settings: [fixturePage],
+        capabilities: {
+          network: runtimeOnly ? false : [authority],
+          imports: runtimeOnly || imports === "none" ? false : [authority],
+          read: [],
+          write: [],
+        },
+      }, {
+        "service.js":
+          `const instance=crypto.randomUUID(); export async function activate(ctx) {
       ${
-        runtimeOnly
-          ? `const settings = await ctx.settings.read();
+            runtimeOnly
+              ? `const settings = await ctx.settings.read();
       await ctx.permissions.declare({network: ${
-            imports === "none"
-              ? "settings.values.preferences.protect ? ['" + authority +
-                "'] : false"
-              : "false"
-          }, imports: ${
-            imports === "none"
-              ? "false"
-              : "settings.values.preferences.protect ? ['" + authority +
-                "'] : false"
-          }});
+                imports === "none"
+                  ? "settings.values.preferences.protect ? ['" + authority +
+                    "'] : false"
+                  : "false"
+              }, imports: ${
+                imports === "none"
+                  ? "false"
+                  : "settings.values.preferences.protect ? ['" + authority +
+                    "'] : false"
+              }});
       ctx.hooks.on('pre-save', () => {});`
-          : ""
-      }
+              : ""
+          }
       const request = ${
-        runtimeOnly
-          ? "null"
-          : `await ctx.permissions.requestAccess({kind:'network',hosts:['${authority}'],reason:'Read service status'})`
-      };
+            runtimeOnly
+              ? "null"
+              : `await ctx.permissions.requestAccess({kind:'network',hosts:['${authority}'],reason:'Read service status'})`
+          };
       ctx.commands.register({id:'inspect',label:'Inspect',target:'server'},async()=>({instance,request,view:await ctx.permissions.status()}));
       ctx.commands.register({id:'fetch',label:'Fetch',target:'server'},async()=>await(await fetch('http://${authority}/consumer')).text());
       ctx.commands.register({id:'request',label:'Request',target:'server'},()=>ctx.permissions.requestAccess({kind:'network',hosts:['${authority}'],reason:'Read service status'}));
@@ -140,142 +150,142 @@ async function apiFixture(
       ctx.commands.register({id:'import',label:'Import',target:'server'},async()=>{const module=await import('http://${authority}${modules}/module.js');return {value:module.value,network:Deno.permissions.querySync({name:'net',host:'${authority}'}).state,imports:Deno.permissions.querySync({name:'import',host:'${authority}'}).state}});
       ctx.commands.register({id:'held-fetch',label:'Held fetch',target:'server'},async()=>{await(await fetch('http://${authority}/held')).text();return await(await fetch('http://${authority}/after-held')).text()});
       ${
-        runtimeOnly
-          ? `ctx.commands.register({id:'state',label:'Settings consumer',target:'server'},async()=>({instance,settings:await ctx.settings.read()}));
+            runtimeOnly
+              ? `ctx.commands.register({id:'state',label:'Settings consumer',target:'server'},async()=>({instance,settings:await ctx.settings.read()}));
       ctx.commands.register({id:'held-import',label:'Held import',target:'server'},async()=>{const base='http://${authority}${modules}';await import(base+'/held-module.js');return (await import(base+'/after-module.js')).value;});`
-          : ""
-      }
+              : ""
+          }
     }`,
-  });
-  await fixture.install("disabled-browser", {
-    runtime: { client: "application.js" },
-  }, { "application.js": "export function activate(){}" });
-  await Deno.writeTextFile(
-    `${fixture.statePath}/plugins.json`,
-    JSON.stringify({ disabled: ["disabled-browser"] }),
-  );
-  const launchEnv = {
-    GLOBNOTES_GLOBNOTES_PATH: fixture.vault,
-    GLOBNOTES__METADATA_PATH: fixture.metadataBase,
-    fixtureScenario: publicScenario(),
-    GLOBNOTES__SERVER_PATHPREFIX: "",
-    ...extra,
-  };
-  const privateLockPath = imports === "parent-granted"
-    ? `${fixture.root}/import-control.lock`
-    : undefined;
-  if (privateLockPath) {
-    await Deno.copyFile(
-      new URL("../deno.lock", import.meta.url),
-      privateLockPath,
-    );
-  }
-  let server = await bootNetworkServer(
-    launchEnv,
-    imports === "parent-granted" ? authority : undefined,
-    privateLockPath,
-  );
-  const prefix = extra.GLOBNOTES__SERVER_PATHPREFIX ?? "";
-  const controlsAsGuest = Object.hasOwn(extra, "fixtureScenario");
-  let admin = controlsAsGuest
-    ? null
-    : await fixtureAdmin(server, String(prefix));
-  let base = `${server.baseUrl}${prefix}`;
-  const operatorFetch = (url: string, init: RequestInit) =>
-    admin ? admin.fetch(url, init) : fetch(url, init);
-  const get = async (suffix: string) =>
-    await operatorFetch(`${base}/_/api/plugin-host/${suffix}`, {
-      signal: AbortSignal.timeout(3000),
-    });
-  const view = async () => {
-    const response = await get("networked/permissions");
-    assertEquals(response.status, 200);
-    return await response.json();
-  };
-  const controls = (
-    value: Record<string, unknown>,
-    overrides: Record<string, unknown> = {},
-  ) => ({
-    revision: value.revision,
-    signature: value.signature,
-    requestSourceKey: value.requestSourceKey,
-    requestSourceRevision: value.requestSourceRevision,
-    allowNetwork: value.allowNetwork,
-    approvedNetwork: value.approvedNetwork,
-    approvedImports: value.approvedImports,
-    ...overrides,
-  });
-  const put = async (body: unknown) =>
-    await operatorFetch(`${base}/_/api/plugin-host/networked/permissions`, {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(3000),
-    });
-  const invoke = async (command: string) =>
-    await operatorFetch(
-      `${base}/_/api/plugin-host/networked/commands/${command}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: "{}",
-        signal: AbortSignal.timeout(3000),
-      },
-    );
-  const ready = async () => {
-    await catalogPluginReady(server, "networked", {
-      prefix: String(prefix),
-      headers: admin?.headers,
-    });
-  };
-  return {
-    fixture,
-    get server() {
-      return server;
-    },
-    get base() {
-      return base;
-    },
-    authority,
-    modules,
-    privateLockPath,
-    get,
-    view,
-    controls,
-    put,
-    invoke,
-    ready,
-    operatorFetch,
-    held: held.promise,
-    releaseHeld: () => releaseHeld.resolve(),
-    afterGateTraffic: () => afterGateTraffic,
-    traffic: () => traffic,
-    async restart() {
-      await server.close();
-      server = await bootNetworkServer(
-        launchEnv,
-        imports === "parent-granted" ? authority : undefined,
-        privateLockPath,
+      });
+      await fixture.install("disabled-browser", {
+        runtime: { client: "application.js" },
+      }, { "application.js": "export function activate(){}" });
+      await Deno.writeTextFile(
+        `${fixture.statePath}/plugins.json`,
+        JSON.stringify({ disabled: ["disabled-browser"] }),
       );
-      base = `${server.baseUrl}${prefix}`;
-      admin = controlsAsGuest
-        ? null
-        : await fixtureAdmin(server, String(prefix));
-    },
-    async close() {
-      releaseHeld.resolve();
-      await server.close();
-      await receiver.shutdown();
-      if (runtimeOnly) {
-        console.log(
-          JSON.stringify({
-            reviewSettingsFixtureRetained: fixture.root,
-            serverOutput: server.output,
-          }),
+      const launchEnv = {
+        GLOBNOTES_GLOBNOTES_PATH: fixture.vault,
+        GLOBNOTES__METADATA_PATH: fixture.metadataBase,
+        fixtureScenario: publicScenario(),
+        GLOBNOTES__SERVER_PATHPREFIX: "",
+        ...extra,
+      };
+      const privateLockPath = imports === "parent-granted"
+        ? `${fixture.root}/import-control.lock`
+        : undefined;
+      if (privateLockPath) {
+        await Deno.copyFile(
+          new URL("../deno.lock", import.meta.url),
+          privateLockPath,
         );
-      } else await fixture.dispose();
+      }
+      const prefix = String(extra.GLOBNOTES__SERVER_PATHPREFIX ?? "");
+      const controlsAsGuest = Object.hasOwn(extra, "fixtureScenario");
+      const launch = async () => {
+        const server = await bootNetworkServer(
+          scope,
+          launchEnv,
+          imports === "parent-granted" ? authority : undefined,
+          privateLockPath,
+        );
+        const admin = controlsAsGuest
+          ? null
+          : await fixtureAdmin(server, prefix);
+        return { server, admin, base: `${server.baseUrl}${prefix}` };
+      };
+      let { server, admin, base } = await launch();
+      const operatorFetch = (url: string, init: RequestInit) =>
+        admin ? admin.fetch(url, init) : fetch(url, init);
+      const get = async (suffix: string) =>
+        await operatorFetch(`${base}/_/api/plugin-host/${suffix}`, {
+          signal: AbortSignal.timeout(3000),
+        });
+      const view = async () => {
+        const response = await get("networked/permissions");
+        assertEquals(response.status, 200);
+        return await response.json();
+      };
+      const controls = (
+        value: Record<string, unknown>,
+        overrides: Record<string, unknown> = {},
+      ) => ({
+        revision: value.revision,
+        signature: value.signature,
+        requestSourceKey: value.requestSourceKey,
+        requestSourceRevision: value.requestSourceRevision,
+        allowNetwork: value.allowNetwork,
+        approvedNetwork: value.approvedNetwork,
+        approvedImports: value.approvedImports,
+        ...overrides,
+      });
+      const put = async (body: unknown) =>
+        await operatorFetch(`${base}/_/api/plugin-host/networked/permissions`, {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(3000),
+        });
+      const invoke = async (command: string) =>
+        await operatorFetch(
+          `${base}/_/api/plugin-host/networked/commands/${command}`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: "{}",
+            signal: AbortSignal.timeout(3000),
+          },
+        );
+      const ready = async () => {
+        await catalogPluginReady(server, "networked", {
+          prefix,
+          headers: admin?.headers,
+        });
+      };
+      return {
+        fixture,
+        get server() {
+          return server;
+        },
+        get base() {
+          return base;
+        },
+        authority,
+        modules,
+        privateLockPath,
+        get,
+        view,
+        controls,
+        put,
+        invoke,
+        ready,
+        operatorFetch,
+        held: held.promise,
+        releaseHeld: () => releaseHeld.resolve(),
+        afterGateTraffic: () => afterGateTraffic,
+        traffic: () => traffic,
+        async restart() {
+          await server.close();
+          ({ server, admin, base } = await launch());
+        },
+      };
     },
-  };
+    { retain: runtimeOnly },
+  );
+  return Object.assign(value, {
+    async close() {
+      try {
+        await close();
+      } finally {
+        if (runtimeOnly) {
+          console.log(JSON.stringify({
+            reviewSettingsFixtureRetained: value.fixture.root,
+            serverOutput: value.server.output,
+          }));
+        }
+      }
+    },
+  });
 }
 
 Deno.test("plugin network api: discovered disabled and settings-less views are protected host projections", async () => {

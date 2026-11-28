@@ -22,7 +22,12 @@ import { readManifest } from "../server/plugins/manifest.ts";
 import { servicePluginRpc } from "../server/plugins/rpc.ts";
 import { Fts5Indexer } from "../server/search/fts5.ts";
 import { initState, state } from "../server/state.ts";
-import { fixtureApiOrigin, pluginFixture } from "./helpers/plugin_fixture.ts";
+import {
+  fixtureApiOrigin,
+  pluginFixture,
+  withPluginFixture,
+} from "./helpers/plugin_fixture.ts";
+import type { FixtureScope } from "./helpers/fixture_scope.ts";
 import { requesterAuthority } from "../server/plugins/lifecycle.ts";
 import type {
   ActionReceipt,
@@ -1162,8 +1167,13 @@ Deno.test("plugin authority: independent narrow observers receive only authorize
 /** Background-fixture server: the shared launcher (helpers/boot.ts) owns its
  * clean environment, self-chosen port and lifetime; this fixture adds the
  * launch record. No permission repair. */
-async function launchBackgroundFixture(env: Record<string, unknown>) {
-  const server = await bootServer(env);
+async function launchBackgroundFixture(
+  scope: FixtureScope,
+  env: Record<string, unknown>,
+) {
+  const server =
+    (await scope.acquire(() => bootServer(env), (server) => server.close()))
+      .value;
   const admin = await fixtureAdmin(server);
   console.log(JSON.stringify({
     fixtureLaunch: {
@@ -1295,22 +1305,24 @@ Deno.test("plugin authority: fixture admission fails fast on catalog failure, ch
   }
 });
 
-Deno.test("plugin authority: real Worker HTTP timer without file hooks persists and correlates narrow granted work", async () => {
-  const fixture = await pluginFixture();
-  const begin = Promise.withResolvers<void>(),
-    fetched = Promise.withResolvers<void>();
-  let fetchObserved = false;
-  const gate = Deno.serve(
-    { hostname: "127.0.0.1", port: 0, onListen() {} },
-    async () => {
-      fetchObserved = true;
-      fetched.resolve();
-      await begin.promise;
-      return new Response("background consumer");
-    },
-  );
-  let server: Awaited<ReturnType<typeof launchBackgroundFixture>> | undefined;
-  try {
+Deno.test("plugin authority: real Worker HTTP timer without file hooks persists and correlates narrow granted work", () =>
+  withPluginFixture(async (fixture, scope) => {
+    const begin = Promise.withResolvers<void>(),
+      fetched = Promise.withResolvers<void>();
+    let fetchObserved = false;
+    scope.onCancel(() => {
+      begin.resolve();
+    });
+    const gate = (await scope.acquire(() =>
+      Deno.serve(
+        { hostname: "127.0.0.1", port: 0, onListen() {} },
+        async () => {
+          fetchObserved = true;
+          fetched.resolve();
+          await begin.promise;
+          return new Response("background consumer");
+        },
+      ), (gate) => gate.shutdown())).value;
     const content =
       "export async function activate(ctx){let receipt=null, completion=null; const response=fetch('http://127.0.0.1:" +
       gate.addr.port +
@@ -1335,7 +1347,7 @@ Deno.test("plugin authority: real Worker HTTP timer without file hooks persists 
       },
     );
     await approveFixtureNetwork(operator.network, "timer");
-    server = await launchBackgroundFixture({
+    const server = await launchBackgroundFixture(scope, {
       GLOBNOTES_GLOBNOTES_PATH: fixture.vault,
       GLOBNOTES__METADATA_PATH: fixture.metadataBase,
       fixtureScenario: publicScenario(),
@@ -1343,7 +1355,7 @@ Deno.test("plugin authority: real Worker HTTP timer without file hooks persists 
     await waitBackgroundAdmission(server, () => fetchObserved);
     const invoke = async () => {
       const response = await fetch(
-        `${server!.baseUrl}/_/api/plugin-host/timer/commands/inspect`,
+        `${server.baseUrl}/_/api/plugin-host/timer/commands/inspect`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -1383,13 +1395,7 @@ Deno.test("plugin authority: real Worker HTTP timer without file hooks persists 
         indexVisible: true,
       }),
     );
-  } finally {
-    begin.resolve();
-    await gate.shutdown();
-    await server?.close();
-    await fixture.dispose();
-  }
-});
+  }));
 
 Deno.test("plugin authority: forged pre false is rejected by the actual runtime before mutation admission", async () => {
   const service = `let incoming,wire=100000,pending=new Map(),denied=false;

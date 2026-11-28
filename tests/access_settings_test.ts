@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-import { assertEquals, assertRejects } from "@std/assert";
+import { assertEquals, assertInstanceOf, assertRejects } from "@std/assert";
 import { HttpError } from "@pathfinder/pathfinder";
 import { OperationError } from "../server/plugins/errors.ts";
 import { settingsWriteGuard } from "../server/auth/middleware.ts";
@@ -135,11 +135,13 @@ Deno.test("Access: competing updates from the same snapshot leave exactly one du
     const winner = outcomes.findIndex(({ status }) => status === "fulfilled");
     const loss = outcomes[1 - winner];
     if (loss.status !== "rejected") throw new Error("Missing stale request");
-    assertEquals(
-      loss.reason instanceof StoredConfigConflict ||
-        loss.reason instanceof OperationError,
-      true,
-    );
+    if (!(loss.reason instanceof StoredConfigConflict)) {
+      assertInstanceOf(loss.reason, OperationError);
+      assertEquals([loss.reason.status, loss.reason.code], [
+        409,
+        "operation_conflict",
+      ]);
+    }
     const disk = JSON.parse(
       Deno.readTextFileSync(`${config.statePath}/access.json`),
     );

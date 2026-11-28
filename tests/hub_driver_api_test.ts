@@ -2,7 +2,7 @@
 import { publicScenario } from "./helpers/fixture_scenarios.ts";
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { bootServer } from "./helpers/boot.ts";
-import { pluginFixture } from "./helpers/plugin_fixture.ts";
+import { pluginFixture, withPluginFixture } from "./helpers/plugin_fixture.ts";
 import {
   driverDeclaration,
   minimalDriver,
@@ -69,36 +69,36 @@ Deno.addSignalListener=(signal,listener)=>add(signal,signal==='SIGTERM'?()=>{}:l
   }
 });
 
-Deno.test("driver API: real HTTP CRUD and keys are write-only, revision-bound and instance-scoped", async () => {
-  const f = await pluginFixture();
-  const marker = "http-key-canary-/+==";
-  await f.install("test-driver", { driver: driverDeclaration }, {
-    "driver.js": minimalDriver,
-  });
-  const server = await bootServer({
-    GLOBNOTES_GLOBNOTES_PATH: f.vault,
-    GLOBNOTES__METADATA_PATH: f.metadataBase,
-    fixtureScenario: publicScenario(),
-  });
-  const admin = await fixtureAdmin(server);
-  const packets: string[] = [];
-  async function call(method: string, route = "", body?: unknown) {
-    const response = await admin.fetch(
-      `${server.baseUrl}/_/api/drivers${route}`,
-      {
-        method,
-        headers: { "content-type": "application/json" },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      },
-    );
-    const text = await response.text();
-    packets.push(text);
-    if (response.ok) {
-      assertEquals(response.headers.get("cache-control"), "no-store");
+Deno.test("driver API: real HTTP CRUD and keys are write-only, revision-bound and instance-scoped", () =>
+  withPluginFixture(async (f, scope) => {
+    const marker = "http-key-canary-/+==";
+    await f.install("test-driver", { driver: driverDeclaration }, {
+      "driver.js": minimalDriver,
+    });
+    const server = (await scope.acquire(() =>
+      bootServer({
+        GLOBNOTES_GLOBNOTES_PATH: f.vault,
+        GLOBNOTES__METADATA_PATH: f.metadataBase,
+        fixtureScenario: publicScenario(),
+      }), (server) => server.close())).value;
+    const admin = await fixtureAdmin(server);
+    const packets: string[] = [];
+    async function call(method: string, route = "", body?: unknown) {
+      const response = await admin.fetch(
+        `${server.baseUrl}/_/api/drivers${route}`,
+        {
+          method,
+          headers: { "content-type": "application/json" },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        },
+      );
+      const text = await response.text();
+      packets.push(text);
+      if (response.ok) {
+        assertEquals(response.headers.get("cache-control"), "no-store");
+      }
+      return { status: response.status, value: text ? JSON.parse(text) : null };
     }
-    return { status: response.status, value: text ? JSON.parse(text) : null };
-  }
-  try {
     const initial = await call("GET");
     assertEquals(initial.value.instances, []);
     assert(
@@ -235,11 +235,7 @@ Deno.test("driver API: real HTTP CRUD and keys are write-only, revision-bound an
       }
     }
     assertEquals([...Deno.readDirSync(f.vault)], []);
-  } finally {
-    await server.close();
-    await f.dispose();
-  }
-});
+  }));
 
 Deno.test("driver API: changed held observations still reject the reviewed decision with 409", async () => {
   const remote = memoryRemote();
