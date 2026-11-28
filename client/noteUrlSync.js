@@ -1,6 +1,7 @@
 import { createUuid } from "../shared/uuid.ts";
 import { serializeFragment } from "./fragment.js";
 import { appRelativePath, notePath } from "./notePath.js";
+import { stageRouteCommitCheck } from "./routeCommitChecks.js";
 
 /** State-to-URL owner. Readers preserve the live state at each write/timer fire;
  * router path strings retain literal slashes and router history bookkeeping.
@@ -18,19 +19,16 @@ export function createNoteUrlSync({
   let retired = false;
   const guardedEffects = new WeakMap();
   const stopRoutes = router.afterEach?.(routeCommitted);
-  const stopValidation = router.beforeResolve?.(to => {
-    const current = guardedEffects.get(to)?.current ??
-      (acknowledgementTransition?.fullPath === to.fullPath ? validators.get(acknowledgementTransition) : undefined);
-    return current?.() !== false;
-  });
 
   // Every state publication has one-shot guard authority. Save publications
   // additionally carry resource/session authority for the resulting prop update.
-  async function writeRoute(fullPath, push, acknowledgement = null, effect, current) {
+  async function writeRoute(fullPath, push, acknowledgement = null, effect, current = () => true) {
+    if (retired || !current()) return false;
     const token = { ownerId, fullPath, nonce: createUuid(), guardConsumed: false, changesMode: !!effect, ...acknowledgement };
     acknowledgementTransition = token;
     if (acknowledgement) resourceAcknowledgement = token;
-    if (current) validators.set(token, current);
+    const ownsPublication = () => !retired && acknowledgementTransition === token && current();
+    validators.set(token, ownsPublication);
     let applied = false;
     try {
       const settled = push ? router.push(fullPath) : router.replace(fullPath);
@@ -42,7 +40,11 @@ export function createNoteUrlSync({
         effect();
         return true;
       }
-      if (acknowledgement && !applied) throw new Error("Save committed, but its canonical route could not be applied. Work is retained.");
+      if (acknowledgement && !applied) {
+        if (!ownsPublication()) return false;
+        throw new Error("Save committed, but its canonical route could not be applied. Work is retained.");
+      }
+      return applied;
     } finally {
       // Failed/duplicated/cancelled writes must not authorize a later visit to
       // the same URL. An older completion cannot retire a newer publication.
@@ -95,7 +97,9 @@ export function createNoteUrlSync({
   const validators = new WeakMap();
   function stageRouteEffect(to, effect, current = () => true) {
     if (retired || !current()) return false;
-    guardedEffects.set(to, { effect, current });
+    const valid = () => !retired && current();
+    stageRouteCommitCheck(router, to, valid);
+    if (effect) guardedEffects.set(to, { effect, current: valid });
     return true;
   }
 
@@ -112,7 +116,6 @@ export function createNoteUrlSync({
     resourceAcknowledgement = null;
     canonicalPublication?.fragment?.resolve(false);
     canonicalPublication = null;
-    stopValidation?.();
     stopRoutes?.();
   }
 
@@ -154,12 +157,13 @@ export function createNoteUrlSync({
     return false;
   }
 
-  async function canonicalSaveRoute(snapshot, path) {
+  async function canonicalSaveRoute(snapshot, path, current = () => true) {
     const resource = notePath(path);
     const route = router.currentRoute.value;
     // A save acknowledges the resource, not its caret or query. When the
     // resource is unchanged, let the editor's own fragment publication finish.
-    if ((route.path ?? route.fullPath.split(/[?#]/, 1)[0]) === resource) return;
+    if (!current() || retired) return false;
+    if ((route.path ?? route.fullPath.split(/[?#]/, 1)[0]) === resource) return true;
     // A rename/create owns the URL until that resource has been published.
     clearCaretSyncTimer();
     const hash = serializeFragment(currentFragment());
@@ -168,14 +172,14 @@ export function createNoteUrlSync({
     canonicalPublication = publication;
     let applied = false;
     try {
-      await writeRoute(resource + hash, false, { sessionId: snapshot.sessionId, submissionId: snapshot.submissionId, path });
-      applied = true;
+      applied = await writeRoute(resource + hash, false, { sessionId: snapshot.sessionId, submissionId: snapshot.submissionId, path }, undefined, current);
+      return applied;
     } finally {
       const owns = canonicalPublication === publication;
       if (owns) canonicalPublication = null;
       const intent = publication.fragment;
       if (intent) {
-        if (!owns || retired || !applied || !intent.current() || router.currentRoute.value.fullPath !== resource + hash) intent.resolve(false);
+        if (!owns || retired || !applied || !current() || !intent.current() || router.currentRoute.value.fullPath !== resource + hash) intent.resolve(false);
         else {
           const target = resource + serializeFragment(intent.fragment);
           if (target === resource + hash) { intent.effect(); intent.resolve(true); }

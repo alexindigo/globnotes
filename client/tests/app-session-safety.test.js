@@ -18,6 +18,7 @@ import SettingsModal from "../components/SettingsModal.vue";
 import { IDENTITY_APPLICATION } from "../identityApplication.js";
 import { reauthenticationRequest } from "../reauthentication.js";
 import { accountProjection, identityFixtureIO, scopedDraftKey } from "./helpers/account-projection.js";
+import { boundedMilestone as bounded } from "./helpers/bounded-milestone.js";
 
 const state = vi.hoisted(() => ({ router: null, http: null }));
 vi.mock("../router.js", () => ({ bindIdentityRouteSession: () => () => {}, default: {
@@ -234,9 +235,12 @@ describe("real App/Note session integration", () => {
     expect(document.body.textContent).toContain("Save Changes");
     const prompt = document.querySelector('[data-modal-top="true"]');
     expect(prompt.closest("[inert]")).toBeNull();
+    expect(prompt.textContent).toContain("Save Changes");
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
     await flushPromises();
-    expect(document.querySelector("#settings-modal-title")).not.toBeNull();
+    expect(document.body.textContent).not.toContain("Save Changes");
+    expect(prompt.isConnected).toBe(false);
+    expect(document.querySelector('[data-modal-top="true"] [role="dialog"]')?.getAttribute("aria-labelledby")).toBe("settings-modal-title");
     expect(document.querySelector("#access-everybody").selectedOptions[0].textContent).toBe("View");
     expect(document.querySelector(".cm-content")).toBe(content);
     expect(postIdentitySetup).not.toHaveBeenCalled();
@@ -325,17 +329,17 @@ describe("real App/Note session integration", () => {
       const captured = { newPath: "NoteA", newContent: "immediate dirty marker\n", baseContent: "Seed\n" };
       const write = token => ({ bearer: `Bearer ${token}`, body: captured, params: { file_refs: "none" } });
       visibleButton("Save").click();
-      await wireEntered.promise;
+      await bounded(wireEntered.promise, "initial Note PATCH entered");
       expect(writes).toEqual([write(accountToken)]);
       revoked = true;
-      (await stream.promise).close();
-      await configEntered.promise;
+      (await bounded(stream.promise, "authenticated vault stream opened")).close();
+      await bounded(configEntered.promise, "config revalidation entered");
       expect(app.session.key()).toBeNull();
       wire.reject(refusal);
       await flushPromises();
       expect(document.querySelector("[data-note-save-status]").textContent).toContain("Sign in to finish saving");
       config.reject(refusal);
-      await opened.promise;
+      await bounded(opened.promise, "reauthentication dialog opened");
       await submit("wrong");
       expect({ proofs, departure: document.body.textContent.includes("Save Changes"), writes }).toEqual({
         proofs: [{ username: "alice", password: "wrong" }], departure: false, writes: [write(accountToken)],
@@ -347,9 +351,9 @@ describe("real App/Note session integration", () => {
       await submit("valid");
       expect(proofs).toEqual([{ username: "alice", password: "wrong" }, { username: "alice", password: "valid" }]);
       expect(getStoredToken()).toBe(restoredToken);
-      await closed.promise; await flushPromises();
+      await bounded(closed.promise, "reauthentication dialog closed"); await flushPromises();
       expect(writes).toEqual([write(accountToken), write(restoredToken)]);
-      expect(await saved.promise).toEqual({ path: "NoteA" });
+      expect(await bounded(saved.promise, "retried Note Save published")).toEqual({ path: "NoteA" });
       expect(document.querySelector("[data-reauthentication]")).toBeNull();
       expect(document.body.textContent).not.toContain("Save Changes");
       expect(document.querySelector(".cm-content")).toBe(content);

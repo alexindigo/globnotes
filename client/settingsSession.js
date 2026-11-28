@@ -21,6 +21,7 @@ import { formatVersion } from "../shared/version.ts";
 import { attention } from './attention.js';
 import { createDriverSettings } from './driverSettingsController.js';
 import { createOperationOwner } from "./operationOwner.js";
+import { bindContext } from "./sessionContext.js";
 
 const defaultRegistry = {
   find: findPage,
@@ -42,12 +43,15 @@ export function createSettingsSession({
    createDrivers = createDriverSettings, identityControllers = null,
 }) {
   const sessionKey = identityControllers?.sessionKey ?? (() => identitySessionKey(config()));
+  const brandVault = () => config()?.vaultId ?? (identityControllers ? null : "settings");
+  const captureBrand = () => bindContext(identityControllers?.captureSession?.() ?? (() => true), brandVault, sessionKey);
   const canManageVault = () => config()?.capabilities?.canManageVault === true;
   const admitsPage = page => admitsSettingsPage(page, config()?.capabilities) || page?.id === "core:access" &&
     (identityControllers?.access?.presentation.canCheckCreation || identityControllers?.access?.presentation.checkingCreation);
   const core = createCore({ getBrand: () => config().brand, writable,
     readable: () => config()?.capabilities?.canRead ?? writable(), writeBrand: postBrand,
-    readBrand: async () => (await getConfig()).brand, applyBrand, sessionKey });
+    readBrand: async () => (await getConfig()).brand, applyBrand, sessionKey,
+    getVault: brandVault });
   const brandingSnapshot = computed(() => core.brandSnapshot()), keybindingSnapshot = computed(() => core.keybindings());
   const appearanceSnapshot = computed(() => core.appearance());
   const stopPathSession = watch(sessionKey, () => closePathChoice(), { flush: 'sync' });
@@ -350,19 +354,24 @@ export function createSettingsSession({
   const toggleExpansion=id=>changeExpansion(expandedPluginId.value===id?null:id);
   async function resolveCoreDeparture(reason, confirmedDecision) {
     if (!core.hasWork()) return true;
-    if (!await core.settle()) return false;
+    const current = captureBrand();
+    if (!await core.settle() || !current()) return false;
     const decision = confirmedDecision ?? await askDeparture({ reason, pages: [{ page: { label: 'Branding' }, canSave: writable() }], canSave: writable() });
+    if (!current()) return false;
     if (decision === 'discard') return core.discardBrand();
-    if (decision === 'save' || decision === 'retry') return await core.saveBrand() && !core.hasWork();
+    if (decision === 'save' || decision === 'retry') return await core.saveBrand() && current() && !core.hasWork();
     return false;
   }
-  async function cancelBranding() { return await core.settle() && core.discardBrand(); }
+  async function cancelBranding() { const current = captureBrand(); return await core.settle() && current() && core.discardBrand(); }
   async function discardDriverDraft(id) {
     if (!await askRisk('Discard edits?', 'Discard your unsaved settings and key input for this sync instance?', 'Discard edits', 'danger')) return false;
     return drivers.discard(id);
   }
   async function cancelDriverAdd() { return await drivers.cancelAdd(); }
-  async function resetCoreBranding() { if (await askRisk('Reset branding?', core.resetMessage(), 'Reset branding', 'danger')) await core.saveBrand(true); }
+  async function resetCoreBranding() {
+    const current = captureBrand();
+    if (await askRisk('Reset branding?', core.resetMessage(), 'Reset branding', 'danger') && current()) await core.saveBrand(true);
+  }
   function parentPath(path) { return path.split('/').slice(0, -1).join('/'); }
   function closePathChoice() { pathTicket++; pathChoice.value = null; pathEntries.value = []; pathLoading.value=false; return true; }
   async function browseField(id, field) {

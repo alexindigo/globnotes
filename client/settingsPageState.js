@@ -256,7 +256,9 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
     const record = ensure(id);
     const { key } = record;
     if (loads.has(key)) { await loads.get(key); return snapshot(id); }
-    if (dirty(record) || requests.has(key) || wires.has(key) || reviews.has(key) || record.uncertain || !record.available || !canRead(record.page)) return snapshot(id);
+    // An unloaded record needs a baseline even if a receipt left newer or
+    // invalid edits behind. A refresh of a loaded record still respects drafts.
+    if ((record.loaded && dirty(record)) || requests.has(key) || wires.has(key) || reviews.has(key) || record.uncertain || !record.available || !canRead(record.page)) return snapshot(id);
     ++record.generation;
     const page = record.page;
     const current = captureRecord(record, page);
@@ -395,6 +397,7 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
     const record = ensure(id);
     const { key } = record;
     if (!retryAdmissible(record)) return false;
+    if (!record.loaded && !record.uncertain) return (await load(id)).loaded;
     if (record.uncertain) {
       const submitted = record.uncertain, current = captureRecord(record).bind(() => record.uncertain);
       reviews.set(key, submitted);

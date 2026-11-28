@@ -24,7 +24,7 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
   index: indexAdapters, runtime: runtimeAdapters, changes: changesAdapters,
   setup: setupAdapters, account, access, confirmDeparture, setSettingsVisible = () => {} } = {}) {
   const custody = createOwnershipScope(), signInVisible = ref(false);
-  let index, runtime, changes, closing;
+  let index, runtime, changes, closing, startup;
   const session = createIdentityAppSession({ config, setConfig, tokens, transport, navigate, failed, outage, currentRoute,
     resolve, applyBrand, retainedWork: hasUnsavedWork, reauthenticate,
     startRuntime: key => { void runtime.start(key); }, stopRuntime: () => runtime?.stop(),
@@ -79,7 +79,10 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
     },
     openSignIn() { signInVisible.value = true; }, closeSignIn() { signInVisible.value = false; },
     routeChanged(name) { if (["login", "account"].includes(name)) { signInVisible.value = false; setSettingsVisible(false); } },
-    async load() { const accepted = await session.load(); if (accepted && session.state.ready) loaded(); return accepted; },
+    load() { return startup ??= session.load().then(accepted => {
+      if (accepted && !session.isDisposed() && session.state.ready) loaded();
+      return accepted;
+    }); },
     newNote() { if (session.state.valid && canCreateNote(config())) return navigate({ name: "new" }); },
     refreshConfig: session.refreshLive, logoutFromSettings: session.logout,
     dispose() {

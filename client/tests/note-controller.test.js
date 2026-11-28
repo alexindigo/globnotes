@@ -67,14 +67,19 @@ function fixture(overrides = {}, contextValues = {}) {
     applyAcknowledgement: vi.fn(value => { text = value; }), selectLine: vi.fn() };
   const enter = () => { controller.toggleEditModeHandler(); text = controller.state.editorInitialValue; controller.registerEditor(port); };
   const input = value => { text = value; controller.onEditorInput(); };
-  const to = (path = "Other", hash = "") => ({ name: "note", params: { path }, query: {}, hash, fullPath: `/${path}${hash}` });
+  const to = (path = "Other", hash = "") => ({ name: "note", params: { path }, path: `/${path}`, query: {}, hash, fullPath: `/${path}${hash}` });
+  const commitRoute = target => {
+    Object.assign(location, { pathname: target.path, search: "", hash: target.hash });
+    router.currentRoute.value = target;
+    afterEach?.(target);
+  };
   return { controller, context, location, router, drafts, preview, adapters, port, enter, input, to,
     participant: () => participant, handlers, unsubs, unregister,
-    commitRoute: target => { router.currentRoute.value = target; afterEach?.(target); },
+    commitRoute,
     admitDeparture: target => router.push.mockImplementationOnce(async url => {
       expect(url).toBe(target.fullPath);
       expect(await controller.gateNavigation(target)).toBe(true);
-      afterEach?.(target);
+      commitRoute(target);
     }) };
 }
 
@@ -349,8 +354,10 @@ describe("note workflow ownership", () => {
     const f = fixture({ router, getLocation: location });
     await f.controller.mount(); f.controller.registerEditor(f.port);
     router.beforeEach(f.controller.gateNavigation);
+    // Install the existing route commit owner before registering the hold.
+    expect(await router.push("/folder/P#source:L2")).toBeUndefined();
     const hold = deferred(), entered = deferred();
-    router.beforeEach(to => { if (to.name === "home") { entered.resolve(to.fullPath); return hold.promise; } });
+    router.beforeResolve(to => { if (to.name === "home") { entered.resolve(to.fullPath); return hold.promise; } });
     let departure;
     if (status === "discarded") {
       f.input("Original draft"); await router.push("/");
@@ -364,7 +371,31 @@ describe("note workflow ownership", () => {
     } finally { hold.resolve(true); }
     expect(await departure).toBeTruthy();
     expect([router.currentRoute.value.fullPath, f.controller.state.editMode, f.controller.currentBuffer(), f.controller.isDirty()])
-      .toEqual(["/folder/P#source", true, "New input while the router is waiting", true]);
+      .toEqual(["/folder/P#source:L2", true, "New input while the router is waiting", true]);
+  });
+  it("keeps a committed rename in its original vault without publishing its route after a vault switch", async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: "/:path(.*)", name: "note", component: {} },
+    ] });
+    await router.push("/folder/P#source");
+    const vault = ref("one"), published = new Map(), entered = deferred(), hold = deferred();
+    const f = fixture({ router, sessionKey: () => vault.value,
+      getLocation: () => ({ pathname: router.currentRoute.value.path, search: "", hash: router.currentRoute.value.hash }) });
+    await f.controller.mount(); f.controller.registerEditor(f.port);
+    router.beforeEach(f.controller.gateNavigation);
+    router.beforeResolve(to => { entered.resolve(to.path); return hold.promise; });
+    updateNote.mockImplementation(async (source, path, content) => {
+      published.set(vault.value, { source, path, content }); return { path, content };
+    });
+    f.controller.setBasename("Renamed"); f.controller.onTitleInput();
+    expect(f.controller.applyRename()).toBe(true);
+    try {
+      expect(await entered.promise).toBe("/folder/Renamed");
+      expect([...published]).toEqual([["one", { source: "folder/P", path: "folder/Renamed", content: "Seed" }]]);
+      vault.value = "two";
+    } finally { hold.resolve(true); await f.participant().settlePending(); }
+    expect(router.currentRoute.value.fullPath).toBe("/folder/P#source");
+    expect(updateNote).toHaveBeenCalledExactlyOnceWith("folder/P", "folder/Renamed", "Seed", "none", "Seed");
   });
   it("leaves a discarded unsaved new note without a second decision", async () => {
     const router = createRouter({ history: createMemoryHistory(), routes: [
@@ -939,6 +970,8 @@ describe("note workflow ownership", () => {
     f.controller.onSaveChoice(choice); await flush();
     expect(f.controller.state.editMode).toBe(choice === "cancel");
     expect(f.router.push.mock.calls).toEqual(choice === "cancel" ? [] : [["/Other"]]);
+    expect([f.router.currentRoute.value.fullPath, f.location.hash])
+      .toEqual(choice === "cancel" ? ["/folder/P#source", "#source"] : ["/Other", ""]);
     expect(updateNote.mock.calls).toEqual(choice === "save" ? [["folder/P", "folder/P", "Work", "none", "Seed"]] : []);
     if (choice === "cancel") expect(f.controller.currentBuffer()).toBe("Work");
   });
