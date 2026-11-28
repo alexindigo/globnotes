@@ -33,6 +33,7 @@ import { GlobalConfig } from "./config.ts";
 import { rewriteIndexHtml } from "./helpers.ts";
 import { admitHost, createRebindingWarner } from "./host_admission.ts";
 import { withRequestBodyLifetime } from "./http_request.ts";
+import { handoffHttpResponse } from "./auth/http_policy.ts";
 import { initializeLogger, logger } from "./logger.ts";
 import { config, configuration } from "./config/loader.ts";
 import {
@@ -107,6 +108,7 @@ try {
     globalConfig,
     () => plugins,
     appVersion,
+    { onSetupCommitted: () => plugins.reconcileOwners() },
   );
 } catch (error) {
   console.error((error as Error).message);
@@ -284,24 +286,25 @@ const app = await pathfinder({
 });
 
 const allowedHosts = globalConfig.allowedHosts;
+const handle = withRequestBodyLifetime((req, info: Deno.ServeHandlerInfo) => {
+  // Host admission first: one check for every route (server/host_admission.ts).
+  const misdirected = admitHost(allowedHosts, req);
+  if (misdirected) return misdirected;
+  if (!prefix) return app(req, info);
+  const url = new URL(req.url);
+  // Exact segment matching: /notes-other is NOT the /notes app.
+  if (url.pathname !== prefix && !url.pathname.startsWith(prefix + "/")) {
+    return Response.json({ detail: "Not Found" }, { status: 404 });
+  }
+  const stripped = url.pathname.slice(prefix.length) || "/";
+  const target = new URL(stripped, url.origin);
+  // The prefix wrapper must preserve the query — plugin APIs depend on it.
+  target.search = url.search;
+  return app(new Request(target, req), info);
+});
 const httpServer = Deno.serve(
   { hostname, port },
-  withRequestBodyLifetime((req, info: Deno.ServeHandlerInfo) => {
-    // Host admission first: one check for every route (server/host_admission.ts).
-    const misdirected = admitHost(allowedHosts, req);
-    if (misdirected) return misdirected;
-    if (!prefix) return app(req, info);
-    const url = new URL(req.url);
-    // Exact segment matching: /notes-other is NOT the /notes app.
-    if (url.pathname !== prefix && !url.pathname.startsWith(prefix + "/")) {
-      return Response.json({ detail: "Not Found" }, { status: 404 });
-    }
-    const stripped = url.pathname.slice(prefix.length) || "/";
-    const target = new URL(stripped, url.origin);
-    // The prefix wrapper must preserve the query — plugin APIs depend on it.
-    target.search = url.search;
-    return app(new Request(target, req), info);
-  }),
+  async (request, info) => handoffHttpResponse(await handle(request, info)),
 );
 // Retire driver admission before closing either key custody or hub metadata.
 let shuttingDown = false;

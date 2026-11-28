@@ -9,6 +9,7 @@ import {
   committedWithPrivateJson,
 } from "../../auth/http_policy.ts";
 import { settingsWriteGuard } from "../../auth/middleware.ts";
+import { AdmissionRefusal } from "../../auth/admission_refusal.ts";
 import { processClock } from "../../observed_time.ts";
 import { PluginContractError } from "../../plugins/contracts.ts";
 import { OperationError, toOperationResponse } from "../../plugins/errors.ts";
@@ -49,6 +50,11 @@ export async function driverControl(
       }, init)
       : committedJson(outcome, init);
   } catch (error) {
+    if (error instanceof AdmissionRefusal) {
+      const response = error.response();
+      response.headers.set("cache-control", "no-store");
+      return response;
+    }
     if (error instanceof OperationError) {
       const response = toOperationResponse(error);
       response.headers.set("cache-control", "no-store");

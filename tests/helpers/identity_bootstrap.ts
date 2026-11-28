@@ -15,6 +15,7 @@ export function bootstrapContext(
     legacy?: () => boolean;
     declaredAdmin?: string;
     target?: boolean;
+    onSetupCommitted?: () => Promise<void>;
   } = {},
 ) {
   const f = preparationContext(root, options);
@@ -30,6 +31,7 @@ export function bootstrapContext(
     lease: lifetime.lease,
     legacy: options.legacy ?? (() => false),
     first: options.first,
+    onSetupCommitted: options.onSetupCommitted,
     ...(options.target === false
       ? {}
       : { target: { acl, root: `${root}/vault` } }),

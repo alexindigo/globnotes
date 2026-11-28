@@ -16,7 +16,7 @@ import { versionOf } from "../server/hub/merge.ts";
 import { Fts5Indexer } from "../server/search/fts5.ts";
 import { subscribeIndex } from "../server/hub/subscribers.ts";
 import resolve from "../server/api/endpoints/_/api/conflicts/%23id/resolve/post.ts";
-import { HttpError, type PathfinderRequest } from "@pathfinder/pathfinder";
+import type { PathfinderRequest } from "@pathfinder/pathfinder";
 import { VaultHub } from "../server/hub/hub.ts";
 
 const actions = ["original", "copy", "both", "merge"] as const;
@@ -512,10 +512,13 @@ Deno.test("conflict resolution REST: original lease precedes body preparation; r
     try {
       const reviewed = pair(f);
       let prepared = false;
-      const error = await resolve(request({ ...reviewed, action }, () => {
+      const refusal = await resolve(request({ ...reviewed, action }, () => {
         prepared = true;
-      })).catch((e) => e);
-      assertEquals(error.status, 403);
+      }));
+      assertEquals([refusal.status, await refusal.json()], [403, {
+        code: "operation_not_permitted",
+        detail: "This account cannot perform that operation.",
+      }]);
       assertEquals(prepared, false);
       assertEquals(f.hub.conflict("pair")!.state, "open");
     } finally {
@@ -549,9 +552,15 @@ Deno.test("conflict resolution REST: original lease precedes body preparation; r
       ).json();
     });
     old._raw.headers.set("authorization", `Bearer ${session.access_token}`);
-    const unauthorized = await resolve(old).catch((e) => e);
-    assert(unauthorized instanceof HttpError);
-    assertEquals(unauthorized.status, 401);
+    const unauthorized = await resolve(old);
+    assertEquals([
+      unauthorized.status,
+      unauthorized.headers.get("WWW-Authenticate"),
+      await unauthorized.json(),
+    ], [401, "Bearer", {
+      code: "credentials_refused",
+      detail: "Invalid authentication credentials.",
+    }]);
     assertEquals(f.hub.conflict("pair")!.state, "open");
   } finally {
     await f.close();

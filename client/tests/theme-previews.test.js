@@ -1,9 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as themes from '../themes.js';
+import { subscribe, TOPICS } from '../bus/index.js';
 
 beforeEach(() => { window.matchMedia = vi.fn(() => ({ matches:false, addEventListener(){} })); });
 afterEach(() => { themes.setBrandAccent(null); themes.setTheme('system'); });
 describe('Appearance palette projection', () => {
+  it('publishes the effective theme change, not a repeated application of the same accent', () => {
+    themes.setTheme('globnotes-dark'); themes.setBrandAccent(null);
+    const events = [], off = subscribe(TOPICS.THEME_CHANGE, event => events.push(event));
+    try {
+      themes.setBrandAccent('#ffee00'); themes.setBrandAccent('#ffee00');
+      expect(events).toEqual([{ id: 'globnotes-dark', resolvedId: 'globnotes-dark', mode: 'dark' }]);
+    } finally { off(); }
+  });
   it('projects every explicit theme by family plus the System pair', () => {
     expect(typeof themes.themePreviews).toBe('function');
     const rows = themes.themePreviews();

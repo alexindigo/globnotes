@@ -24,7 +24,7 @@ async function observe(wire, message = "Branding write outcome is unknown; revie
 }
 
 /** Core effects and retained File drafts. Pages receive only snapshots/callbacks. */
-export function createCoreSettingsAdapters({ getBrand, applyBrand, writable, writeBrand, readBrand, sessionKey = () => "settings" }) {
+export function createCoreSettingsAdapters({ getBrand, applyBrand, writable, readable = writable, writeBrand, readBrand, sessionKey = () => "settings" }) {
   const prefix = readPathPrefix();
   const state = reactive({ loaded: false, committed: {}, name: "", accent: "#38bdf8", accentTouched: false, accentCleared: false,
     picked: { logo: null, icon: null }, urls: { logo: null, icon: null }, remove: { logo: false, icon: false }, versions: { name: 0, accent: 0, logo: 0, icon: 0 },
@@ -94,7 +94,7 @@ export function createCoreSettingsAdapters({ getBrand, applyBrand, writable, wri
       acknowledge(submitted, fresh);
     };
     const refreshAfterReceipt = () => {
-      if (receiptOnly && current() && writable() && !state.pending && !state.inFlight && !brandDirty()) {
+      if (receiptOnly && current() && readable() && !state.pending && !state.inFlight) {
         receiptOnly = false;
         void reviewBrand();
       }
@@ -108,11 +108,11 @@ export function createCoreSettingsAdapters({ getBrand, applyBrand, writable, wri
   }
   async function reviewBrand() {
     const session = sessionKey(), current = () => !disposed && session === sessionKey();
-    if (session == null || state.inFlight || state.pending || state.reviewing || disposed) return false;
+    if (session == null || !readable() || state.inFlight || state.pending || state.reviewing || disposed) return false;
     state.reviewing = true;
     try {
-      const fresh = await observe(Promise.resolve().then(() => current() ? readBrand() : null), "Current branding could not be read within the deadline; your choices are retained.");
-      if (!current() || !fresh) return false;
+      const fresh = await observe(Promise.resolve().then(() => current() && readable() ? readBrand() : null), "Current branding could not be read within the deadline; your choices are retained.");
+      if (!current() || !readable() || !fresh) return false;
       const old = state.committed;
       if (state.name === (old.name ?? "")) state.name = fresh.name ?? "";
       const accentRequested = uncertain?.form.get("accent");
@@ -133,7 +133,7 @@ export function createCoreSettingsAdapters({ getBrand, applyBrand, writable, wri
       state.committed = copy(fresh); state.reload++; applyBrand(fresh); publish(TOPICS.BRAND_CHANGE, fresh);
       state.unknown = false; state.readBack = true; state.error = ""; uncertain = null;
       return true;
-    } catch (error) { if (current()) state.error = error.message; return false; }
+    } catch (error) { if (current() && readable()) state.error = error.message; return false; }
     finally { state.reviewing = false; }
   }
   async function settle() { if (state.inFlight) { try { await observe(wire); } catch {} } return !state.inFlight && !state.pending && !state.reviewing && !state.unknown; }

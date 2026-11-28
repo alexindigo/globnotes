@@ -596,8 +596,10 @@ Deno.test("review repairs: R21 oversized plain HTTP JSON cannot produce success 
   const b = await endpointFixture();
   try {
     const oversized = await fetch(`${b.base}/_/api/plugins/transport/huge`);
-    assertEquals(oversized.status, 404);
-    await oversized.body?.cancel();
+    assertEquals([oversized.status, await oversized.json()], [500, {
+      code: "plugin_outcome_unknown",
+      detail: "The plugin callback was dispatched; its outcome is unknown.",
+    }]);
     const exact = await fetch(`${b.base}/_/api/plugins/transport/exact`);
     assertEquals(exact.status, 200);
     const bytes = new Uint8Array(await exact.arrayBuffer());

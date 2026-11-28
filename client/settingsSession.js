@@ -45,7 +45,8 @@ export function createSettingsSession({
   const canManageVault = () => config()?.capabilities?.canManageVault === true;
   const admitsPage = page => admitsSettingsPage(page, config()?.capabilities) || page?.id === "core:access" &&
     (identityControllers?.access?.presentation.canCheckCreation || identityControllers?.access?.presentation.checkingCreation);
-  const core = createCore({ getBrand: () => config().brand, writable, writeBrand: postBrand,
+  const core = createCore({ getBrand: () => config().brand, writable,
+    readable: () => config()?.capabilities?.canRead ?? writable(), writeBrand: postBrand,
     readBrand: async () => (await getConfig()).brand, applyBrand, sessionKey });
   const brandingSnapshot = computed(() => core.brandSnapshot()), keybindingSnapshot = computed(() => core.keybindings());
   const appearanceSnapshot = computed(() => core.appearance());

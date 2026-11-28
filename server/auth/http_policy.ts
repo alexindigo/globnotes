@@ -12,6 +12,7 @@ import type {
 import type { createInstanceAuth } from "./middleware.ts";
 import { StoredConfigConflict } from "../config/file_store.ts";
 import { IdentityRecoveryError } from "./bootstrap.ts";
+import { IdentityTransactionUnavailable } from "./transaction_outcome.ts";
 import { CredentialInputError, IdentityStateError } from "./records.ts";
 import { AuthenticationError } from "./sessions.ts";
 
@@ -43,7 +44,8 @@ export function identityHttp<
       }
       if (
         error instanceof IdentityStateError ||
-        error instanceof IdentityRecoveryError
+        error instanceof IdentityRecoveryError ||
+        error instanceof IdentityTransactionUnavailable
       ) {
         throw new HttpError(
           503,
@@ -132,6 +134,38 @@ export function ownOutcomeResponse(response: Response): Response {
 
 export function ownsOutcomeResponse(response: Response): boolean {
   return outcomeResponses.has(response);
+}
+
+// An arbitrary, bounded Worker response cannot replace a status, headers or
+// a bodyless response with JSON after the transport has sent the headers.
+// Select the complete buffered outcome at the final HTTP handoff instead.
+const bufferedOutcomes = new WeakMap<Response, () => Response>();
+export function guardedBufferedOutcome(
+  lease: HttpLease,
+  bytes: Uint8Array<ArrayBuffer> | null,
+  init: ResponseInit,
+  fallback: () => Response,
+): Response {
+  // The carrier is never a source for the native response; a consumer of a
+  // prepared route outside the native adapter still gets a pull-time fence.
+  const guarded = new Response(
+    bytes ? lease.disclose(lease.prepare(bytes)) : null,
+    init,
+  );
+  bufferedOutcomes.set(
+    guarded,
+    () =>
+      discloseAtDelivery<Response | null>(lease, null, fallback) ??
+        new Response(bytes, init),
+  );
+  return ownOutcomeResponse(guarded);
+}
+
+export function handoffHttpResponse(response: Response): Response {
+  const deliver = bufferedOutcomes.get(response);
+  if (!deliver) return response;
+  bufferedOutcomes.delete(response);
+  return deliver();
 }
 
 export function committedJson(receipt: unknown, init?: ResponseInit): Response {

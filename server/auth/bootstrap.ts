@@ -24,6 +24,8 @@ import {
 import { fields, identity, IdentityStateError, record } from "./records.ts";
 import { readRequestJson } from "./request_json.ts";
 import type { OfflineRecoveryAuthority } from "./offline_recovery.ts";
+import { parseLoginName } from "./login_name.ts";
+import { logger } from "../logger.ts";
 
 export class IdentityRecoveryError extends Error {
   constructor(
@@ -151,6 +153,7 @@ export class IdentityBootstrap {
   readonly #lease: OperationLease<"live">;
   readonly #legacy: () => boolean;
   readonly #assertSeedTarget: () => void;
+  readonly #onSetupCommitted: (() => Promise<void>) | undefined;
   readonly #first: Readonly<{ login: string; password: string }> | undefined;
   readonly #target: Readonly<{ acl: AclRepository; root: string }> | undefined;
   #source: ReturnType<typeof bindAccountPreparationAuthority> | undefined;
@@ -179,12 +182,14 @@ export class IdentityBootstrap {
       first?: { login: string; password: string };
       transaction?: IdentityTransaction;
       assertSeedTarget?: () => void;
+      onSetupCommitted?: () => Promise<void>;
     },
   ) {
     if (sessions.accounts !== accounts) throw new IdentityRecoveryError();
     this.#lease = options.lease;
     this.#legacy = options.legacy.bind(options);
     this.#assertSeedTarget = options.assertSeedTarget ?? (() => {});
+    this.#onSetupCommitted = options.onSetupCommitted;
     this.#first = options.first
       ? Object.freeze(structuredClone(options.first))
       : undefined;
@@ -243,9 +248,17 @@ export class IdentityBootstrap {
     return Object.freeze({ setupRequired: state === "fresh" });
   }
   #fresh(): void {
-    if ((!this.#configured && this.#first?.login) || this.state() !== "fresh") {
+    const state = this.state();
+    if (state === "ready") {
+      throw new HttpError(409, "Setup is already complete.");
+    }
+    if ((!this.#configured && this.#first?.login) || state !== "fresh") {
       throw new IdentityRecoveryError();
     }
+  }
+  #admitSetup(): void {
+    this.#fresh();
+    if (this.#busy) throw new HttpError(409, "Setup is already in progress.");
   }
   #authority() {
     if (this.#source) return this.#source;
@@ -273,17 +286,17 @@ export class IdentityBootstrap {
     return this.#source;
   }
   async enrolment(login: string, signal?: AbortSignal) {
-    this.#fresh();
-    if (this.#busy) throw new IdentityRecoveryError();
+    this.#admitSetup();
+    const normalized = parseLoginName(login);
+    if (normalized === null) throw new HttpError(422, "Invalid enrollment.");
     return await this.accounts.credentials.beginInitialEnrollment(
       this.#authority(),
-      login,
+      normalized,
       signal,
     );
   }
   async setup(input: unknown, signal?: AbortSignal) {
-    this.#fresh();
-    if (this.#busy) throw new IdentityRecoveryError();
+    this.#admitSetup();
     const value: unknown = structuredClone(input);
     if (
       !record(value) ||
@@ -294,10 +307,10 @@ export class IdentityBootstrap {
         "updateId",
         ...(Object.hasOwn(value, "totp") ? ["totp"] : []),
       ]) || typeof value.username !== "string" ||
+      parseLoginName(value.username) === null ||
       typeof value.password !== "string" || !value.password ||
       !identity(value.updateId) ||
-      !isEverybodyLevel(value.everybody) ||
-      !this.#target || !this.transaction
+      !isEverybodyLevel(value.everybody)
     ) throw new HttpError(422, "Invalid first-account setup.");
     if (
       Object.hasOwn(value, "totp") &&
@@ -305,6 +318,7 @@ export class IdentityBootstrap {
         typeof value.totp.key !== "string" ||
         typeof value.totp.code !== "string")
     ) throw new HttpError(422, "Confirm the new authenticator.");
+    if (!this.#target || !this.transaction) throw new IdentityRecoveryError();
     this.#busy = true;
     this.#signal = signal;
     let parts: import("./transaction.ts").IdentityParticipants | undefined;
@@ -371,6 +385,13 @@ export class IdentityBootstrap {
         parts,
         this.#initial!.lease,
       );
+      // Readiness belongs to the committed decision, not to this request's
+      // ability to sign or deliver a token (nor to its cancellation signal).
+      if (this.#onSetupCommitted) {
+        void Promise.resolve().then(this.#onSetupCommitted).catch((error) =>
+          logger.error("plugin owner reconciliation failed", error)
+        );
+      }
       this.#settled = Object.freeze({
         accounts: this.accounts.capture(),
         acl: this.#target.acl.capture(),
@@ -512,7 +533,6 @@ export function bootstrapHandlers(workflow: IdentityBootstrap) {
   return Object.freeze({
     get: () => workflow.status(),
     async post(request: Request) {
-      workflow.status();
       const issued = await workflow.setup(
         await readRequestJson(request),
         request.signal,
@@ -522,7 +542,6 @@ export function bootstrapHandlers(workflow: IdentityBootstrap) {
       });
     },
     async enrolment(request: Request) {
-      workflow.status();
       const input = await readRequestJson(request);
       if (
         !record(input) || !fields(input, ["username"]) ||

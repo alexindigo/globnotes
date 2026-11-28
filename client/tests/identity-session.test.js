@@ -510,7 +510,9 @@ it("prepared API sends separate password/TOTP, fences old reads, and preserves o
   const api = createIdentityApi({ tokens: { getStoredToken: () => "opaque" }, sessionKey: () => scope,
     http: { get: async () => { await hold(); return { data: ["alice-private"] }; }, request: async () => { await hold(); return { data: { path: "Note", content: "committed" } }; },
       post: async (...args) => { posts.push(args); return { data: { access_token: "signed.jwt" } }; } }, onAuthorityFailure: value => invalidated.push(value) });
-  expect(await api.getToken("alice", "password", "123456")).toBe("signed.jwt"); expect(posts).toEqual([["token", { username: "alice", password: "password", totp: "123456" }]]);
+  expect(await api.getToken("alice", "password", "123456")).toBe("signed.jwt");
+  expect(await api.getToken("alice", "password", "")).toBe("signed.jwt");
+  expect(posts).toEqual([["token", { username: "alice", password: "password", totp: "123456" }], ["token", { username: "alice", password: "password" }]]);
   await heldOperation(controlled("old API read", api), boundary => { hold = boundary; return api.read("index"); }, async work => {
     await work.reached(); scope = "bob"; await expect(work.result()).rejects.toMatchObject({ staleIdentity: true });
   });

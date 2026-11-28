@@ -11,6 +11,7 @@ import {
 import { readManifest } from "../server/plugins/manifest.ts";
 import { PluginEndpoints } from "../server/plugins/endpoints.ts";
 import { createIdentityPluginProxy } from "../server/plugins/proxy.ts";
+import { handoffHttpResponse } from "../server/auth/http_policy.ts";
 import { withPluginOperationsFixture } from "./helpers/plugin_operations_fixture.ts";
 import { withPluginFixture } from "./helpers/plugin_fixture.ts";
 import { credentialCommandFixture } from "./helpers/credential_commands.ts";
@@ -74,7 +75,7 @@ async function withViewer(run: (f: ViewerFixture) => Promise<void>) {
       "endpoints/get.js":
         `import {enteredEndpoint} from '../service.js';export default async function(request,ctx){enteredEndpoint();if(request.query.length){await ctx.readNote('gate');return 'private';}let outcome,requestId;try{requestId=(await ctx.actions.request('create',{path:'endpoint-output',content:'endpoint-live-edit',base:{kind:'absent'}})).requestId;outcome='accepted';}catch{outcome='denied';}return {outcome,requestId,headers:request.headers,snapshot:ctx.snapshot};}`,
       "endpoints/post.js":
-        `import {enteredEndpoint} from '../service.js';export default () => {enteredEndpoint();return 'posted';};`,
+        `import {enteredEndpoint} from '../service.js';export default async (request,ctx) => {enteredEndpoint();const mode=new URLSearchParams(request.query).get('mode');if(mode==='fail')throw new Error('deliberate endpoint failure');if(mode==='write')await ctx.fs.writeFile('proxy-receipt.bin',new Uint8Array([65]),{expect:{kind:'absent'}});return {status:201,headers:[['x-test','private']],body:'posted'};};`,
     },
     fault: async (method, args, boundary) => {
       if (
@@ -238,7 +239,8 @@ Deno.test("identity viewer: active command parses once and preserves outcomes", 
         404,
         500,
         {
-          detail: "plugin command failed",
+          code: "plugin_outcome_unknown",
+          detail: "The plugin callback was dispatched; its outcome is unknown.",
         },
       ]);
     }
@@ -286,6 +288,76 @@ Deno.test("identity viewer: revoked command reply does not claim the completed s
       code: "credentials_refused",
       detail: "Invalid authentication credentials.",
     }]);
+    assertEquals(Deno.readTextFileSync(filename), "A");
+  }));
+
+Deno.test("identity viewer: a dispatched write proxy cannot report a refusal for committed bytes", () =>
+  withViewer(async (f) => {
+    const previous = state.pluginEndpoints;
+    f.scope.defer(() => {
+      state.pluginEndpoints = previous;
+    });
+    state.pluginEndpoints = new PluginEndpoints(() => f.runtime);
+    f.policy("edit");
+    const proxy = createIdentityPluginProxy(f.auth, "editNotes");
+    const request = (mode: string) => {
+      const raw = new Request(
+        `http://fixture/_/api/plugins/viewer/?mode=${mode}`,
+        {
+          method: "POST",
+          headers: { authorization: `Bearer ${f.token.access_token}` },
+        },
+      );
+      return proxy({
+        _raw: raw,
+        method: "POST",
+        params: { id: f.id },
+        query: new URL(raw.url).searchParams,
+        headers: raw.headers,
+        body: { stream: null },
+      });
+    };
+    const fresh = await request("ok");
+    assertEquals([
+      fresh.status,
+      fresh.headers.get("x-test"),
+      await fresh.text(),
+    ], [201, "private", "posted"]);
+    const unknown = {
+      code: "plugin_outcome_unknown",
+      detail: "The plugin callback was dispatched; its outcome is unknown.",
+    };
+    const failed = await request("fail");
+    assertEquals([failed.status, await failed.json()], [500, unknown]);
+    const late = await request("ok");
+    f.policy("edit", "view");
+    const delivered = handoffHttpResponse(late);
+    assertEquals([
+      delivered.status,
+      delivered.headers.get("x-test"),
+      await delivered.json(),
+    ], [500, null, unknown]);
+    const filename = `${f.fixture.vault}/proxy-receipt.bin`;
+    assertEquals(absent(filename), true);
+    await heldOperation({
+      label: "proxy reply after filesystem commit",
+      owner: () => f.runtime,
+      progress: { kind: "product" },
+      signal: f.scope.signal,
+    }, (hold) => {
+      f.holdWrite(hold);
+      return request("write");
+    }, async (operation) => {
+      await operation.reached();
+      assertEquals(Deno.readTextFileSync(filename), "A");
+      f.policy("view");
+      const result = await operation.result();
+      assertEquals([
+        result.status,
+        result.headers.get("x-test"),
+        await result.json(),
+      ], [500, null, unknown]);
+    });
     assertEquals(Deno.readTextFileSync(filename), "A");
   }));
 
@@ -585,6 +657,7 @@ Deno.test("identity viewer: GET proxy captures caller and Worker envelopes conta
       Deno.readTextFileSync(`${f.fixture.vault}/endpoint-output.md`),
       "endpoint-live-edit",
     );
+    f.policy("view");
     await heldOperation({
       label: "admitted plugin proxy handler",
       owner: () => f.runtime,
@@ -684,11 +757,11 @@ Deno.test("identity viewer: queued mutating proxy retains its admitted Edit leas
       f.policy("view");
       f.viewer.assertCurrent("readVault");
       running.release();
-      await assertRejects(
-        running.result,
-        OperationError,
-        "Access policy changed",
-      );
+      const result = await running.result();
+      assertEquals([result.status, (await result.json()).code], [
+        500,
+        "plugin_outcome_unknown",
+      ]);
       await assertRejects(() => stale, OperationError, "Access policy changed");
       assertEquals(await f.command("endpoint-visits"), 1);
     });

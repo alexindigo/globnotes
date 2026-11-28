@@ -20,7 +20,10 @@ import {
 } from "@server/auth/http_policy.ts";
 
 import { activeAuth } from "@server/auth/middleware.ts";
-import { AdmissionRefusal } from "@server/auth/admission_refusal.ts";
+import {
+  AdmissionRefusal,
+  isAdmissionRefusalResponse,
+} from "@server/auth/admission_refusal.ts";
 import { logger } from "@server/logger.ts";
 
 declare module "@pathfinder/pathfinder" {
@@ -43,7 +46,10 @@ export function createIdentityAuthMiddleware(auth: InstanceAuth): Middleware {
     if (!lease) return;
     context.state.identityLease = lease;
     return (response) => {
-      if (ownsOutcomeResponse(response._raw)) return;
+      if (
+        ownsOutcomeResponse(response._raw) ||
+        isAdmissionRefusalResponse(response._raw)
+      ) return;
       try {
         return protectVaultResponse(lease, response._raw);
       } catch (error) {

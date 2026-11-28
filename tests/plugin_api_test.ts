@@ -125,7 +125,8 @@ for (const prefix of ["", "/notes"]) {
         result: "committed",
       }]);
       assertEquals([failure.status, await failure.json()], [500, {
-        detail: "plugin command failed",
+        code: "plugin_outcome_unknown",
+        detail: "The plugin callback was dispatched; its outcome is unknown.",
       }]);
       assertEquals(await readCount(), { count: 1 });
     }));

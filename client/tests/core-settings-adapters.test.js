@@ -42,6 +42,26 @@ describe("Branding unknown-outcome recovery consumers", () => {
     expect(current).toBe(initial);
   });
 
+  it("settles a receipt without replay and refreshes branding for a reader who lost write access", async () => {
+    const original = current, fresh = { ...current, name: "committed name" };
+    const started = Promise.withResolvers(), released = Promise.withResolvers(), applied = Promise.withResolvers();
+    let writable = true;
+    adapter.dispose();
+    readBrand.mockImplementation(async () => { started.resolve(); return await released.promise; });
+    writeBrand.mockImplementation(async () => { writable = false; return { committed: true }; });
+    adapter = createCoreSettingsAdapters({ getBrand: () => current, applyBrand: brand => { current = brand; applied.resolve(); },
+      writable: () => writable, readable: () => true, readBrand, writeBrand });
+    adapter.loadBrand(); adapter.editBrand("name", fresh.name);
+    try {
+      expect(await adapter.saveBrand()).toBe(true);
+      await started.promise;
+      expect([current, adapter.brandSnapshot().dirty, adapter.brandSnapshot().unknown]).toEqual([original, false, false]);
+    } finally { released.resolve(fresh); }
+    await applied.promise;
+    expect(current).toEqual(fresh);
+    expect([adapter.brandSnapshot().name, writeBrand.mock.calls.length, readBrand.mock.calls.length]).toEqual([fresh.name, 1, 1]);
+  });
+
   function resetFixture(namePinned = true, accentPinned = false) {
     URL.createObjectURL = vi.fn(file => `blob:${file.name}`);
     URL.revokeObjectURL = vi.fn();
