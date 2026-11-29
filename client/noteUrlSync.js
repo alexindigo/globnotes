@@ -1,7 +1,7 @@
 import { createUuid } from "../shared/uuid.ts";
 import { serializeFragment } from "./fragment.js";
 import { appRelativePath, notePath } from "./notePath.js";
-import { stageRouteCommitCheck } from "./routeCommitChecks.js";
+import { navigationCommitted, stageRouteCommitCheck } from "./routeCommitChecks.js";
 
 /** State-to-URL owner. Readers preserve the live state at each write/timer fire;
  * router path strings retain literal slashes and router history bookkeeping.
@@ -36,7 +36,7 @@ export function createNoteUrlSync({
       const failure = settled === undefined ? undefined : await settled;
       applied = router.currentRoute.value.fullPath === fullPath;
       if (effect) {
-        if (!applied || failure || retired || acknowledgementTransition !== token || !current()) return false;
+        if (!applied || !navigationCommitted(failure) || retired || acknowledgementTransition !== token || !current()) return false;
         effect();
         return true;
       }
@@ -106,7 +106,7 @@ export function createNoteUrlSync({
   function routeCommitted(to, _from, failure) {
     const effect = guardedEffects.get(to);
     guardedEffects.delete(to);
-    if (!failure && !retired && effect?.current()) effect.effect?.();
+    if (navigationCommitted(failure) && !retired && effect?.current()) effect.effect?.();
   }
 
   function dispose() {

@@ -181,6 +181,7 @@ export function createAccountSettingsState({ read = getOwnAccount, write = patch
     const finishHandoff = beginHandoff();
     pending = (async () => {
       let final = idle;
+      let authorityRefused = false;
       try {
         const result = (await owner.dispatch(operation, request)).value;
         if (result?.requiresLogin !== true || result.updateId !== request.payload.updateId) throw Error("Missing credential acknowledgment.");
@@ -188,6 +189,7 @@ export function createAccountSettingsState({ read = getOwnAccount, write = patch
         await signingOut; return true;
       } catch (error) {
         const status = error.response?.status ?? error.status;
+        authorityRefused = status === 401;
         if ([400, 401, 403, 409, 422, 429].includes(status)) {
           if (current()) {
             if (status === 409) {
@@ -206,7 +208,7 @@ export function createAccountSettingsState({ read = getOwnAccount, write = patch
         return false;
       } finally {
         try { await owner.release(operation); }
-        finally { pending = null; fields.activity = final; finishHandoff(); }
+        finally { pending = null; fields.activity = final; finishHandoff({ authorityRefused }); }
       }
     })();
     return pending;

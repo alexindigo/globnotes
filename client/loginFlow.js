@@ -3,6 +3,7 @@ import { apiErrorHandler } from "./api.js";
 import { getToastOptions } from "./helpers.js";
 import { createOperationOwner } from "./operationOwner.js";
 import { bindContext } from "./sessionContext.js";
+import { navigationCommitted } from "./routeCommitChecks.js";
 import { reactive, readonly } from "vue";
 
 export function createIdentityLoginFlow({ session, recovery, ...adapters }) {
@@ -28,7 +29,7 @@ export function createIdentityLoginFlow({ session, recovery, ...adapters }) {
         if (required) session.retainLoginProof(proof, accepted);
         // Admit navigation while the form still owns the accepted login.
         // Route change may already close the dialog and retire this form.
-        if (current()) await adapters.navigate(target);
+        if (!current() || !navigationCommitted(await adapters.navigate(target))) return;
         if (!required && current()) await adapters.authenticated?.();
       }
       else await (adapters.authenticated ? adapters.authenticated() : adapters.navigate(target));

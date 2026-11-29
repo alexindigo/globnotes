@@ -149,6 +149,25 @@ it("credential handoff defers expected authority failure until the admitted chan
     expect(write.mock.calls.map(([, options]) => options)).toEqual([{ token: "alice-token" }]);
   });
 });
+it.each([401, 422])("a credential PATCH refusal %s only revalidates rejected session authority", async status => {
+  const config = ref(configFor()), token = ref("alice-token"), denied = { response: { status: 401 } };
+  const getConfig = vi.fn().mockRejectedValue(denied), navigate = vi.fn(), toast = { add: vi.fn() };
+  const session = createIdentityAppSession({ config: () => config.value, setConfig: value => { config.value = value; },
+    tokens: { getStoredToken: () => token.value, clearStoredToken: () => { token.value = null; } },
+    transport: { getConfig }, stopRuntime() {}, applyBrand() {}, navigate });
+  closes.push(session.dispose); session.adopt(config.value);
+  const write = vi.fn().mockRejectedValue({ response: { status } });
+  const controllers = createIdentitySettingsControllers({ session, navigate, toast, resolve: async () => "proceed",
+    account: { read: async () => accountView("alice"), write } }); closes.push(controllers.dispose);
+  const page = controllers.account; await page.load(); page.setField("currentPassword", "old"); page.setField("newPassword", "new"); page.setField("confirmPassword", "new");
+  expect(await page.requestChange()).toBe(true);
+  expect(await page.confirmChange()).toBe(false);
+  await session.settle();
+  expect([token.value, session.state.valid, getConfig.mock.calls.length, navigate.mock.calls, toast.add.mock.calls]).toEqual(status === 401
+    ? [null, false, 1, [[{ name: "login" }]], []]
+    : ["alice-token", true, 0, [], []]);
+  expect(write).toHaveBeenCalledTimes(1);
+});
 it.each(["alice", "bob"])("clean forms wait for %s's projection during token retirement and never read a second account", async login => {
   const config = ref(configFor()), token = ref("alice-token");
   const session = createIdentityAppSession({ config: () => config.value, setConfig: value => { config.value = value; },

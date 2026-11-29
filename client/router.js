@@ -9,7 +9,7 @@ import { publish, TOPICS } from "./bus/index.js";
 import { setDocTitleBase } from "./title.js";
 import { readPathPrefix } from "./pathPrefix.js";
 import { canCreateNote } from "./noteCreation.js";
-import { stageRouteCommitCheck } from "./routeCommitChecks.js";
+import { navigationCommitted, stageRouteCommitCheck } from "./routeCommitChecks.js";
 
 const pathPrefix = readPathPrefix();
 
@@ -131,7 +131,8 @@ export function bindIdentityRouteSession(session) {
 router.beforeEach(createIdentityRouteGuard({ status: () => getConfig(), credentials: () => activeTokenStorage(), session: () => routeSession,
   stage: (to, current) => stageRouteCommitCheck(router, to, current) }));
 
-router.afterEach((to) => {
+router.afterEach((to, _from, failure) => {
+  if (!navigationCommitted(failure)) return;
   // The tab's title: the bare brand for non-note pages; an open note's
   // live title arrives via NOTE_TITLE_CHANGED (title.js owns the tab).
   setDocTitleBase();

@@ -21,7 +21,7 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
   const ready = ref(false), valid = ref(false), reloadRequired = ref(null);
   let latestRead, transitionPending = null, documentAccount = null, locking = false, loginProof = null;
   let acceptedSignIn = null, releaseRecovery = null, authorityRead = null, credentialHandoff = null;
-  let initialLoad, startup, projectedCredential = () => false;
+  let initialLoad, startup, credentialInitialized = false, projectedCredential = () => false;
   function cancelSignIn() { const previous = acceptedSignIn; acceptedSignIn = null; previous?.resolve(null); }
   function matchesSignIn(fresh) {
     const own = acceptedSignIn;
@@ -124,8 +124,14 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
     retainUnsavedWork();
     return current() && retire({ ...options, withdraw: true });
   }
+  const activeHandoff = () => credentialHandoff?.current() ? credentialHandoff : null;
+  function deferAuthorityCheck(handoff = activeHandoff()) {
+    if (!handoff?.current()) return false;
+    handoff.deferred = true;
+    return true;
+  }
   function clearRefusedCredential(current) {
-    if (!current() || credentialHandoff?.current() || !retainAndRetire(current)) return null;
+    if (!current() || deferAuthorityCheck() || !retainAndRetire(current)) return null;
     const clearing = context.advanceCredential();
     tokens.clearStoredToken();
     return clearing() ? context.captureTransition() : null;
@@ -143,27 +149,29 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
     if (current() && releaseRecovery) slot.release = release;
     else release();
   }
-  function load() {
-    if (context.disposed) return Promise.resolve(false);
+  function admitStartup() {
     if (!initialLoad) {
       const entry = startup = {};
       initialLoad = new Promise((resolve, reject) => Object.assign(entry, { resolve, reject }));
-      // Join any refresh admitted after load() was requested. Otherwise the
-      // startup owner restores remembered credentials and starts one read.
+      // A refresh can be the first startup consumer; it reports its own
+      // error even if no caller has joined the startup result yet.
+      initialLoad.catch(() => {});
+      // Join any refresh admitted after load() was requested. The common
+      // read admission restores credentials before capturing the request.
       queueMicrotask(() => {
-        if (startup !== entry || entry.read) return;
-        try {
-          tokens.loadStoredToken?.();
-          if (!entry.read) void refresh();
-        } catch (error) { startup = null; entry.reject(error); }
+        if (startup === entry && !entry.read) void refresh();
       });
     }
     return initialLoad;
   }
+  function load() {
+    return context.disposed ? Promise.resolve(false) : admitStartup();
+  }
   function refresh(options) {
+    if (!ready.value && !unavailable()) admitStartup();
     const entry = startup, read = latestRead = {};
     if (entry) entry.read = read;
-    const pending = readConfig({ ...options, initial: !!entry });
+    const pending = readConfig(read, { ...options, initial: !!entry });
     if (entry) {
       const finish = (deliver, result) => {
         if (startup !== entry || entry.read !== read) return;
@@ -173,8 +181,13 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
     }
     return pending;
   }
-  async function readConfig({ recovery = false, initial = false, guestRetry = false, signal } = {}) {
+  async function readConfig(read, { recovery = false, initial = false, guestRetry = false, signal } = {}) {
     if (unavailable()) return false;
+    if (!credentialInitialized) {
+      credentialInitialized = true;
+      if (!ready.value) tokens.loadStoredToken?.();
+    }
+    if (unavailable() || latestRead !== read) return false;
     const current = context.captureTransition().bind(() => latestRead);
     const owner = attempt, operation = owner.operation("recovery", current);
     let failureCurrent = current;
@@ -192,7 +205,7 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
         return await refresh({ guestRetry: true, signal });
       }
       if (!initial && (status === 401 || recovery && status === 403)) {
-        if (status !== 401 || credentialHandoff?.current()) { retainAndRetire(failureCurrent); return false; }
+        if (status !== 401 || deferAuthorityCheck()) { retainAndRetire(failureCurrent); return false; }
         const completing = clearRefusedCredential(failureCurrent);
         if (!completing?.()) return false;
         if (retainedWork()) { if (completing()) requestRecovery(); }
@@ -257,6 +270,9 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
     if (!current() || !retire()) return false;
     const installing = context.advanceCredential();
     credentialRecovery = captureReauthentication();
+    // A sign-in owns the credential from installation onward. No subsequent
+    // startup consumer may substitute a value from remembered storage.
+    credentialInitialized = true;
     return write() !== false && installing();
   }
   const acceptToken = (token, persist) => replaceCredential(() => tokens.storeToken(token, persist));
@@ -279,24 +295,25 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
   function authorityChanged(error, originating = capture()) {
     if (!originating()) return Promise.resolve(false);
     const optionalRefusal = (error?.response?.status ?? error?.status) === 403;
-    const handoff = credentialHandoff?.current() ? credentialHandoff : null;
+    const handoff = activeHandoff();
     // Only a refusal that leaves reader authority intact may join a recheck.
     if (optionalRefusal && !handoff && authorityRead?.current()) return authorityRead.pending;
     retainUnsavedWork();
     if (!originating()) return Promise.resolve(false);
     if (!optionalRefusal && !retire({ preserveSignIn: !error, withdraw: true })) return Promise.resolve(false);
-    if (handoff?.current()) { handoff.deferred = true; return Promise.resolve(false); }
+    if (deferAuthorityCheck(handoff)) return Promise.resolve(false);
     const read = { current: capture() };
     authorityRead = read;
     read.pending = refresh().finally(() => { if (authorityRead === read) authorityRead = null; });
     return read.pending;
   }
   function beginCredentialHandoff() {
-    const handoff = credentialHandoff?.current() ? credentialHandoff : { current: captureCredential(), count: 0, deferred: false };
+    const handoff = activeHandoff() ?? { current: captureCredential(), count: 0, deferred: false };
     credentialHandoff = handoff; handoff.count++;
     let ended = false;
-    return () => {
+    return ({ authorityRefused = false } = {}) => {
       if (ended) return; ended = true;
+      if (authorityRefused) deferAuthorityCheck(handoff);
       if (--handoff.count || credentialHandoff !== handoff) return;
       credentialHandoff = null;
       if (handoff.deferred && handoff.current()) void authorityChanged();
