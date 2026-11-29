@@ -329,62 +329,82 @@ Deno.test("identity transaction durability: every published file is synced befor
       scratch = identityScratch(root),
       aclScratch = identityScratch(vault, root),
       journal = `${root}/identity-transaction.json`;
-    observeDurability((events) => {
-      const staged = stage();
-      const result = f.transaction.commit(staged.meta, staged.parts, f.lease);
-      assertEquals([result.state, result.warning], ["committed", null]);
-      // Take only the identity of each random candidate from the native trace;
-      // the expected effect order, kind and destination come from the fixture.
-      const [prepared, decided, access, accounts] = events.filter((e) =>
-        e.kind === "link" || e.kind === "rename"
-      ).map((e) => e.source!);
-      assertEquals([prepared, decided, access, accounts].map(dirname), [
-        scratch,
-        scratch,
-        aclScratch,
-        scratch,
-      ]);
-      assertEquals(events, [
-        { kind: "directory", file: vault },
-        { kind: "directory", file: vault },
-        { kind: "directory", file: dirname(scratch) },
-        { kind: "directory", file: root },
-        { kind: "file", file: access },
-        { kind: "directory", file: aclScratch },
-        { kind: "directory", file: dirname(aclScratch) },
-        { kind: "directory", file: vault },
-        { kind: "directory", file: root },
-        { kind: "directory", file: root },
-        { kind: "directory", file: dirname(scratch) },
-        { kind: "directory", file: root },
-        { kind: "file", file: accounts },
-        { kind: "directory", file: scratch },
-        { kind: "directory", file: dirname(scratch) },
-        { kind: "directory", file: root },
-        { kind: "directory", file: root },
-        { kind: "directory", file: root },
-        { kind: "directory", file: dirname(scratch) },
-        { kind: "directory", file: root },
-        { kind: "file", file: prepared },
-        { kind: "link", file: journal, source: prepared },
-        { kind: "directory", file: scratch },
-        { kind: "directory", file: root },
-        { kind: "directory", file: root },
-        { kind: "directory", file: root },
-        { kind: "directory", file: dirname(scratch) },
-        { kind: "directory", file: root },
-        { kind: "file", file: decided },
-        { kind: "rename", file: journal, source: decided },
-        { kind: "directory", file: scratch },
-        { kind: "directory", file: root },
-        { kind: "link", file: `${vault}/access.json`, source: access },
-        { kind: "directory", file: aclScratch },
-        { kind: "directory", file: vault },
-        { kind: "link", file: `${root}/accounts.json`, source: accounts },
-        { kind: "directory", file: scratch },
-        { kind: "directory", file: root },
-        { kind: "unlink", file: journal },
-        { kind: "directory", file: root },
-      ]);
-    }, journal);
+    observeDurability(
+      (events) => {
+        const staged = stage();
+        const result = f.transaction.commit(staged.meta, staged.parts, f.lease);
+        assertEquals([result.state, result.warning], ["committed", null]);
+        // Take only the identity of each random candidate from the native trace;
+        // the expected effect order, kind and destination come from the fixture.
+        const [prepared, decidedDelivery, access, accounts] = events.filter((
+          e,
+        ) =>
+          (e.kind === "link" || e.kind === "rename") &&
+          !e.file.endsWith(".replace")
+        ).map((e) => e.source!);
+        const decided = decidedDelivery.slice(0, -".replace".length);
+        assertEquals([prepared, decided, access, accounts].map(dirname), [
+          scratch,
+          scratch,
+          aclScratch,
+          scratch,
+        ]);
+        assertEquals(events, [
+          { kind: "directory", file: vault },
+          { kind: "directory", file: vault },
+          { kind: "directory", file: dirname(scratch) },
+          { kind: "directory", file: root },
+          { kind: "file", file: access },
+          { kind: "directory", file: aclScratch },
+          { kind: "directory", file: dirname(aclScratch) },
+          { kind: "directory", file: vault },
+          { kind: "directory", file: root },
+          { kind: "directory", file: root },
+          { kind: "directory", file: dirname(scratch) },
+          { kind: "directory", file: root },
+          { kind: "file", file: accounts },
+          { kind: "directory", file: scratch },
+          { kind: "directory", file: dirname(scratch) },
+          { kind: "directory", file: root },
+          { kind: "directory", file: root },
+          { kind: "directory", file: root },
+          { kind: "directory", file: dirname(scratch) },
+          { kind: "directory", file: root },
+          { kind: "file", file: prepared },
+          { kind: "directory", file: scratch },
+          { kind: "directory", file: dirname(scratch) },
+          { kind: "directory", file: root },
+          { kind: "link", file: journal, source: prepared },
+          { kind: "directory", file: root },
+          { kind: "unlink", file: prepared },
+          { kind: "directory", file: scratch },
+          { kind: "directory", file: root },
+          { kind: "directory", file: root },
+          { kind: "directory", file: dirname(scratch) },
+          { kind: "directory", file: root },
+          { kind: "file", file: decided },
+          { kind: "directory", file: scratch },
+          { kind: "directory", file: dirname(scratch) },
+          { kind: "directory", file: root },
+          { kind: "link", file: decidedDelivery, source: decided },
+          { kind: "rename", file: journal, source: decidedDelivery },
+          { kind: "directory", file: root },
+          { kind: "unlink", file: decided },
+          { kind: "directory", file: scratch },
+          { kind: "link", file: `${vault}/access.json`, source: access },
+          { kind: "directory", file: vault },
+          { kind: "unlink", file: access },
+          { kind: "directory", file: aclScratch },
+          { kind: "link", file: `${root}/accounts.json`, source: accounts },
+          { kind: "directory", file: root },
+          { kind: "unlink", file: accounts },
+          { kind: "directory", file: scratch },
+          { kind: "unlink", file: journal },
+          { kind: "directory", file: root },
+        ]);
+      },
+      (file) =>
+        file === journal || file.startsWith(`${scratch}/`) ||
+        file.startsWith(`${aclScratch}/`),
+    );
   }));

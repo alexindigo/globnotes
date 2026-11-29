@@ -114,7 +114,7 @@ for (const fresh of [false, true]) {
           next.slice(publication + 1).filter((e) => e.kind === "directory").map(
             (e) => e.file,
           ),
-          [identityScratch(directory), ...chain(directory)],
+          [...chain(directory), identityScratch(directory)],
         );
       });
       assertEquals(repo.initialized, true);
@@ -136,57 +136,77 @@ for (const existing of [false, true]) {
       const original = logger.warning;
       const warnings: unknown[][] = [];
       try {
-        observe((events, deny) => {
-          logger.warning = (...args) => {
-            const disk = JSON.parse(
-              Deno.readTextFileSync(`${root}/accounts.json`),
-            );
-            assertEquals(disk.accounts[0].credentialRevision, existing ? 1 : 0);
-            assertEquals(
-              disk.accounts[0].credentialUpdateId,
-              existing ? UPDATE : null,
-            );
-            assertEquals(
-              disk.accounts[0].credentialRevision,
-              repo.byId(identityAccount().id)?.credentialRevision,
-            );
-            assertEquals(
-              disk.accounts[0].id,
-              repo.byId(identityAccount().id)?.id,
-            );
-            warnings.push(args);
-          };
-          const rename = Deno.renameSync, link = Deno.linkSync;
-          // Arm only after the commit point, not at preparation's fsync.
-          Deno.renameSync = (from, to) => {
-            rename(from, to);
-            deny(root);
-          };
-          Deno.linkSync = (from, to) => {
-            link(from, to);
-            deny(root);
-          };
-          try {
-            if (existing) {
-              changing = repo.credentials.disableAuthenticator(
-                recovery.authority,
-                {
-                  accountId: identityAccount().id,
-                  credentialRevision: 0,
-                  updateId: UPDATE,
-                },
+        observe(
+          (events, deny) => {
+            logger.warning = (...args) => {
+              const disk = JSON.parse(
+                Deno.readTextFileSync(`${root}/accounts.json`),
               );
-              changing.catch(() => {});
-            } else {repo.credentials.importAccount(
-                recovery.authority,
-                identityAccount(),
-              );}
-          } finally {
-            Deno.renameSync = rename;
-            Deno.linkSync = link;
-          }
-          assert(events.some((e) => e.kind === "directory" && e.file === root));
-        });
+              assertEquals(
+                disk.accounts[0].credentialRevision,
+                existing ? 1 : 0,
+              );
+              assertEquals(
+                disk.accounts[0].credentialUpdateId,
+                existing ? UPDATE : null,
+              );
+              assertEquals(
+                disk.accounts[0].credentialRevision,
+                repo.byId(identityAccount().id)?.credentialRevision,
+              );
+              assertEquals(
+                disk.accounts[0].id,
+                repo.byId(identityAccount().id)?.id,
+              );
+              warnings.push(args);
+            };
+            const rename = Deno.renameSync, link = Deno.linkSync;
+            const target = `${root}/accounts.json`;
+            // Arm only after the commit point, not at preparation's fsync.
+            Deno.renameSync = (from, to) => {
+              rename(from, to);
+              if (String(to) === target) deny(root);
+            };
+            Deno.linkSync = (from, to) => {
+              link(from, to);
+              if (String(to) === target) deny(root);
+            };
+            try {
+              if (existing) {
+                changing = repo.credentials.disableAuthenticator(
+                  recovery.authority,
+                  {
+                    accountId: identityAccount().id,
+                    credentialRevision: 0,
+                    updateId: UPDATE,
+                  },
+                );
+                changing.catch(() => {});
+              } else {
+                repo.credentials.importAccount(
+                  recovery.authority,
+                  identityAccount(),
+                );
+              }
+            } finally {
+              Deno.renameSync = rename;
+              Deno.linkSync = link;
+            }
+            assert(
+              events.some((e) => e.kind === "directory" && e.file === root),
+            );
+            const [alias] = [...Deno.readDirSync(identityScratch(root))];
+            assert(alias?.isFile);
+            const file = `${identityScratch(root)}/${alias.name}`;
+            assertEquals(Deno.statSync(file).ino, Deno.statSync(target).ino);
+            assertEquals(
+              events.filter((e) => e.kind === "unlink" && e.file === file),
+              [],
+            );
+          },
+          (file) =>
+            file.endsWith(".json") || file.includes("/.identity-scratch/"),
+        );
       } finally {
         logger.warning = original;
         try {
@@ -206,10 +226,34 @@ for (const existing of [false, true]) {
           .revision,
       );
       repo.assertUnchanged();
-      importFixtureAccount(
-        repo,
-        identityAccount({ id: ACCOUNT_B, login: "bob" }),
-      );
+      const scratch = identityScratch(root);
+      const [retained] = [...Deno.readDirSync(scratch)];
+      const prior = `${scratch}/${retained.name}`;
+      observe((events) => {
+        importFixtureAccount(
+          repo,
+          identityAccount({ id: ACCOUNT_B, login: "bob" }),
+        );
+        const retry = events.findIndex((e) =>
+          e.kind === "unlink" && e.file === prior
+        );
+        assertEquals(events.slice(retry - 1, retry + 2), [
+          { kind: "directory", file: root },
+          { kind: "unlink", file: prior },
+          { kind: "directory", file: scratch },
+        ]);
+        const publish = events.findIndex((e) =>
+          e.kind === "rename" && e.file === `${root}/accounts.json`
+        );
+        assert(publish > retry);
+        const retained = events[publish].source!.slice(0, -".replace".length);
+        assertEquals(events.slice(publish + 1), [
+          { kind: "directory", file: root },
+          { kind: "unlink", file: retained },
+          { kind: "directory", file: scratch },
+        ]);
+      }, (file) => file.startsWith(`${scratch}/`));
+      assertEquals([...Deno.readDirSync(identityScratch(root))], []);
       assertEquals(new AccountRepository(root).byId(ACCOUNT_B)?.login, "bob");
     }));
 }

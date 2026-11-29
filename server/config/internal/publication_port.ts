@@ -25,6 +25,7 @@ export interface RecordedCandidate {
   apply(): {
     readonly snapshot: StoredConfigSnapshot;
     readonly warning: boolean;
+    readonly destinationPending?: true;
   };
   discard(): void;
   detach(): void;

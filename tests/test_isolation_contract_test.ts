@@ -239,6 +239,17 @@ const STATE_WRITES_ALLOWED: NonNullable<Rule["allowed"]> = [
   },
   {
     file: "server/config/file_store.ts",
+    line: "Deno.linkSync(temporary, alias);",
+    reason: "preserve the recovery candidate during an identity replacement",
+  },
+  {
+    file: "server/config/file_store.ts",
+    line: "Deno.renameSync(alias, target);",
+    reason:
+      "publish the prepared identity inode without consuming its recovery name",
+  },
+  {
+    file: "server/config/file_store.ts",
     line: "Deno.linkSync(temporary, target);",
     reason: "no-clobber initial state publication in the bound state directory",
   },

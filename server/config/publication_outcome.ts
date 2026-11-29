@@ -7,6 +7,8 @@ export interface PublicationOutcome {
   readonly committed: true;
   readonly state: "committed" | "recovery-required";
   readonly warning: "stored-durability-unconfirmed" | null;
+  /** A retained alias still needs destination confirmation before retirement. */
+  readonly destinationPending?: true;
   readonly notificationFailed: boolean;
 }
 export class PublicationRecoveryRequired extends Error {

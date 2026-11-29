@@ -431,7 +431,7 @@ export class IdentityTransaction {
         operation.lease,
       );
       const outcome = prepared.publish();
-      if (outcome.state !== "committed") {
+      if (outcome.state !== "committed" || outcome.destinationPending) {
         throw new PublicationRecoveryRequired(outcome);
       }
     } finally {

@@ -21,7 +21,7 @@ import type { PluginManager } from "../../server/plugins/manager.ts";
 import type { GlobalConfig } from "../../server/config.ts";
 import { createUuid } from "../../shared/uuid.ts";
 import { identityFixture, prepareFixtureAccount, VAULT_A } from "./identity.ts";
-import { importFixtureAccount } from "./account_preparation.ts";
+import { recoveryForRoot } from "./account_preparation.ts";
 import { fixturePasswordHash } from "./fixture_password.ts";
 import type { FixtureScope } from "./fixture_scope.ts";
 import { signIn } from "./session_delivery.ts";
@@ -282,12 +282,21 @@ async function identityRecords(source: IdentityFixtureInput, reopen: boolean) {
       everybody: input.everybody,
       grants,
     }, input.vaultId);
-    signing.initialize();
-    for (const account of prepared) importFixtureAccount(accounts, account);
-    acl.save({ everybody: next.everybody, grants: next.grants }, initialAcl, {
-      updateId: next.updateId!,
-      actorId: null,
-    });
+    // Seed the whole instance under one owner, rather than closing and racing
+    // to reacquire the nonblocking lock between records.
+    const recovery = recoveryForRoot(accounts.root);
+    try {
+      signing.initialize();
+      for (const account of prepared) {
+        accounts.credentials.importAccount(recovery.authority, account);
+      }
+      acl.save({ everybody: next.everybody, grants: next.grants }, initialAcl, {
+        updateId: next.updateId!,
+        actorId: null,
+      });
+    } finally {
+      recovery.close();
+    }
     return { accounts, signing, acl };
   })).value;
 }

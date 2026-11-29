@@ -317,8 +317,15 @@ export function createPublicationSet(
       fence.phase = "publishing";
       try {
         for (const member of members) {
-          warning = withPublicationValidation(validation, () =>
-            member.candidate.apply()).warning || warning;
+          const applied = withPublicationValidation(
+            validation,
+            () => member.candidate.apply(),
+          );
+          warning = applied.warning || warning;
+          if (applied.destinationPending) {
+            fence.phase = "recovery-required";
+            return receipt("recovery-required");
+          }
           // Crash checkpoints run after the native effect, without validation
           // context and while the publishing phase still excludes recovery.
           synchronousResult(afterApply?.(member.candidate.record.role));

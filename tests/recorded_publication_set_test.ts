@@ -245,6 +245,7 @@ import {
 } from "../server/config/publication_outcome.ts";
 import type { RecordedCandidateData } from "../server/config/internal/publication_port.ts";
 import { identityScratch } from "./helpers/identity_scratch.ts";
+import { observeDurability } from "./helpers/durability.ts";
 import { type FixtureScope, fixtureScope } from "./helpers/fixture_scope.ts";
 import { spawnOwnedChild } from "./helpers/owned_child.ts";
 import { DENO } from "./helpers/process_values.ts";
@@ -518,6 +519,102 @@ Deno.test("publication set: committed alias warning is separate and next ordinar
       "two.json",
     ]]);
   }));
+
+for (const existing of [false, true]) {
+  Deno.test(`publication set: ${existing ? "replace" : "create"} retains its recovery alias until destination sync`, () =>
+    fixture((root, scope) => {
+      const targets = [`${root}/one.json`, `${root}/two.json`];
+      if (existing) {
+        const { one, two } = pair(root);
+        one.commit({ revision: 0 });
+        two.commit({ revision: 0 });
+      }
+      const { set } = stagedPair(root, scope);
+      const scratch = identityScratch(root);
+      const aliases = set.records.map((record) =>
+        `${scratch}/${record.candidate}`
+      );
+      set.decide();
+      observeDurability((events, fail) => {
+        fail(root);
+        const outcome = set.publish();
+        assertEquals([outcome.state, outcome.warning], [
+          "recovery-required",
+          "stored-durability-unconfirmed",
+        ]);
+        assertEquals(events.filter((e) => e.kind === "unlink"), []);
+        assertEquals(
+          Deno.statSync(aliases[0]).ino,
+          Deno.statSync(targets[0]).ino,
+        );
+      }, (file) => file.startsWith(`${scratch}/`));
+
+      const recovery = acquireOfflineRecovery(root);
+      scope.defer(() => recovery.close());
+      function recovered() {
+        const { one, two } = pair(root);
+        const next = recoverSet(
+          root,
+          scope,
+          [one, two],
+          set.records,
+          recovery.authority,
+          "decided",
+        );
+        next.decide();
+        return { one, two, next };
+      }
+      const failedReplay = recovered().next;
+      observeDurability((events, fail) => {
+        fail(root);
+        const outcome = failedReplay.publish();
+        assertEquals([outcome.state, outcome.warning], [
+          "recovery-required",
+          "stored-durability-unconfirmed",
+        ]);
+        assertEquals(events.filter((e) => e.kind === "unlink"), []);
+        assertEquals(
+          Deno.statSync(aliases[0]).ino,
+          Deno.statSync(targets[0]).ino,
+        );
+      }, (file) => file.startsWith(`${scratch}/`));
+      const { one, two, next } = recovered();
+      observeDurability((events) => {
+        const outcome = next.publish();
+        assertEquals([outcome.state, outcome.warning], ["committed", null]);
+        assertEquals(events, [
+          { kind: "directory", file: root },
+          { kind: "unlink", file: aliases[0] },
+          { kind: "directory", file: scratch },
+          ...(existing
+            ? [
+              {
+                kind: "link",
+                file: `${aliases[1]}.replace`,
+                source: aliases[1],
+              },
+              {
+                kind: "rename",
+                file: targets[1],
+                source: `${aliases[1]}.replace`,
+              },
+            ]
+            : [{ kind: "link", file: targets[1], source: aliases[1] }]),
+          { kind: "directory", file: root },
+          { kind: "unlink", file: aliases[1] },
+          { kind: "directory", file: scratch },
+        ]);
+      }, (file) => file.startsWith(`${scratch}/`));
+      next.release();
+      assertEquals([one.capture().value, two.capture().value, [
+        ...Deno.readDirSync(scratch),
+      ]], [
+        { revision: 1 },
+        { revision: 2 },
+        [],
+      ]);
+    }));
+}
 
 Deno.test("publication participant: configured participant roots are bound before recovery, never selected by journal data", () =>
   fixture((root, scope) => {

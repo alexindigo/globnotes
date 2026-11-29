@@ -6,7 +6,7 @@ export function observeDurability(
     events: DurabilityEvent[],
     failDirectory: (file: string) => void,
   ) => void,
-  traceUnlink?: string,
+  traceUnlink?: string | ((file: string) => boolean),
 ): void {
   const open = Deno.openSync,
     mkdir = Deno.mkdirSync,
@@ -49,8 +49,13 @@ export function observeDurability(
     if (traceUnlink !== undefined) {
       Deno.removeSync = (file, options) => {
         remove(file, options);
-        if (String(file) === traceUnlink) {
-          events.push({ kind: "unlink", file: traceUnlink });
+        const name = String(file);
+        if (
+          typeof traceUnlink === "string"
+            ? name === traceUnlink
+            : traceUnlink(name)
+        ) {
+          events.push({ kind: "unlink", file: name });
         }
       };
     }
