@@ -73,8 +73,8 @@ for (const everybody of ["edit", "view", "none"] as const) {
       ], [{ setupRequired: false }, "admin", everybody, [["alice", false]]]);
       await assertRejects(
         () => f.bootstrap.setup(input()),
-        IdentityRecoveryError,
-        recovery,
+        HttpError,
+        "HTTP 409",
       );
       f.retire();
       const reopened = bootstrapContext(root, scope);
@@ -300,11 +300,19 @@ Deno.test("identity bootstrap: one admitted setup owns the held hash and a concu
       return await f.bootstrap.setup(input());
     }, async (work) => {
       await work.reached();
-      await assertRejects(
-        () => f.bootstrap.setup({ ...input(), username: "bob" }),
-        IdentityRecoveryError,
-        recovery,
-      );
+      assertEquals(f.bootstrap.status(), { setupRequired: true });
+      for (
+        const contend of [
+          () => f.bootstrap.setup({ ...input(), username: "bob" }),
+          () => f.bootstrap.enrolment("bob"),
+        ]
+      ) {
+        const refusal = await assertRejects(contend, HttpError, "HTTP 409");
+        assertEquals([refusal.status, refusal.detail], [
+          409,
+          "Setup is already in progress.",
+        ]);
+      }
       const result = await work.result();
       const session = await new Response(result.body).json();
       assertEquals([
@@ -312,6 +320,34 @@ Deno.test("identity bootstrap: one admitted setup owns the held hash and a concu
         (await f.sessions.validateToken(session.access_token)).accountId,
       ], [["alice"], result.principal.accountId]);
     });
+  }));
+
+Deno.test("identity bootstrap: invalid enrolment login is validation, not a recovery outage", () =>
+  identityFixture(async (root, scope) => {
+    const f = bootstrapContext(root, scope, {
+      renderQr: (uri) => Promise.resolve(`qr:${uri}`),
+    });
+    const request = (username: unknown) =>
+      new Request("http://globnotes.test/_/api/setup/totp-enrolment", {
+        method: "POST",
+        body: JSON.stringify({ username }),
+      });
+    const handlers = bootstrapHandlers(f.bootstrap);
+    for (const invalid of [" ", "guest", "bad\u0000name", 42]) {
+      const refusal = await assertRejects(
+        () => handlers.enrolment(request(invalid)),
+        HttpError,
+        "HTTP 422",
+      );
+      assertEquals([refusal.status, refusal.detail], [
+        422,
+        "Invalid enrollment.",
+      ]);
+      assertEquals(f.bootstrap.status(), { setupRequired: true });
+    }
+    const valid = await handlers.enrolment(request(" Alice "));
+    assertEquals(valid.key, valid.secret);
+    assertEquals(f.bootstrap.status(), { setupRequired: true });
   }));
 
 for (const key of ["\ud800", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]) {
@@ -335,7 +371,13 @@ for (const key of ["\ud800", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]) {
 
 Deno.test("identity bootstrap: cancelled setup retains fresh state and the original cancellation error", () =>
   identityFixture(async (root, scope) => {
-    const f = bootstrapContext(root, scope),
+    const reconciled: string[] = [];
+    const f = bootstrapContext(root, scope, {
+        onSetupCommitted: () => {
+          reconciled.push("started");
+          return Promise.resolve();
+        },
+      }),
       abort = new AbortController(),
       reason = new Error("fixture cancelled setup");
     abort.abort(reason);
@@ -353,6 +395,48 @@ Deno.test("identity bootstrap: cancelled setup retains fresh state and the origi
       f.signing.capture().persistence.raw,
       f.acl.capture().persistence.raw,
     ], [{ setupRequired: true }, false, null, null]);
+    assertEquals(reconciled, []);
+  }));
+
+Deno.test("identity bootstrap: setup schedules reconciliation even when signing loses its request", () =>
+  identityFixture(async (root, scope) => {
+    const abort = new AbortController();
+    const trace: unknown[] = [];
+    const f = bootstrapContext(root, scope, {
+      onSetupCommitted: () => {
+        trace.push([
+          "reconcile",
+          f.bootstrap.status(),
+          f.acl.capture().value.everybody,
+        ]);
+        return Promise.resolve();
+      },
+    });
+    const issue = f.sessions.issue.bind(f.sessions);
+    f.sessions.issue = (proof) => {
+      trace.push(["issuing", f.bootstrap.status()]);
+      const issued = issue(proof);
+      abort.abort();
+      return issued;
+    };
+    try {
+      await assertRejects(
+        () => f.bootstrap.setup(input("edit"), abort.signal),
+        AuthenticationError,
+        "Invalid authentication credentials.",
+      );
+      assertEquals(trace, [
+        ["issuing", { setupRequired: false }],
+        ["reconcile", { setupRequired: false }, "edit"],
+      ]);
+      const login = await signIn(f.sessions, {
+        username: "Alice",
+        password: "private",
+      });
+      assertEquals(f.acl.effectiveLevel(login.principal), "admin");
+    } finally {
+      f.sessions.issue = issue;
+    }
   }));
 
 Deno.test("identity bootstrap: buffered handoff retains its exact ACL until response consumption", () =>

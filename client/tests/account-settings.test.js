@@ -291,6 +291,14 @@ it("definite setup rejection retains the credentials, guest choice and issued ca
   c.setField("totpCode", "222222"); expect(c.state.totpCode).toBe("222222");
   expect([submit.mock.calls.length, readStatus.mock.calls, completed.mock.calls]).toEqual([1, [], []]);
 });
+it("setup contention checks readiness and switches to sign-in without replaying a completed setup", async () => {
+  const submit = vi.fn(async () => { throw { status: 409 }; });
+  const readStatus = vi.fn(async () => ({ setupRequired: false })), signIn = vi.fn();
+  const c = owned(createIdentitySetupFormState({ submit, readStatus, signIn }));
+  c.setField("username", "alice"); c.setField("password", "literal");
+  expect(await c.finish()).toBe(false);
+  expect([submit.mock.calls.length, readStatus.mock.calls, signIn.mock.calls, c.state.password]).toEqual([1, [[]], [["Setup finished. Sign in to continue."]], ""]);
+});
 it("disabled setup enrollment retires its pending candidate and permits only the new candidate", async () => {
   const entered = Promise.withResolvers(), stale = Promise.withResolvers(), fresh = { ...candidate, qr: "data:image/png;base64,fresh" };
   const enrol = vi.fn().mockImplementationOnce(() => { entered.resolve(); return stale.promise; }).mockResolvedValueOnce(fresh);

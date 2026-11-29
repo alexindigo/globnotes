@@ -19,17 +19,23 @@ import { state } from "../state.ts";
 import { type ObservedClock, processClock } from "../observed_time.ts";
 import type { VaultAuthorityLease } from "../auth/authority.ts";
 import type { createInstanceAuth } from "../auth/middleware.ts";
-import { protectPrivateResponse } from "../auth/http_policy.ts";
+import {
+  guardedBufferedOutcome,
+  ownsOutcomeResponse,
+  protectPrivateResponse,
+} from "../auth/http_policy.ts";
+import { deliverAdmissionRefusals } from "../auth/admission_refusal.ts";
+import { dispatchPluginHttp } from "./http_dispatch.ts";
 
 async function proxyAdmitted(
   request: PluginProxyRequest,
   lease: VaultAuthorityLease,
 ) {
   lease.assertCurrent();
-  return await protectPrivateResponse(
-    lease,
-    await proxyPluginEndpoint(request, undefined, lease),
-  );
+  const response = await proxyPluginEndpoint(request, undefined, lease);
+  return ownsOutcomeResponse(response)
+    ? response
+    : await protectPrivateResponse(lease, response);
 }
 
 export function createIdentityPluginProxy(
@@ -41,7 +47,7 @@ export function createIdentityPluginProxy(
 }
 
 /** Discovered plugin routes always carry the current caller into the Worker. */
-export function proxyActivePluginEndpoint(
+export const proxyActivePluginEndpoint = deliverAdmissionRefusals(function (
   request: PluginProxyRequest,
   context: Context,
 ) {
@@ -50,7 +56,7 @@ export function proxyActivePluginEndpoint(
     throw new TypeError("Plugin proxy requires the admitted vault operation.");
   }
   return proxyAdmitted(request, lease);
-}
+});
 
 const textEncoder = new TextEncoder();
 export const PLUGIN_BODY_ACQUISITION_MS = 30_000;
@@ -128,29 +134,42 @@ export async function proxyPluginEndpoint(
     headers: sanitizeRequestHeaders(request.headers),
     body,
   };
-  const outcome = await endpoints.invoke(
-    admission,
-    envelope,
-    lease?.viewer,
-    lease && { assertCurrent: lease.assertCurrent, posted() {} },
-  );
-  lease?.assertCurrent();
-  if (outcome.kind === "unavailable" || outcome.kind === "not-found") {
-    // Disabled/unavailable plugins and plain route misses are both 404 —
-    // installed files never leak availability.
-    throw new HttpError(404, "Not Found");
-  }
-  if (outcome.kind === "method-miss") {
-    const allowed = advertisedEndpointMethods(outcome.allowed).join(", ");
-    return Response.json(
-      { detail: "Method Not Allowed" },
-      { status: 405, headers: { allow: allowed } },
-    );
-  }
-  const { response } = outcome;
-  return new Response(
-    response.body.length ? response.body as unknown as BodyInit : null,
-    { status: response.status, headers: response.headers },
+  return await dispatchPluginHttp(
+    lease,
+    (dispatch) =>
+      endpoints.invoke(admission, envelope, lease?.viewer, dispatch),
+    (outcome, unknown) => {
+      if (outcome.kind === "unavailable" || outcome.kind === "not-found") {
+        // A pre-post retirement is 404; a failure after posting is not proof
+        // of a missing route or an unapplied effect.
+        throw new HttpError(404, "Not Found");
+      }
+      if (outcome.kind === "method-miss") {
+        const allowed = advertisedEndpointMethods(outcome.allowed).join(", ");
+        return Response.json(
+          { detail: "Method Not Allowed" },
+          { status: 405, headers: { allow: allowed } },
+        );
+      }
+      const { response } = outcome;
+      // Worker messages own plain ArrayBuffers (the host receives a clone).
+      const bytes = response.body.length
+        ? response.body as Uint8Array<ArrayBuffer>
+        : null;
+      const init = { status: response.status, headers: response.headers };
+      return lease && unknown
+        ? guardedBufferedOutcome(
+          lease,
+          bytes,
+          init,
+          () =>
+            Response.json(unknown, {
+              status: 500,
+              headers: { "cache-control": "no-store" },
+            }),
+        )
+        : new Response(bytes, init);
+    },
   );
 }
 

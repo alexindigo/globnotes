@@ -9,11 +9,12 @@ import { publish, TOPICS } from "./bus/index.js";
 import { setDocTitleBase } from "./title.js";
 import { readPathPrefix } from "./pathPrefix.js";
 import { canCreateNote } from "./noteCreation.js";
+import { stageRouteCommitCheck } from "./routeCommitChecks.js";
 
 const pathPrefix = readPathPrefix();
 
 /** Prepared guard; explicit sign-in and own-account never require vault read. */
-export function createIdentityRouteGuard({ status, credentials, session = () => null, signIn = to => ({ name: "login", query: { redirect: to.fullPath } }) }) {
+export function createIdentityRouteGuard({ status, credentials, session = () => null, stage = () => {}, signIn = to => ({ name: "login", query: { redirect: to.fullPath } }) }) {
   return async (to, from) => {
     const owner = session();
     if (owner?.state.reloadRequired) return false;
@@ -22,8 +23,10 @@ export function createIdentityRouteGuard({ status, credentials, session = () => 
     // been lost, reject the update without routing the retained editor away.
     const fragmentOnly = to.name === "note" && from?.name === "note" && to.hash !== from.hash &&
       to.fullPath.split("#", 1)[0] === from.fullPath.split("#", 1)[0];
-    const tokens = credentials?.();
+    // Unbound guards have no live projection to retire. Once bound, the app
+    // session owns the entire 401 handoff, including the guest read.
     async function read(retry) {
+      const tokens = credentials?.();
       const current = tokens?.capture() ?? (() => true);
       try {
         const config = await status();
@@ -37,18 +40,19 @@ export function createIdentityRouteGuard({ status, credentials, session = () => 
     }
     // Root setup binds the session before Vue Router's first queued guard.
     // Both router and shell wait for the same startup request and guest retry.
-    const admitted = owner && !owner.state.ready
-      ? await owner.load() && { config: owner.snapshot(), current: owner.captureCredential() }
-      : await read(true);
-    if (!admitted?.current()) return false;
+    const admitted = !owner ? await read(true) : owner.state.ready ? await owner.routeStatus()
+      : await owner.load() && { config: owner.snapshot(), current: owner.capture() };
+    const ownsAdmission = () => session() === owner && !!admitted?.current();
+    if (!ownsAdmission()) return false;
+    const allow = () => { stage(to, ownsAdmission); return true; };
     const current = admitted.config;
     if (fragmentOnly && (current.setupRequired || current.principal?.passwordChangeRequired || !current.capabilities.canRead)) return false;
-    if (to.name === "account") return current.capabilities.canManageOwnAccount ? true : signIn(to);
-    if (current.setupRequired) return to.name === "setup" ? true : { name: "setup" };
+    if (to.name === "account") return current.capabilities.canManageOwnAccount ? allow() : signIn(to);
+    if (current.setupRequired) return to.name === "setup" ? allow() : { name: "setup" };
     if (to.name === "setup") return { name: "home" };
     if (current.principal?.passwordChangeRequired) return { name: "account" };
     if (to.name === "new" && current.capabilities.canRead && !canCreateNote(current)) return { name: "home" };
-    return current.capabilities.canRead ? true : current.principal?.kind === "account" ? { name: "account" } : signIn(to);
+    return current.capabilities.canRead ? allow() : current.principal?.kind === "account" ? { name: "account" } : signIn(to);
   };
 }
 
@@ -124,7 +128,8 @@ export function bindIdentityRouteSession(session) {
   routeSession = session;
   return () => { if (routeSession === session) routeSession = null; };
 }
-router.beforeEach(createIdentityRouteGuard({ status: () => getConfig(), credentials: () => activeTokenStorage(), session: () => routeSession }));
+router.beforeEach(createIdentityRouteGuard({ status: () => getConfig(), credentials: () => activeTokenStorage(), session: () => routeSession,
+  stage: (to, current) => stageRouteCommitCheck(router, to, current) }));
 
 router.afterEach((to) => {
   // The tab's title: the bare brand for non-note pages; an open note's

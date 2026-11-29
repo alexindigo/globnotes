@@ -51,7 +51,7 @@ export function createNoteSaveOwner({
   let editSession = 0;
   let pendingRenamePrompt = null;
   let authentication = null;
-  let routeResult, sessionLifetime = null, ownerScope, disposed = false;
+  let sessionLifetime = null, ownerScope, disposed = false;
   const sent = new WeakMap();
   const automaticRecovery = new WeakMap();
   const pendingDrafts = new Map();
@@ -68,7 +68,7 @@ export function createNoteSaveOwner({
       ["note", applyNote], ["path", applyPath], ["content", applyContentAcknowledgement], ["title", publishTitle],
       ["fact", publishFact], ["files", setMovedFiles], ["saved", saved],
       ["draft", complete => withDraftStorage(() => complete?.())],
-      ["route", (...args) => { routeResult = urlSync.canonicalSaveRoute(...args); }], ["links", updateRenamedLinks],
+      ["route", (publication, ...args) => { publication.pending = urlSync.canonicalSaveRoute(...args); }], ["links", updateRenamedLinks],
     ].map(([name, callback]) => [name, {
       prepare: args => ({ value: [...args] }),
       deliver: args => callback(...args),
@@ -168,8 +168,12 @@ export function createNoteSaveOwner({
     else effect("fact", TOPICS.NOTE_SAVE, { path: result.path });
     effect("files", result.movedFiles ?? []);
     effect("saved", result, { originalPath: context.sourcePath, snapshot, newer: newer.length > 0 || live !== snapshot.content });
-    effect("route", snapshot, result.path); await routeResult;
-    if (!conflict && context.sourcePath && context.sourcePath !== result.path) effect("links", context.sourcePath, result.path);
+    const publication = {};
+    effect("route", publication, snapshot, result.path, currentDelivery);
+    await publication.pending;
+    // The save is already committed in its original vault. Only optional
+    // browser effects stop when the route or its session loses authority.
+    if (currentDelivery() && !conflict && context.sourcePath && context.sourcePath !== result.path) effect("links", context.sourcePath, result.path);
     return { rebaseConflict, baseContent: merged && (newer.length > 0 || live !== snapshot.content) ? snapshot.content : result.content };
   }
 

@@ -51,6 +51,7 @@ export async function openInstanceIdentity(
     seedCheckpoint?: Parameters<IdentityBootstrap["provisionConfigured"]>[0];
     recoveryCheckpoint?: (phase: string) => void;
     sessionClock?: ConstructorParameters<typeof InstanceSessions>[3];
+    onSetupCommitted?: () => Promise<void>;
   } = {},
 ) {
   // Capture resolved paths before lock acquisition yields. A caller cannot
@@ -225,6 +226,7 @@ export async function openInstanceIdentity(
       }
     });
     const bootstrap = new IdentityBootstrap(accounts, sessions, {
+      onSetupCommitted: options.onSetupCommitted,
       lease,
       legacy,
       first: settings.instance.accounts.first,

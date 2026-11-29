@@ -22,6 +22,7 @@ import { mkdtempSync, cpSync, mkdirSync, writeFileSync, utimesSync, rmSync } fro
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { provisionParityAccount } from "./parity-setup.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 /** The Python server runs from the main worktree's source (read-only
@@ -273,15 +274,7 @@ try {
   // The Deno side provisions a real first account. Guest Edit then exercises
   // the same note operations as the Python side's unauthenticated fixture.
   const denoApi = `http://localhost:${DENO_PORT}/_/api`;
-  const setup = await fetch(`${denoApi}/setup`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ ...firstAccount, everybody: "edit", updateId: crypto.randomUUID() }),
-  });
-  const ready = await setup.json();
-  if (!setup.ok || ready.setupRequired !== false || !ready.access_token) {
-    throw new Error(`Deno parity fixture did not create its account: ${setup.status}`);
-  }
+  const ready = await provisionParityAccount(denoApi, firstAccount);
   await waitIndexReady(`http://localhost:${PY_PORT}`);
   await waitIndexReady(`http://localhost:${DENO_PORT}`);
 

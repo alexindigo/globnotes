@@ -145,17 +145,26 @@ Deno.test("config consumers: typed session expiry reaches the signed JWT and cur
     GLOBNOTES__SESSIONS_EXPIRYDAYS: "2",
   });
   try {
-    const before = Math.floor(Date.now() / 1000);
     const token = await fixtureSignIn(server.baseUrl, person);
-    const payload = decodeJwt(token);
-    const after = Math.floor(Date.now() / 1000);
-    assert(payload.exp! >= before + 172800 && payload.exp! <= after + 172800);
+    const { exp, iat, sub } = decodeJwt(token);
+    assert(typeof exp === "number" && typeof iat === "number");
+    assertEquals(exp - iat, 172800);
     const response = await fetch(`${server.baseUrl}/_/api/auth-check`, {
       headers: { authorization: `Bearer ${token}` },
     });
     assertEquals(response.status, 200);
     const { principal } = await response.json();
-    assertEquals(principal.expiresAt, payload.exp! * 1000);
+    assertEquals([
+      principal.kind,
+      principal.id,
+      principal.login,
+      principal.expiresAt,
+    ], [
+      "account",
+      sub,
+      person.login,
+      exp * 1000,
+    ]);
   } finally {
     await server.close();
   }

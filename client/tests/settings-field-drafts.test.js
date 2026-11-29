@@ -9,6 +9,47 @@ let controller, wrapper;
 afterEach(() => { wrapper?.unmount(); controller?.dispose(); wrapper = controller = null; });
 
 describe("native settings drafts", () => {
+  it("reopens baseline read-back after a receipt without dropping newer or invalid drafts", async () => {
+    const page = { id: "plugin:receipt:p", descriptor: { fields: [{ key: "limit", type: "number", default: 5 }, { key: "text", type: "text", default: "old" }] } };
+    const receipt = Promise.withResolvers(), readBack = Promise.withResolvers();
+    const read = vi.fn().mockResolvedValueOnce({ values: { limit: 5, text: "old" }, revision: 1 }).mockReturnValueOnce(readBack.promise);
+    const fresh = { values: { limit: 5, text: "sent" }, revision: 2 };
+    const commit = vi.fn().mockReturnValueOnce(receipt.promise).mockResolvedValueOnce({ values: { limit: 5, text: "newer" }, revision: 3 });
+    controller = createSettingsPageState({ registry: { find: () => page, read, commit } });
+    await controller.load(page.id);
+    controller.edit(page.id, "limit", ""); controller.edit(page.id, "text", "sent");
+    const saving = controller.commit(page.id, "text");
+    try {
+      controller.edit(page.id, "text", "newer");
+      receipt.resolve({ committed: true });
+      expect(await saving).toBe(true);
+      expect(controller.snapshot(page.id)).toMatchObject({ loaded: false, drafts: { limit: "", text: "newer" }, errors: { limit: "Enter a number." } });
+      expect(read.mock.calls).toEqual([[page], [page]]);
+      readBack.resolve(fresh);
+      const snapshot = await controller.load(page.id);
+      expect(snapshot).toMatchObject({ loaded: true, committed: fresh.values, drafts: { limit: "", text: "newer" }, fieldViews: {
+        limit: { value: "", error: "Enter a number.", readonly: false }, text: { value: "newer", readonly: false },
+      } });
+      expect(await controller.commit(page.id, "text")).toBe(true);
+      expect(commit.mock.calls).toEqual([[page, { limit: 5, text: "sent" }, 1], [page, { limit: 5, text: "newer" }, 2]]);
+    } finally { receipt.resolve({ committed: true }); readBack.resolve(fresh); }
+  });
+  it("retry after a failed receipt read restores only the baseline", async () => {
+    const page = { id: "plugin:retry-baseline:p", descriptor: { fields: [{ key: "limit", type: "number", default: 5 }, { key: "text", type: "text", default: "old" }] } };
+    const fresh = { values: { limit: 5, text: "sent" }, revision: 2 };
+    const read = vi.fn().mockResolvedValueOnce({ values: { limit: 5, text: "old" }, revision: 1 })
+      .mockRejectedValueOnce(Error("Read failed")).mockResolvedValueOnce(fresh);
+    const commit = vi.fn().mockResolvedValue({ committed: true });
+    controller = createSettingsPageState({ registry: { find: () => page, read, commit } });
+    await controller.load(page.id);
+    controller.edit(page.id, "limit", ""); controller.edit(page.id, "text", "sent");
+    expect(await controller.commit(page.id, "text")).toBe(true);
+    expect(read.mock.calls).toEqual([[page], [page]]);
+    expect(await controller.load(page.id)).toMatchObject({ loaded: false, canRetry: true, message: "Read failed", drafts: { limit: "" } });
+    expect(await controller.retry(page.id)).toBe(true);
+    expect(controller.snapshot(page.id)).toMatchObject({ loaded: true, committed: fresh.values, drafts: { limit: "" }, errors: { limit: "Enter a number." } });
+    expect([read.mock.calls, commit.mock.calls]).toEqual([[[page], [page], [page]], [[page, { limit: 5, text: "sent" }, 1]]]);
+  });
   it("renders the same native draft input while authority is being revalidated", async () => {
     const session = ref("before"), reply = Promise.withResolvers();
     const descriptor = { fields: [{ key: "limit", label: "Limit", type: "number", default: 5 }] };

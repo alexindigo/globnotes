@@ -19,13 +19,50 @@ export async function signInNative(session, server, { login, password, totp }, {
   }
   await fillNativeInput(session, "#identity-login-name", login);
   await fillNativeInput(session, "#identity-login-password", password);
-  await session.button("Continue");
-  if (totp) {
-    await session.poll("!!document.querySelector('#identity-login-code')");
-    await fillNativeInput(session, "#identity-login-code", totp);
-    await session.button("Sign in");
+  // A previous sign-in can leave a valid token, and a new token can have the
+  // same bytes within one server-clock second. Follow this submission's receipt.
+  const url = `${server.baseUrl}${prefix}/_/api/token`;
+  const attempts = [];
+  const stop = session.page.onEvent(({ method, params }) => {
+    if (method === "Network.requestWillBeSent" && params.request.method === "POST" && params.request.url === url) {
+      attempts.push({ id: params.requestId });
+    }
+    const attempt = attempts.find(({ id }) => id === params.requestId);
+    if (!attempt) return;
+    if (method === "Network.responseReceived") attempt.status = params.response.status;
+    if (method === "Network.loadingFinished") attempt.finished = true;
+    if (method === "Network.loadingFailed") attempt.error = params.errorText;
+  });
+  let token;
+  try {
+    await session.button("Continue");
+    if (totp) {
+      await session.poll("!!document.querySelector('#identity-login-code')");
+      await fillNativeInput(session, "#identity-login-code", totp);
+      await session.button("Sign in");
+    }
+    const expected = totp ? [401, 200] : [200];
+    const receipt = await waitUntil(() => {
+      const reason = attempts.find(attempt => attempt.error)?.error;
+      if (reason) return failed(reason, attempts);
+      if (attempts.length > expected.length) return failed("Unexpected token POST", attempts);
+      return attempts.length === expected.length && attempts.every(attempt => attempt.finished)
+        ? done(attempts.at(-1)) : pending(attempts);
+    }, { label: "native sign-in token receipt" });
+    const statuses = attempts.map(attempt => attempt.status);
+    assert(JSON.stringify(statuses) === JSON.stringify(expected), `Native sign-in token outcomes: ${JSON.stringify(statuses)}`);
+    const { body, base64Encoded } = await session.send("Network.getResponseBody", { requestId: receipt.id });
+    const issued = JSON.parse(base64Encoded ? atob(body) : body).access_token;
+    assert(typeof issued === "string" && issued.length > 0, "Native sign-in token receipt contained no credential");
+    token = await waitUntil(async () => {
+      const result = await session.evaluate(`({ token: ${tokenExpression(prefix)}, loginOpen: !!document.querySelector('.identity-login') })`);
+      const storedReceipt = result.token === issued;
+      return storedReceipt && !result.loginOpen ? done(result.token) : pending({ storedReceipt, loginOpen: result.loginOpen });
+    }, { label: "browser accepts the native sign-in receipt" });
+    assert(attempts.length === expected.length, "Native sign-in replayed its token request");
+  } finally {
+    stop();
   }
-  const token = await session.poll(tokenExpression(prefix));
   const response = await fetch(`${server.baseUrl}${prefix}/_/api/auth-check`, {
     headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000),
   });

@@ -121,6 +121,13 @@ for (const configured of [false, true]) {
       const anonymous = await api("notes/Probe");
       assertEquals(anonymous.status, configured ? 403 : 200);
       await anonymous.body?.cancel();
+      if (configured) {
+        const file = await fetch(`${server.baseUrl}/Probe.md`);
+        assertEquals([file.status, await file.json()], [403, {
+          code: "operation_not_permitted",
+          detail: "This account cannot perform that operation.",
+        }]);
+      }
       const stillSetup = await api("setup");
       assertEquals(await stillSetup.json(), { setupRequired: false });
     }));

@@ -24,8 +24,13 @@ export function createIdentityLoginFlow({ session, recovery, ...adapters }) {
       const accountLanding = required || !recovery && !session.snapshot().capabilities.canRead;
       const target = accountLanding ? { name: "account" } : adapters.redirect?.() || { name: "home" };
       if (!current()) return;
-      if (required) { session.retainLoginProof(proof, accepted); if (current()) await adapters.navigate(target); }
-      else if (accountLanding) { await adapters.authenticated?.(); if (current()) await adapters.navigate(target); }
+      if (accountLanding) {
+        if (required) session.retainLoginProof(proof, accepted);
+        // Admit navigation while the form still owns the accepted login.
+        // Route change may already close the dialog and retire this form.
+        if (current()) await adapters.navigate(target);
+        if (!required && current()) await adapters.authenticated?.();
+      }
       else await (adapters.authenticated ? adapters.authenticated() : adapters.navigate(target));
     },
     // A retained operation is already owned by recovery. Making it settle for

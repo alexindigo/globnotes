@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { currentBase } from "./helpers/storage.ts";
 import { assert, assertEquals, assertRejects } from "@std/assert";
-import { HttpError, type PathfinderRequest } from "@pathfinder/pathfinder";
+import type { PathfinderRequest } from "@pathfinder/pathfinder";
 import changes from "../server/api/endpoints/_/api/changes/get.ts";
 import { state } from "../server/state.ts";
 import { hubOperationsFixture } from "./helpers/hub_fixture.ts";
@@ -188,11 +188,17 @@ Deno.test("hub changes: read authorization is required and revoked streams discl
   const f = await fixture();
   const abort = new AbortController();
   try {
-    const denied = await assertRejects(() =>
-      changes(request("?poll=1", {
-        authorization: "Bearer invalid-token",
-      })), HttpError);
-    assertEquals(denied.status, 401);
+    const denied = await changes(request("?poll=1", {
+      authorization: "Bearer invalid-token",
+    }));
+    assertEquals([
+      denied.status,
+      denied.headers.get("WWW-Authenticate"),
+      await denied.json(),
+    ], [401, "Bearer", {
+      code: "credentials_refused",
+      detail: "Invalid authentication credentials.",
+    }]);
     const response = await changes(
       request("", { accept: "text/event-stream" }, abort.signal),
     );
@@ -210,11 +216,11 @@ Deno.test("hub changes: read authorization is required and revoked streams discl
     Deno.writeTextFileSync(`${f.vault}/later.md`, "never disclosed");
     f.hub.scanNow();
     await disconnected(reader);
-    assertEquals(
-      (await assertRejects(() => changes(request("?poll=1")), HttpError))
-        .status,
-      403,
-    );
+    const noAccess = await changes(request("?poll=1"));
+    assertEquals([noAccess.status, await noAccess.json()], [403, {
+      code: "operation_not_permitted",
+      detail: "This account cannot perform that operation.",
+    }]);
   } finally {
     abort.abort();
     await f.close();

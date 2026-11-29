@@ -16,11 +16,7 @@ import {
   PluginCommandNotFound,
 } from "@server/plugins/errors.ts";
 import { readRequestJson } from "@server/auth/request_json.ts";
-
-const unknownOutcome = Object.freeze({
-  code: "plugin_outcome_unknown",
-  detail: "The plugin callback was dispatched; its outcome is unknown.",
-});
+import { dispatchPluginHttp } from "@server/plugins/http_dispatch.ts";
 
 export function createIdentityPluginCommand(
   auth: ReturnType<typeof createInstanceAuth>,
@@ -33,42 +29,35 @@ export function createIdentityPluginCommand(
     if (!runtime.isEnabled(id)) throw new HttpError(404, "Not Found");
     const payload = await readRequestJson(request.body, { allowEmpty: true });
     lease.assertCurrent();
-    let dispatched = false;
-    try {
-      const result = await runtime.invokeCommand(
-        id,
-        String(request.params.command),
-        payload,
-        lease.viewer,
-        {
-          assertCurrent: lease.assertCurrent,
-          posted: () => {
-            dispatched = true;
-          },
-        },
-      );
-      const projection = { result };
-      lease.prepare(projection);
-      return outcomeWithPrivateJson(lease, projection, unknownOutcome);
-    } catch (error) {
-      if (dispatched) {
-        // Authority can disappear before the middleware runs or during body
-        // delivery. Neither case proves that the callback had no effects.
-        return outcomeWithPrivateJson(
-          lease,
-          { detail: "plugin command failed" },
-          unknownOutcome,
-          { status: 500 },
-        );
-      }
-      if (error instanceof HttpError || error instanceof OperationError) {
-        throw error;
-      }
-      if (error instanceof PluginCommandNotFound) {
-        throw new HttpError(404, "Not Found");
-      }
-      throw new HttpError(500, "plugin command failed");
-    }
+    return await dispatchPluginHttp(
+      lease,
+      (dispatch) =>
+        runtime.invokeCommand(
+          id,
+          String(request.params.command),
+          payload,
+          lease.viewer,
+          dispatch,
+        ),
+      (result, unknown) => {
+        const projection = { result };
+        const prepared = lease.prepare(projection);
+        return unknown
+          ? outcomeWithPrivateJson(lease, projection, unknown)
+          : new Response(lease.body(prepared), {
+            headers: { "content-type": "application/json" },
+          });
+      },
+      (error) => {
+        if (error instanceof HttpError || error instanceof OperationError) {
+          throw error;
+        }
+        if (error instanceof PluginCommandNotFound) {
+          throw new HttpError(404, "Not Found");
+        }
+        throw new HttpError(500, "plugin command failed");
+      },
+    );
   });
 }
 

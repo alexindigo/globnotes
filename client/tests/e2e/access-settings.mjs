@@ -9,6 +9,7 @@ import {assert} from './test-outcomes.mjs';
 import {nativeSession} from './native-cdp-session.mjs';
 import {exerciseLockedControls} from './access-lock-controls-native.mjs';
 import {done,pending,waitUntil} from '../../../tests/helpers/wait.ts';
+import { assertEquals } from '@std/assert';
 const options=parseFixtureArguments('access-settings',Deno.args);
 if(options.help)console.log('Usage: access-settings.mjs --artifacts <directory> [--variant <fixture>]');
 else await main();
@@ -146,15 +147,53 @@ try{
         await f.fill('#account-current-password', f.password);
         await f.fill('#account-current-code', currentProof);
       }
-      let held,patches=0;const release=s.page.onEvent(event=>{if(event.method==='Fetch.requestPaused'){held=event.params.requestId;patches++;}});
-      if(label==='lost-password-receipt')await s.send('Fetch.enable',{patterns:[{urlPattern:'*/_/api/account',requestStage:'Response'}]});
-      await s.button('Change password');await s.poll("document.querySelector('[data-modal-top=true]')?.textContent.includes('and log out?')");await s.button('Change and log out','[data-modal-top=true]');
-      if(label==='lost-password-receipt'){await waitUntil(()=>held?done():pending(),{label:'credential response held',intervalMs:50});await s.send('Fetch.failRequest',{requestId:held,errorReason:'ConnectionClosed'});await s.send('Fetch.disable');assert(patches===1,'No credential replay');}
-      release();await s.poll("!!document.querySelector('#identity-login-name')");assert((await f.api('auth-check','GET',undefined,old)).status===401,'Old token revoked immediately');
-      assert((await f.api('token','POST',{username:f.login,password:f.password},null)).status===401,'Old password cannot authenticate');
-      if (key) await f.clock.loginCode(totpSecretFromRawKey(key), [currentProof], code => f.signIn('native-new-password', code));
-      else await f.signIn('native-new-password');
-      assert((await f.api('auth-check')).status===200,'Normal new-method sign-in');consumers={freshProof:true,immediateRevocation:true,lostReply:!!patches,normalSignIn:true};
+      await fixtureScope(async credentialChange => {
+        const lostReply = label === 'lost-password-receipt', url = f.url('/_/api/account');
+        const patches = [];
+        let held;
+        credentialChange.defer(s.page.onEvent(({ method, params }) => {
+          if (method === 'Network.requestWillBeSent' && params.request.method === 'PATCH' && params.request.url === url) patches.push(params.requestId);
+          if (method === 'Fetch.requestPaused') held = params;
+        }));
+        let gateOpen = false;
+        credentialChange.defer(() => gateOpen && s.send('Fetch.disable'));
+        if (lostReply) {
+          await s.send('Fetch.enable',{patterns:[{urlPattern:url,requestStage:'Response'}]});
+          gateOpen = true;
+        }
+        await s.button('Change password');
+        await s.poll("document.querySelector('[data-modal-top=true]')?.textContent.includes('Change password and log out?')");
+        await s.button('Change and log out','[data-modal-top=true]');
+        if (lostReply) {
+          await waitUntil(()=>held?done():pending(),{label:'credential response held',intervalMs:50});
+          assertEquals([held.request.method, held.responseStatusCode], ['PATCH', 200], 'Drop the committed Account receipt, not an unrelated response');
+          await s.send('Fetch.failRequest',{requestId:held.requestId,errorReason:'ConnectionClosed'});
+          await s.send('Fetch.disable');
+          gateOpen = false;
+        }
+        await s.poll("!!document.querySelector('#identity-login-name')");
+        assert((await f.api('auth-check','GET',undefined,old)).status===401,'Old token revoked immediately');
+        const rejectOldPassword = async totp => {
+          const { status, body } = await f.api('token', 'POST', { username:f.login, password:f.password, ...(totp ? { totp } : {}) }, null);
+          assertEquals(status, 401, 'Old password cannot authenticate');
+          assertEquals(body, { code:'credentials_refused', detail:'Invalid authentication credentials.' });
+          return totp;
+        };
+        if (key) {
+          const secret = totpSecretFromRawKey(key);
+          // The successful password change used currentProof. Probe revocation
+          // on a later unspent step, then use another step for recovery sign-in.
+          const rejectedCode = await f.clock.loginCode(secret, [currentProof], rejectOldPassword);
+          await f.clock.loginCode(secret, [currentProof, rejectedCode], code => f.signIn('native-new-password', code));
+        } else {
+          await rejectOldPassword();
+          await f.signIn('native-new-password');
+        }
+        assert((await f.api('auth-check')).status===200,'Normal new-method sign-in');
+        if (lostReply) assertEquals(patches, [held.networkId], 'Only the PATCH with the lost receipt was submitted through recovery');
+        else assertEquals(patches.length, 1, 'Account PATCH was submitted exactly once');
+        consumers={freshProof:true,immediateRevocation:true,lostReply,normalSignIn:true};
+      });
     }else if(label==='replace-authenticator'){
       await f.clock.advanceStep();
       await f.settings();const bundles=[];const release=s.page.onEvent(event=>{if(event.method==='Network.responseReceived'&&event.params.response.url.endsWith('/totp-enrolment'))bundles.push(event.params.requestId);});

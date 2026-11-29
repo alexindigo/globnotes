@@ -95,10 +95,10 @@ for (const application of [false, true]) {
         const save = identity.acl.capture();
         const file = `${config.statePath}/access.json`, epoch = lifecycle.epoch;
         const reached = fixtureGate(scope), release = fixtureGate(scope);
-        const digest = crypto.subtle.digest.bind(crypto.subtle);
+        const digest = crypto.subtle.digest;
         let held = false;
         crypto.subtle.digest = (algo, data) => {
-          const result = digest(algo, data);
+          const result = digest.call(crypto.subtle, algo, data);
           if (held) return result;
           held = true;
           reached.resolve();
@@ -174,10 +174,10 @@ Deno.test("R06: held current-password proof cannot overwrite a newer password re
     const file = `${identity.accounts.root}/accounts.json`;
     const acl = identity.acl.capture();
     const reached = fixtureGate(scope), release = fixtureGate(scope);
-    const derive = crypto.subtle.deriveBits.bind(crypto.subtle);
+    const derive = crypto.subtle.deriveBits;
     let held = false;
     crypto.subtle.deriveBits = (...args) => {
-      const result = derive(...args);
+      const result = derive.call(crypto.subtle, ...args);
       if (held) return result;
       held = true;
       reached.resolve();
@@ -244,11 +244,11 @@ Deno.test("R06: first-account setup cannot publish after retirement during real 
     ];
     const epoch = lifecycle.epoch;
     const reached = fixtureGate(scope), release = fixtureGate(scope);
-    const derive = crypto.subtle.deriveBits.bind(crypto.subtle);
+    const derive = crypto.subtle.deriveBits;
     const abort = new AbortController();
     let held = false;
     crypto.subtle.deriveBits = (...args) => {
-      const result = derive(...args);
+      const result = derive.call(crypto.subtle, ...args);
       if (held) return result;
       held = true;
       reached.resolve();

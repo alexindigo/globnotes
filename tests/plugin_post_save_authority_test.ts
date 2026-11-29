@@ -6,6 +6,8 @@ import { bootServer } from "./helpers/boot.ts";
 import { fixtureAdmin } from "./helpers/fixture_http.ts";
 import { publicScenario } from "./helpers/fixture_scenarios.ts";
 import { catalogPluginReady } from "./helpers/plugin_ready.ts";
+import { fixtureGate } from "./helpers/fixture_coordination.ts";
+import { bounded } from "./helpers/worker_liveness.ts";
 
 Deno.test("post-save observer writes its private data after the original HTTP response", () =>
   fixtureScope(async (scope) => {
@@ -14,6 +16,9 @@ Deno.test("post-save observer writes its private data after the original HTTP re
       fixture.dispose())).value;
     const gate = `${fixture.root}/release`,
       preload = `${fixture.root}/observer-preload.mjs`;
+    const held = fixtureGate(scope), admitted = fixtureGate(scope);
+    const heldMarker = "fixture: post-save observer held";
+    const admittedMarker = "fixture: post-save observer admitted";
     await Deno.writeTextFile(
       preload,
       `
@@ -24,9 +29,11 @@ Deno.test("post-save observer writes its private data after the original HTTP re
       };
     const invoke = PluginHost.prototype.invoke;
     PluginHost.prototype.invoke = async function (...args) {
-      if (args[1]?.[0]?.action === 'save') {
+      if (args[1]?.[0]?.action !== 'save') return invoke.apply(this, args);
+      {
         const watch = Deno.watchFs(${JSON.stringify(fixture.root)});
         try {
+          console.log(${JSON.stringify(heldMarker)});
           for (;;) {
             try { Deno.statSync(${JSON.stringify(gate)}); break; }
             catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }
@@ -34,7 +41,10 @@ Deno.test("post-save observer writes its private data after the original HTTP re
           }
         } finally { watch.close(); }
       }
-      return await invoke.apply(this, args);
+      // PluginHost.invoke enqueues synchronously before returning the result.
+      const result = invoke.apply(this, args);
+      console.log(${JSON.stringify(admittedMarker)});
+      return await result;
     };
   `,
     );
@@ -57,12 +67,27 @@ Deno.test("post-save observer writes its private data after the original HTTP re
     }`,
     });
     await Deno.writeTextFile(`${fixture.vault}/Seed.md`, "old");
+    let stdout = "";
     const server = (await scope.acquire(() =>
       bootServer({
         GLOBNOTES_GLOBNOTES_PATH: fixture.vault,
         GLOBNOTES__METADATA_PATH: fixture.metadataBase,
         fixtureScenario: publicScenario(),
-      }, { denoArgs: ["--preload", preload] }), (server) =>
+      }, {
+        denoArgs: ["--preload", preload],
+        observeOutput(name, chunk) {
+          if (name !== "stdout") {
+            return;
+          }
+          stdout += chunk;
+          if (stdout.includes(heldMarker)) {
+            held.resolve();
+          }
+          if (stdout.includes(admittedMarker)) {
+            admitted.resolve();
+          }
+        },
+      }), (server) =>
       server.close())).value;
     const { headers, fetch: adminFetch } = await fixtureAdmin(server);
     await catalogPluginReady(server, "observer", { headers });
@@ -70,6 +95,7 @@ Deno.test("post-save observer writes its private data after the original HTTP re
     const { version } = await (await fetch(route)).json();
     const saved = await fetch(route, {
       method: "PATCH",
+      signal: AbortSignal.timeout(5000),
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         newContent: "new",
@@ -77,6 +103,7 @@ Deno.test("post-save observer writes its private data after the original HTTP re
       }),
     });
     assertEquals([saved.status, (await saved.json()).content], [200, "new"]);
+    await bounded(held.promise, "post-save observer blocked before admission");
     const command = async (id: string) => {
       const response = await adminFetch(
         `${server.baseUrl}/_/api/plugin-host/observer/commands/${id}`,
@@ -87,6 +114,10 @@ Deno.test("post-save observer writes its private data after the original HTTP re
     };
     await Deno.writeTextFile(gate, "HTTP response consumed");
     try {
+      await bounded(
+        admitted.promise,
+        "post-save observer ahead of result command",
+      );
       assertEquals(await command("result"), { outcome: "committed" });
     } catch (error) {
       console.error(server.logs().stderr);

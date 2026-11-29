@@ -12,6 +12,7 @@ import {
   type createInstanceAuth,
 } from "@server/auth/middleware.ts";
 import { createHttpPolicy } from "@server/auth/http_policy.ts";
+import { deliverAdmissionRefusals } from "@server/auth/admission_refusal.ts";
 
 export function createIdentityNoteRender(
   auth: ReturnType<typeof createInstanceAuth>,
@@ -24,9 +25,9 @@ export function createIdentityNoteRender(
   };
 }
 
-export default function (request: PathfinderRequest<{ path: string }>) {
-  return createIdentityNoteRender(activeAuth())(request);
-}
+export default deliverAdmissionRefusals((
+  request: PathfinderRequest<{ path: string }>,
+) => createIdentityNoteRender(activeAuth())(request));
 
 /** Render a note's markdown through the plugin pipeline (markdown-it +
  * sandboxed worker plugins). v1 returns the full document; streamed

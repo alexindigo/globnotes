@@ -7,6 +7,7 @@ import {
   type createInstanceAuth,
 } from "@server/auth/middleware.ts";
 import { createHttpPolicy } from "@server/auth/http_policy.ts";
+import { deliverAdmissionRefusals } from "@server/auth/admission_refusal.ts";
 import { renderResponse } from "@server/render/response.ts";
 
 export function createIdentityRender(
@@ -28,6 +29,8 @@ export function createIdentityRender(
  * not the stored note. Body = raw markdown (text/markdown). Query flags
  * match the GET path: `disabled` (comma-separated plugin ids, from the
  * client's localStorage plugin switches) and `lineNumbers=true`. */
-export default function (request: PathfinderRequest): Promise<Response> {
-  return createIdentityRender(activeAuth())(request);
-}
+export default deliverAdmissionRefusals(
+  function (request: PathfinderRequest): Promise<Response> {
+    return createIdentityRender(activeAuth())(request);
+  },
+);

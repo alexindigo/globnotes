@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ref } from "vue";
+import { boundedMilestone as bounded } from "./helpers/bounded-milestone.js";
 import { createCoreSettingsAdapters } from "../coreSettingsAdapters.js";
 
 let adapter;
@@ -21,6 +23,46 @@ beforeEach(() => {
 afterEach(() => { adapter.dispose(); URL.createObjectURL = originalCreateUrl; URL.revokeObjectURL = originalRevokeUrl; vi.useRealTimers(); });
 
 describe("Branding unknown-outcome recovery consumers", () => {
+  it("rebases a receipt onto fresh branding without replacing a newer edit back to the original name", async () => {
+    const original = current, fresh = { ...original, name: "submitted", accent: "#abcdef" };
+    const reply = Promise.withResolvers(), started = Promise.withResolvers(), readStarted = Promise.withResolvers(), readBack = Promise.withResolvers(), applied = Promise.withResolvers();
+    adapter.dispose();
+    writeBrand.mockImplementation(form => { started.resolve(form); return reply.promise; });
+    readBrand.mockImplementation(() => { readStarted.resolve(); return readBack.promise; });
+    adapter = createCoreSettingsAdapters({ getBrand: () => current, applyBrand: value => { current = value; applied.resolve(); }, writable: () => true, writeBrand, readBrand });
+    adapter.editBrand("name", fresh.name);
+    const saving = adapter.saveBrand();
+    try {
+      expect((await bounded(started.promise, "branding write admitted")).get("name")).toBe(fresh.name);
+      adapter.editBrand("name", original.name);
+      reply.resolve({ committed: true });
+      expect(await saving).toBe(true);
+      await bounded(readStarted.promise, "branding receipt read started");
+      adapter.editBrand("accent", "#112233");
+      readBack.resolve(fresh);
+      await bounded(applied.promise, "branding receipt projection applied");
+      expect([current, adapter.brandSnapshot()]).toMatchObject([fresh, { name: original.name, accent: "#112233", dirty: true }]);
+    } finally { reply.resolve({ committed: true }); readBack.resolve(fresh); }
+  });
+
+  it("keeps a picked file and fields with their vault, never in the next vault's form", async () => {
+    const vault = ref("a"), session = ref("session-a"), themes = { a: current, b: { name: "Vault B", accent: "#445566", files: [] } };
+    URL.createObjectURL = vi.fn(file => `blob:${file.name}`);
+    URL.revokeObjectURL = vi.fn();
+    adapter.dispose();
+    adapter = createCoreSettingsAdapters({ getVault: () => vault.value, sessionKey: () => session.value,
+      getBrand: () => themes[vault.value], applyBrand: fresh => { themes[vault.value] = fresh; }, writable: () => true, writeBrand, readBrand });
+    adapter.brandSnapshot(); adapter.editBrand("name", "A draft"); adapter.chooseFile("logo", new File(["a"], "a.svg"));
+    session.value = "session-b"; vault.value = "b";
+    expect(adapter.brandSnapshot()).toMatchObject({ name: "Vault B", dirty: false, files: { logo: { picked: false } } });
+    expect(await adapter.saveBrand()).toBe(false);
+    adapter.editBrand("accent", "#778899");
+    writeBrand.mockResolvedValue({ ...themes.b, accent: "#778899" });
+    expect(await adapter.saveBrand()).toBe(true);
+    expect(Array.from(writeBrand.mock.calls[0][0])).toEqual([["accent", "#778899"]]);
+    session.value = "session-a-next"; vault.value = "a";
+    expect(adapter.brandSnapshot()).toMatchObject({ name: "A draft", dirty: true, files: { logo: { picked: true } } });
+  });
   it("settles its sent draft from a receipt without adopting a projection after demotion", async () => {
     const initial = current;
     let writable = true;
@@ -40,6 +82,26 @@ describe("Branding unknown-outcome recovery consumers", () => {
     expect(adapter.brandSnapshot()).toMatchObject({ dirty: false, unknown: false, name: initial.name });
     expect(readBrand).not.toHaveBeenCalled();
     expect(current).toBe(initial);
+  });
+
+  it("settles a receipt without replay and refreshes branding for a reader who lost write access", async () => {
+    const original = current, fresh = { ...current, name: "committed name" };
+    const started = Promise.withResolvers(), released = Promise.withResolvers(), applied = Promise.withResolvers();
+    let writable = true;
+    adapter.dispose();
+    readBrand.mockImplementation(async () => { started.resolve(); return await released.promise; });
+    writeBrand.mockImplementation(async () => { writable = false; return { committed: true }; });
+    adapter = createCoreSettingsAdapters({ getBrand: () => current, applyBrand: brand => { current = brand; applied.resolve(); },
+      writable: () => writable, readable: () => true, readBrand, writeBrand });
+    adapter.loadBrand(); adapter.editBrand("name", fresh.name);
+    try {
+      expect(await adapter.saveBrand()).toBe(true);
+      await started.promise;
+      expect([current, adapter.brandSnapshot().dirty, adapter.brandSnapshot().unknown]).toEqual([original, false, false]);
+    } finally { released.resolve(fresh); }
+    await applied.promise;
+    expect(current).toEqual(fresh);
+    expect([adapter.brandSnapshot().name, writeBrand.mock.calls.length, readBrand.mock.calls.length]).toEqual([fresh.name, 1, 1]);
   });
 
   function resetFixture(namePinned = true, accentPinned = false) {

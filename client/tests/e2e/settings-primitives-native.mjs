@@ -4,6 +4,7 @@ import { signInNative } from "./settings-access-native.mjs";
 import { showSidebar } from './sidebar-navigation-native.mjs';
 import { nativeSession } from './native-cdp-session.mjs';
 import { nativeFixtureAdmin, bootServer } from './harness-helpers.mjs';
+import { finalizeNativeCase } from './native-case-finalization.mjs';
 
 export async function settingsActionZones(session) {
    return session.read('[role=dialog]', `(()=>{
@@ -69,16 +70,16 @@ export async function exercisePrimitiveOwnership({ port, directory }) {
   await Deno.mkdir(plugin, { recursive: true });
   await Deno.writeTextFile(`${plugin}/manifest.json`, JSON.stringify({ id: 'primary-probe', name: 'Primary probe', runtime: { server: 'service.js' }, capabilities: { network: true } }));
   await Deno.writeTextFile(`${plugin}/service.js`, "let n=0;export function activate(ctx){ctx.commands.register({id:'request',label:'Request',target:'server'},()=>ctx.permissions.requestAccess({kind:'network',hosts:['primary-'+(++n)+'.example:443'],reason:'Shared primary and decision-zone consumer'}));}");
-  const server = await bootServer(vault, state, { ...fixtureInput, env: { TMPDIR: Deno.env.get('TMPDIR') }, logsDir: directory });
-  const { headers } = await nativeFixtureAdmin(server);
-  const session = await nativeSession({ port });
   const results = [];
-  let failure;
+  let server, session, failure;
   try {
+    server = await bootServer(vault, state, { ...fixtureInput, env: { TMPDIR: Deno.env.get('TMPDIR') }, logsDir: directory });
+    const { headers } = await nativeFixtureAdmin(server);
+    session = await nativeSession({ port });
     for (const mode of ['light', 'dark']) {
       await session.send('Page.addScriptToEvaluateOnNewDocument', { source: `localStorage.setItem('globnotes-theme','globnotes-${mode}');` });
       await session.goto(`${server.baseUrl}/`);
-  await signInNative(session, server, actor, { returnPath: "/" });
+      await signInNative(session, server, actor, { returnPath: "/" });
       await session.poll("!!document.querySelector('button[data-variant=cta]') && document.fonts.status==='loaded'");
       if(await session.evaluate("!!document.querySelector('[title=\"Close sidebar\"]')?.getBoundingClientRect().width"))await session.click('[title="Close sidebar"]');
       await session.poll("!!document.querySelector('[title=\"Open sidebar\"]')");
@@ -122,14 +123,16 @@ export async function exercisePrimitiveOwnership({ port, directory }) {
     }
   } catch (error) { failure = error; throw error; }
   finally {
-    try { await session.close(); } finally { await server.close(); }
-    const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(response => response.json());
-    const targetClosed = !targets.some(target => target.id === session.targetId);
-    let serverClosed = false;
-    try { const response = await fetch(`${server.baseUrl}/_/api/health`, { signal: AbortSignal.timeout(1500) }); await response.body?.cancel(); }
-    catch (error) { if (!(error instanceof TypeError)) throw error; serverClosed = true; }
-    await Deno.writeTextFile(`${directory}/closure.json`, JSON.stringify({ targetClosed, serverClosed, failure: failure?.message ?? null, pid: server.pid, targetId: session.targetId, vault, state }, null, 2), { createNew: true });
-    if (!targetClosed || !serverClosed || session.errors.length) throw Error(`Primitive fixture closure/browser errors: ${JSON.stringify({targetClosed,serverClosed,errors:session.errors})}`);
+    await finalizeNativeCase({error:failure, cleanup:[() => session?.close(), () => server?.close(), async () => {
+      if (!server) return;
+      const targetClosed = session ? await fetch(`http://127.0.0.1:${port}/json/list`).then(response => response.json())
+        .then(targets => !targets.some(target => target.id === session.targetId)) : null;
+      let serverClosed = false;
+      try { const response = await fetch(`${server.baseUrl}/_/api/health`, { signal: AbortSignal.timeout(1500) }); await response.body?.cancel(); }
+      catch (error) { if (!(error instanceof TypeError)) throw error; serverClosed = true; }
+      await Deno.writeTextFile(`${directory}/closure.json`, JSON.stringify({ targetClosed, serverClosed, failure: failure?.message ?? null, pid: server.pid, targetId: session?.targetId, vault, state }, null, 2), { createNew: true });
+      if (targetClosed === false || !serverClosed || session?.errors.length) throw Error(`Primitive fixture closure/browser errors: ${JSON.stringify({targetClosed,serverClosed,errors:session?.errors})}`);
+    }]});
   }
   return { results, targetClosed: true, serverClosed: true };
 }

@@ -21,7 +21,7 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
   const ready = ref(false), valid = ref(false), reloadRequired = ref(null);
   let latestRead, transitionPending = null, documentAccount = null, locking = false, loginProof = null;
   let acceptedSignIn = null, releaseRecovery = null, authorityRead = null, credentialHandoff = null;
-  let initialLoad, projectedCredential = () => false;
+  let initialLoad, startup, projectedCredential = () => false;
   function cancelSignIn() { const previous = acceptedSignIn; acceptedSignIn = null; previous?.resolve(null); }
   function matchesSignIn(fresh) {
     const own = acceptedSignIn;
@@ -124,6 +124,12 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
     retainUnsavedWork();
     return current() && retire({ ...options, withdraw: true });
   }
+  function clearRefusedCredential(current) {
+    if (!current() || credentialHandoff?.current() || !retainAndRetire(current)) return null;
+    const clearing = context.advanceCredential();
+    tokens.clearStoredToken();
+    return clearing() ? context.captureTransition() : null;
+  }
   function beginRecovery() {
     if (!recover || releaseRecovery || context.disposed) return;
     if (valid.value && !retainAndRetire(capture(), { preserveSignIn: true })) return;
@@ -138,15 +144,37 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
     else release();
   }
   function load() {
-    return initialLoad ??= Promise.resolve().then(() => {
-      if (context.disposed) return false;
-      tokens.loadStoredToken?.();
-      return refresh({ initial: true });
-    });
+    if (context.disposed) return Promise.resolve(false);
+    if (!initialLoad) {
+      const entry = startup = {};
+      initialLoad = new Promise((resolve, reject) => Object.assign(entry, { resolve, reject }));
+      // Join any refresh admitted after load() was requested. Otherwise the
+      // startup owner restores remembered credentials and starts one read.
+      queueMicrotask(() => {
+        if (startup !== entry || entry.read) return;
+        try {
+          tokens.loadStoredToken?.();
+          if (!entry.read) void refresh();
+        } catch (error) { startup = null; entry.reject(error); }
+      });
+    }
+    return initialLoad;
   }
-  async function refresh({ recovery = false, initial = false, guestRetry = false, signal } = {}) {
+  function refresh(options) {
+    const entry = startup, read = latestRead = {};
+    if (entry) entry.read = read;
+    const pending = readConfig({ ...options, initial: !!entry });
+    if (entry) {
+      const finish = (deliver, result) => {
+        if (startup !== entry || entry.read !== read) return;
+        startup = null; deliver(result);
+      };
+      pending.then(result => finish(entry.resolve, result), error => finish(entry.reject, error));
+    }
+    return pending;
+  }
+  async function readConfig({ recovery = false, initial = false, guestRetry = false, signal } = {}) {
     if (unavailable()) return false;
-    latestRead = {};
     const current = context.captureTransition().bind(() => latestRead);
     const owner = attempt, operation = owner.operation("recovery", current);
     let failureCurrent = current;
@@ -159,24 +187,20 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
     } catch (error) {
       if (!failureCurrent()) return false;
       const status = error.response?.status ?? error.status;
-      if (initial && !guestRetry && status === 401 && tokens.getStoredToken() && retire()) {
-        context.advanceCredential();
-        tokens.clearStoredToken();
-        return await refresh({ initial, guestRetry: true, signal });
+      if (initial && !guestRetry && status === 401 && tokens.getStoredToken()) {
+        if (!clearRefusedCredential(failureCurrent)) return false;
+        return await refresh({ guestRetry: true, signal });
       }
       if (!initial && (status === 401 || recovery && status === 403)) {
-        if (!retainAndRetire(failureCurrent)) return false;
-        if (!credentialHandoff?.current() && status === 401) {
-          context.advanceCredential();
-          tokens.clearStoredToken();
-          const completing = captureCredential();
-          if (retainedWork()) { if (completing()) requestRecovery(); }
-          else {
-            if (!completing()) return false;
-            ready.value = true;
-            const route = currentRoute();
-            if (route?.name !== "login") owner.deliver(operation, "navigate", { target: { name: "login", ...(route?.fullPath ? { query: { redirect: route.fullPath } } : {}) } }, completing);
-          }
+        if (status !== 401 || credentialHandoff?.current()) { retainAndRetire(failureCurrent); return false; }
+        const completing = clearRefusedCredential(failureCurrent);
+        if (!completing?.()) return false;
+        if (retainedWork()) { if (completing()) requestRecovery(); }
+        else {
+          if (!completing()) return false;
+          ready.value = true;
+          const route = currentRoute();
+          if (route?.name !== "login") owner.deliver(operation, "navigate", { target: { name: "login", ...(route?.fullPath ? { query: { redirect: route.fullPath } } : {}) } }, completing);
         }
         return false;
       }
@@ -193,6 +217,29 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
       if (!releaseRecovery) cancelSignIn();
       return false;
     } finally { await owner.release(operation); }
+  }
+  async function routeStatus() {
+    if (unavailable()) return null;
+    const current = context.captureTransition(), requestRecovery = credentialRecovery;
+    try {
+      const fresh = await io.getConfig();
+      return current() ? { config: fresh, current } : null;
+    } catch (error) {
+      if (!current()) return null;
+      if ((error.response?.status ?? error.status) !== 401 || !tokens.getStoredToken()) throw error;
+      const guest = clearRefusedCredential(current);
+      if (!guest?.()) return null;
+      const recovering = retainedWork();
+      if (recovering && guest()) requestRecovery();
+      if (!guest()) return null;
+      try {
+        const fresh = await io.getConfig();
+        // A guest response cannot reopen a route over an editor retained for
+        // recovery. Its owner stays retired until sign-in restores authority.
+        if (!guest() || recovering || !adopt(fresh)) return null;
+        return { config: fresh, current: capture() };
+      } catch (retryError) { if (guest() && !recovering) throw retryError; return null; }
+    }
   }
   async function beforeSignIn() {
     if (unavailable()) return false;
@@ -282,7 +329,7 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
   }
   function reload() { if (reloadRequired.value) reloadPage(); }
   return Object.freeze({ state: readonly(reactive({ ready, valid, reloadRequired })), key, capture, captureCredential,
-    load, refresh, refreshLive: () => key() == null ? Promise.resolve(false) : refresh(), adopt, invalidate: () => !unavailable() && retire({ withdraw: true }), beforeSignIn, acceptToken, signIn, logout, transport: io, tokens,
+    load, routeStatus, refresh, refreshLive: () => key() == null ? Promise.resolve(false) : refresh(), adopt, invalidate: () => !unavailable() && retire({ withdraw: true }), beforeSignIn, acceptToken, signIn, logout, transport: io, tokens,
     authorityChanged, beginCredentialHandoff,
     requestReauthentication, captureReauthentication,
     isDisposed: () => context.disposed,
@@ -295,6 +342,6 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
       const proof = loginProof; loginProof = null;
       return proof?.current() ? proof.proof : null;
     },
-    dispose() { if (!context.disposed) { stopSharedSignIn?.(); context.dispose(); recoveryDialog.close(); retire({ closing: true }); } return attempt.dispose(); },
+    dispose() { if (!context.disposed) { stopSharedSignIn?.(); context.dispose(); startup?.resolve(false); startup = null; recoveryDialog.close(); retire({ closing: true }); } return attempt.dispose(); },
   });
 }

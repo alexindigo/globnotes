@@ -10,6 +10,9 @@ const refusals = {
     "API mutation request authority is required.",
   ],
 } as const;
+const refusalResponses = new WeakSet<Response>();
+export const isAdmissionRefusalResponse = (response: Response) =>
+  refusalResponses.has(response);
 
 /** Issued when admission or a pre-effect authority fence refused the operation.
  * A generic HTTP status (including an unrelated 401/403/503) isn't this proof. */
@@ -25,10 +28,12 @@ export class AdmissionRefusal extends HttpError {
     );
   }
   response() {
-    return Response.json({ detail: this.detail, code: this.code }, {
+    const response = Response.json({ detail: this.detail, code: this.code }, {
       status: this.status,
       headers: this.headers,
     });
+    refusalResponses.add(response);
+    return response;
   }
 }
 

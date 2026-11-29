@@ -75,7 +75,8 @@ export function createIdentitySetupFormState({ submit = postIdentitySetup, readS
         await completing; return true;
       } catch (error) {
         if (!current()) return false;
-        if ([400, 401, 403, 409, 422, 429].includes(error.response?.status ?? error.status)) {
+        const statusCode = error.response?.status ?? error.status;
+        if ([400, 401, 403, 422, 429].includes(statusCode)) {
           fields.error = "Setup could not finish. Check your details and try again.";
         } else {
           const statusOperation = owner.operation();
@@ -84,7 +85,9 @@ export function createIdentitySetupFormState({ submit = postIdentitySetup, readS
             if (!current()) return false;
             if (status.setupRequired === false) {
               owner.deliver(operation, "signIn", "Setup finished. Sign in to continue."); await completing;
-            } else if (status.setupRequired === true) fields.error = "Connection lost. Please try again.";
+            } else if (status.setupRequired === true) fields.error = statusCode === 409
+              ? "Setup is already in progress. Please try again after it finishes."
+              : "Connection lost. Please try again.";
             else throw Error("Missing setup status.");
           } catch { if (current()) fields.error = "Setup is unavailable. Ask the server operator to check its accounts."; }
           finally { await owner.release(statusOperation); }

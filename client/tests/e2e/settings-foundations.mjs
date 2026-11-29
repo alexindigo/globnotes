@@ -279,8 +279,15 @@ try {
       const toggleFocus = await tabTo("#access-add-level"); focusAssertion(toggleFocus);
       await session.key('Home',{windowsVirtualKeyCode:36});await session.key('ArrowDown',{windowsVirtualKeyCode:40});await session.key('Enter',{windowsVirtualKeyCode:13});
        await session.poll("document.querySelector('#access-add-level')?.value===JSON.stringify('edit')");
-       const submit = await session.read('[data-modal-top=true] button[type=submit]', "(()=>{const b=document.querySelector('[data-modal-top=true] button[type=submit]'),s=getComputedStyle(b);return {type:b.type,disabled:b.disabled,valid:b.form.checkValidity(),opacity:parseFloat(s.opacity),padding:parseFloat(s.paddingTop),busy:b.getAttribute('aria-busy')};})()");
-      assert(submit.type === "submit" && !submit.valid && submit.opacity === 1 && submit.padding === 10, "Create CTA lost form ownership/required-password validation");
+      const submit = await session.read(['[data-modal-top=true] button[type=submit]', '#access-temporary-password'], `(() => {
+        const button = document.querySelector('[data-modal-top=true] button[type=submit]');
+        const password = document.querySelector('#access-temporary-password'), style = getComputedStyle(button);
+        return { type:button.type, disabled:button.matches(':disabled'), ownsPassword:!!button.form && password.form === button.form,
+          validates:!button.formNoValidate && !button.form?.noValidate, passwordMissing:password.validity.valueMissing,
+          opacity:parseFloat(style.opacity), padding:parseFloat(style.paddingTop), busy:button.getAttribute('aria-busy') };
+      })()`);
+      assert(submit.type === "submit" && !submit.disabled && submit.ownsPassword && submit.validates && submit.passwordMissing && submit.opacity === 1 && submit.padding === 10,
+        `Create CTA lost enabled form ownership or required-password validation: ${JSON.stringify(submit)}`);
       const accessScreenshot = await screenshot(`${name}-access`);
       await session.key("Escape", { windowsVirtualKeyCode: 27 });
       await session.poll("!document.querySelector('#access-login')");
@@ -399,9 +406,8 @@ try {
   await session.goto(`${server.baseUrl}/NoteA`);
   await session.poll("!!document.querySelector('.toast-viewer')");
   await open();
-  const visitor=session,admin=await nativeSession({port:Number(Deno.env.get('CDP_PORT')??9335)});
-
   const ledger=await Deno.readTextFile(`${state}/plugin-network/foundation-guard.json`);
+  const visitor=session,admin=await nativeSession({port:Number(Deno.env.get('CDP_PORT')??9335)});
   try{for (const id of themeIds) {
     session=visitor;await theme(id);
     assert(await inspect("!document.querySelector('#permission-request-title,[data-settings-nav-id=\"core:plugins\"],[data-settings-nav-id=\"plugin:foundation-guard\"]')"),'Public Edit gets no private permission disclosure or dead Admin controls');
@@ -417,7 +423,9 @@ try {
     assert(await inspect("(()=>{const decisions=[...document.querySelectorAll('[data-modal-top=true] button')].filter(el=>['Deny','Approve'].includes(el.textContent.trim()));return decisions.length===2&&decisions.every(el=>!el.disabled);})()"),'Only the independent Admin receives live decision controls');
     await record(`request-warning-${id}`,{observations:[broad],publicPermissionDisclosure:false,mutations:readonlyWrites.length,screenshots:[publicScreenshot,await screenshot(`request-warning-${id}`)]});
     assert(await Deno.readTextFile(`${state}/plugin-network/foundation-guard.json`)===ledger,'Theme/request inspection cannot change permission ledger');
-  }}finally{session=visitor;await admin.close();}
+  }
+    assert(admin.errors.length === 0, `Admin warning consumers reported browser exceptions: ${JSON.stringify(admin.errors)}`);
+  }finally{session=visitor;await admin.close();}
   assert(readonlyWrites.length === 0 && session.errors.length === 0, "Read-only warning consumers issued writes/browser exceptions");
   assert(await Deno.readTextFile(`${vault}/NoteA.md`) === "Seed content.\n", "Read-only warning consumer changed note disk");
 } catch (error) { failure = error; console.error(`FAIL: ${error.message}`); }

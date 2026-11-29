@@ -3,6 +3,8 @@ import { nextTick, ref } from "vue";
 import { heldOperation } from "../../tests/helpers/owned_operation.ts";
 import { done, READINESS_MS, waitUntil } from "../../tests/helpers/wait.ts";
 import { createIdentityAppSession } from "../appSession.js";
+import { createIdentityApplication } from "../identityApplication.js";
+import { boundedMilestone as bounded } from "./helpers/bounded-milestone.js";
 import { createIdentityLoginFlow } from "../loginFlow.js";
 import { identitySessionKey, permissionEligibility, readerRuntimeEligibility } from "../appSessionPolicy.js";
 import { createIdentityTokenStorage } from "../tokenStorage.js";
@@ -74,6 +76,33 @@ it("concurrent startup consumers share remembered-token refusal and adopt a usab
   expect(status).not.toHaveBeenCalled();
   expect([stored.value, session.state.ready, session.state.valid, tokens.getStoredToken(), getConfig.mock.calls.length, failed.mock.calls, navigate.mock.calls])
     .toEqual([guest, true, true, null, 2, [], []]);
+});
+it("startup consumers follow the replacement config without waiting for a retired read", async () => {
+  const old = Promise.withResolvers(), oldStarted = Promise.withResolvers();
+  const accepted = projection("alice", "none"), stored = ref({}), loaded = vi.fn(), failed = vi.fn();
+  const events = { addEventListener: vi.fn(), removeEventListener: vi.fn() };
+  const tokens = createIdentityTokenStorage({ prefix: "/one", setCookie() {}, storageEvents: events });
+  const getConfig = vi.fn(() => {
+    if (tokens.getStoredToken()) return Promise.resolve(accepted);
+    oldStarted.resolve(); return old.promise;
+  });
+  const application = createIdentityApplication({ config: () => stored.value, setConfig: value => { stored.value = value; },
+    store: { notePaths: [], noteMeta: [], recentlyOpened: [] }, tokens, transport: { getConfig }, loaded, failed });
+  cleanups.push(() => application.dispose());
+  const guard = createIdentityRouteGuard({ status: getConfig, credentials: () => tokens, session: () => application.session });
+  const startup = Promise.all([application.load(), guard({ name: "account" })]);
+  try {
+    await bounded(oldStarted.promise, "initial config started");
+    expect([loaded.mock.calls, application.session.state.ready]).toEqual([[], false]);
+    localStorage.setItem(tokens.scope.key, "remembered.jwt");
+    const [[event, receive]] = events.addEventListener.mock.calls;
+    expect(event).toBe("storage");
+    receive({ storageArea: localStorage, key: tokens.scope.key, newValue: "remembered.jwt" });
+    expect(await bounded(startup, "replacement startup accepted")).toEqual([true, true]);
+    expect([stored.value, loaded.mock.calls, failed.mock.calls, getConfig.mock.calls.length]).toEqual([accepted, [[]], [], 2]);
+  } finally { old.resolve(projection(null)); }
+  await application.session.settle();
+  expect(stored.value).toEqual(accepted);
 });
 function app({ resolve = vi.fn(async () => "proceed"), transport, account = "alice", reloadPage = vi.fn(), storageEvents } = {}) {
   const current = ref(projection(account, "edit")), events = [];
@@ -319,10 +348,11 @@ it("public vaults retain explicit named sign-in and Cancel keeps credentials and
 });
 it.each(["view", "none"])("dialog sign-in lands according to the accepted account's %s capability", async level => {
   const f = app({ account: null, transport: { getConfig: async () => projection("bob", level), getToken: async () => "fresh.jwt" } });
-  const authenticated = vi.fn();
-  const login = flow(f, { authenticated });
+  const events = [];
+  const authenticated = vi.fn(() => { events.push("close"); void login.login.dispose(); });
+  const login = flow(f, { authenticated, navigate: vi.fn(target => events.push(target.name)) });
   await login.login.logIn();
-  expect([authenticated.mock.calls, login.navigate.mock.calls]).toEqual(level === "view" ? [[[]], []] : [[[]], [[{ name: "account" }]]]);
+  expect([events, login.navigate.mock.calls]).toEqual(level === "view" ? [["close"], []] : [["account", "close"], [[{ name: "account" }]]]);
 });
 it.each([["view", { name: "home" }], ["edit", true]])("new-note navigation requires Edit (%s)", async (level, expected) => {
   const guard = createIdentityRouteGuard({ status: () => projection(null, level) });
@@ -468,6 +498,22 @@ it("a retained Note's fragment update cannot turn into a sign-in departure", asy
   status.mockResolvedValue(projection("alice", "admin"));
   expect(await guard(route("/private", "#source:L2"), from)).toBe(true);
 });
+it("a route's current 401 retains work and retires live account effects before the guest retry", async () => {
+  const denied = { response: { status: 401 } }, guest = projection(null, "none");
+  const status = vi.fn().mockRejectedValueOnce(denied).mockImplementationOnce(async () => {
+    expect([f.tokens.getStoredToken(), f.session.key(), f.current.value.capabilities.canRead, f.events]).toEqual([
+      null, null, false, [["retained", "old.jwt", true], "stop", ["changes", null], "clear-browse", "config"],
+    ]);
+    return guest;
+  });
+  const f = app({ transport: { getConfig: status } }); f.events.length = 0;
+  const off = registerSessionParticipant("route-retention-fixture", { hasUnsavedChanges: () => f.session.state.valid,
+    retainForAuthentication: () => f.events.push(["retained", f.tokens.getStoredToken(), f.session.state.valid]) });
+  cleanups.push(off);
+  const guard = createIdentityRouteGuard({ status, credentials: () => f.tokens, session: () => f.session });
+  expect(await guard({ name: "note", fullPath: "/private" })).toEqual({ name: "login", query: { redirect: "/private" } });
+  expect([status.mock.calls.length, f.session.snapshot(), f.session.state.valid]).toEqual([2, guest, true]);
+});
 it("a retired Note load cannot install the old text or report an old 401", async () => {
   let hold;
   const f = app({ transport: { getConfig: async () => projection(null, "none") } });
@@ -510,7 +556,9 @@ it("prepared API sends separate password/TOTP, fences old reads, and preserves o
   const api = createIdentityApi({ tokens: { getStoredToken: () => "opaque" }, sessionKey: () => scope,
     http: { get: async () => { await hold(); return { data: ["alice-private"] }; }, request: async () => { await hold(); return { data: { path: "Note", content: "committed" } }; },
       post: async (...args) => { posts.push(args); return { data: { access_token: "signed.jwt" } }; } }, onAuthorityFailure: value => invalidated.push(value) });
-  expect(await api.getToken("alice", "password", "123456")).toBe("signed.jwt"); expect(posts).toEqual([["token", { username: "alice", password: "password", totp: "123456" }]]);
+  expect(await api.getToken("alice", "password", "123456")).toBe("signed.jwt");
+  expect(await api.getToken("alice", "password", "")).toBe("signed.jwt");
+  expect(posts).toEqual([["token", { username: "alice", password: "password", totp: "123456" }], ["token", { username: "alice", password: "password" }]]);
   await heldOperation(controlled("old API read", api), boundary => { hold = boundary; return api.read("index"); }, async work => {
     await work.reached(); scope = "bob"; await expect(work.result()).rejects.toMatchObject({ staleIdentity: true });
   });

@@ -596,6 +596,15 @@ describe("risk decisions retain their captured permission view", () => {
     const f = fixture(); f.inventory.snapshot.mockReturnValue({ canDiscard: false });
     expect(await f.session.discardInventoryChoice()).toBe(false); expect(f.session.state.riskVisible).toBe(false);
   });
+  it("never transfers a confirmed branding reset to a different vault", async () => {
+    const f = fixture();
+    const reset = f.session.resetCoreBranding();
+    expect(f.session.state.riskVisible).toBe(true);
+    f.config.vaultId = "different-vault";
+    f.session.resolveRisk(true);
+    await reset;
+    expect(f.core.saveBrand).not.toHaveBeenCalled();
+  });
   it("disposal cancels both pending decisions and unregisters the participant", async () => {
     const f = fixture(); const departure = f.participant.requestDecision("logout");
     const risk = f.session.approveScope("a", "network", all); f.session.dispose(); sessions.pop();

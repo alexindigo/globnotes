@@ -166,7 +166,7 @@ describe("save owner submission and acknowledgement", () => {
     await f.ack(0, "P.conflict-copy", "A", { saveResult: { status: "conflict", conflictCopyPath: "P.conflict-copy" } });
     expect(f.current.note.path).toBe("P.conflict-copy");
     expect(f.buffer()).toBe(mode === "clean" ? "A" : mode === "typing" ? "B" : "C");
-    expect(f.adapters.urlSync.canonicalSaveRoute).toHaveBeenCalledWith(snapshot, "P.conflict-copy");
+    expect(f.adapters.urlSync.canonicalSaveRoute).toHaveBeenCalledWith(snapshot, "P.conflict-copy", expect.any(Function));
     expect(f.adapters.publish).toHaveBeenCalledWith(TOPICS.NOTE_CREATE, { path: "P.conflict-copy" });
     expect(f.adapters.updateRenamedLinks).not.toHaveBeenCalled();
     expect(f.owner.queueState().rebaseConflict).toBe(false);
@@ -357,7 +357,7 @@ describe("save owner submission and acknowledgement", () => {
     expect(current.requestedPath).toBe("Canonical"); expect(buffer()).toBe("normalized");
     expect(adapters.publish).toHaveBeenCalledExactlyOnceWith(TOPICS.NOTE_RENAME, { oldPath: "P", newPath: "Canonical" });
     expect(adapters.setMovedFiles).toHaveBeenCalledExactlyOnceWith(movedFiles);
-    expect(adapters.urlSync.canonicalSaveRoute).toHaveBeenCalledExactlyOnceWith(snapshot, "Canonical");
+    expect(adapters.urlSync.canonicalSaveRoute).toHaveBeenCalledExactlyOnceWith(snapshot, "Canonical", expect.any(Function));
     expect(adapters.updateRenamedLinks).toHaveBeenCalledExactlyOnceWith("P", "Canonical");
     expect(adapters.applyNote.mock.invocationCallOrder[0]).toBeLessThan(adapters.publishTitle.mock.invocationCallOrder[0]);
     expect(adapters.publish.mock.invocationCallOrder[0]).toBeLessThan(adapters.urlSync.canonicalSaveRoute.mock.invocationCallOrder[0]);

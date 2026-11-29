@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-import { assertEquals, assertThrows } from "@std/assert";
+import { assert, assertEquals, assertThrows } from "@std/assert";
 import { parse } from "@std/toml";
 import {
   BoundFileStore,
@@ -329,9 +329,16 @@ Deno.test("R05 R07: HTTP Access follows linked ACL and persists its exact receip
       });
       return { status: response.status, body: await response.json() };
     }
-    const login = async () =>
-      (await call("token", "POST", { username: "alice", password: "password" }))
-        .body.access_token as string;
+    const login = async () => {
+      const { status, body } = await call("token", "POST", {
+        username: "alice",
+        password: "password",
+      });
+      assertEquals(status, 200);
+      const token = body.access_token;
+      assert(typeof token === "string" && token.length > 0);
+      return token;
+    };
     const token = await login();
     const { body: { revision, signature, grants } } = await call(
       "access",
@@ -369,6 +376,15 @@ Deno.test("R05 R07: HTTP Access follows linked ACL and persists its exact receip
     await server.close();
     server = await boot();
     const restarted = await login();
+    const session = await call("auth-check", "GET", undefined, restarted);
+    assertEquals([
+      session.status,
+      session.body.principal.kind,
+      session.body.principal.id,
+      session.body.principal.login,
+      session.body.capabilities.canEdit,
+      session.body.capabilities.canManageVault,
+    ], [200, "account", id, "alice", true, false]);
     assertEquals(
       (await call("access", "GET", undefined, restarted)).status,
       403,
