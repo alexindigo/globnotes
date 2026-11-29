@@ -9,7 +9,7 @@ import { fixtureScope } from "./fixture-ownership.mjs";
 import { applicationServer } from "./http-origin.mjs";
 import { parseArguments } from "./harness-arguments.mjs";
 import { nativeSession } from "./native-cdp-session.mjs";
-import { runWithNativeDiagnostics } from "./native-case-finalization.mjs";
+import { finalizeNativeCase, runWithNativeDiagnostics } from "./native-case-finalization.mjs";
 import { createNativeTotpClock } from "./native-totp-fixture.mjs";
 import { createSettingsRestartFixture } from "./settings-restart-fixture.mjs";
 import { assertToggleGeometry } from "./settings-frame-native.mjs";
@@ -21,13 +21,14 @@ export async function runIdentityCase(name, args, run) {
     console.log(`Usage: ${name}.mjs [--artifacts <directory>]`);
     return;
   }
-  let directory, failure = null;
+  let directory, primaryError, failure = null;
   const outcomes = [], frames = [], diagnosticFailures = [];
-  await fixtureScope(async scope => {
-    directory = resolve(options.artifacts ?? await Deno.makeTempDir({ prefix: `${name}-` }));
-    await Deno.mkdir(directory, { recursive: true });
-    const build = (await scope.admit(() => repositoryBuild(scope, { required: true }))).value;
-    try {
+  try {
+    const destination = resolve(options.artifacts ?? await Deno.makeTempDir({ prefix: `${name}-` }));
+    await Deno.mkdir(destination, { recursive: true });
+    directory = destination;
+    await fixtureScope(async scope => {
+      const build = (await scope.admit(() => repositoryBuild(scope, { required: true }))).value;
       await run({ frames, outcomes,
         fixture: (label, options, exercise) => fixtureScope(async child => {
           const fixture = await nativeAccountFixture(child, build, `${directory}/${label}`, options);
@@ -45,11 +46,15 @@ export async function runIdentityCase(name, args, run) {
             for (const diagnostic of failures) diagnosticFailures.push({ label, ...diagnostic });
           });
         }) });
-    } catch (error) {
-      failure ??= error?.message ?? String(error);
-      throw error;
-    }
-  }, { report: () => directory && Deno.writeTextFile(`${directory}/result.json`, JSON.stringify({ outcomes, frames, failure, diagnosticFailures }, null, 2), { createNew: true }) });
+    });
+  } catch (error) {
+    primaryError = error;
+    failure ??= error?.message ?? String(error);
+    throw error;
+  } finally {
+    // Live diagnostics run inside each child; the result waits for the whole scope to settle.
+    await finalizeNativeCase({ error: primaryError, report: () => directory && Deno.writeTextFile(`${directory}/result.json`, JSON.stringify({ outcomes, frames, failure, diagnosticFailures }, null, 2), { createNew: true }) });
+  }
   console.log(JSON.stringify({ artifacts: directory, outcomes: outcomes.length, frames: frames.length }));
 }
 
