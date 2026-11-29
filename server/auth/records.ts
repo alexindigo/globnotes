@@ -105,7 +105,8 @@ export interface IdentitySnapshot<T> {
 }
 
 /** Internal validated JSON boundary, sharing configuration's bound-file CAS.
- * It never repairs invalid bytes or publishes a prospective write early. */
+ * Staging belongs to the record's directory; a paired vault record can share
+ * the instance's recovery authority without sharing its filesystem. */
 export class IdentityFile<T> {
   readonly #publication;
   #snapshot: IdentitySnapshot<T>;
@@ -114,7 +115,7 @@ export class IdentityFile<T> {
     readonly validate: (value: unknown) => T,
     empty: T,
     notify: () => undefined = () => undefined,
-    publicationRoot?: string,
+    recoveryRoot?: string,
   ) {
     this.#publication = createOwnedPublication<T>(
       filename,
@@ -123,8 +124,9 @@ export class IdentityFile<T> {
         return undefined;
       },
       notify,
-      publicationRoot,
+      undefined,
       "identity-scratch",
+      recoveryRoot,
     );
     const persistence = this.#publication.capture();
     let value: T;

@@ -27,8 +27,14 @@ for (const role of ["accounts", "access"] as const) {
       );
       assertEquals([...Deno.readDirSync(`${root}/.identity-scratch`)], []);
       assertEquals(
-        [...Deno.readDirSync(`${root}/vault`)].map((e) => e.name),
-        role === "access" ? ["access.json"] : [],
+        [...Deno.readDirSync(`${root}/vault`)].map((e) => e.name).sort(),
+        role === "access"
+          ? [".identity-scratch", "access.json"]
+          : [".identity-scratch"],
+      );
+      assertEquals(
+        [...Deno.readDirSync(`${root}/vault/.identity-scratch`)],
+        [],
       );
     }));
 }

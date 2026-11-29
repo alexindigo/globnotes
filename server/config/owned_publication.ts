@@ -402,6 +402,7 @@ export function createOwnedPublication<T>(
   notify: () => undefined = () => undefined,
   root?: string,
   staging?: "identity-scratch",
+  recoveryRoot?: string,
 ) {
   for (const callback of [install, notify]) {
     if (
@@ -415,7 +416,7 @@ export function createOwnedPublication<T>(
   let held: SetFence | undefined;
   const ownerIdentity = {};
   const store = typeof file === "string"
-    ? new BoundFileStore(file, root, staging)
+    ? new BoundFileStore(file, root, staging, recoveryRoot)
     : file;
   const assertAvailable = () => {
     if (unavailable) throw new PublicationRecoveryRequired(unavailable);
@@ -504,14 +505,14 @@ export function createOwnedPublication<T>(
       const captured = immutable(structuredClone(value));
       const raw = JSON.stringify(captured) + "\n";
       assertAvailable();
+      const writer = recordedWriter(store);
       const reservation: SetFence = {
         phase: "prepared",
         decided: false,
-        root: store.root,
+        root: writer.root,
         setId,
       };
-      const validation = publicationValidation(store.root, setId);
-      const writer = recordedWriter(store);
+      const validation = publicationValidation(writer.root, setId);
       const writes = WriteReservation.claim(
         expected,
         setId,
@@ -621,7 +622,7 @@ export function createOwnedPublication<T>(
     },
     prepareParents(expected: StoredConfigSnapshot) {
       assertAvailable();
-      return store.prepareParents(expected);
+      return store.prepareParents(expected, true);
     },
     prepare(
       value: T,

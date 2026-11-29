@@ -6,6 +6,7 @@ import {
   assertStrictEquals,
   assertThrows,
 } from "@std/assert";
+import { createUuid } from "../shared/uuid.ts";
 import { openInstanceIdentity } from "../server/auth/instance.ts";
 import {
   IdentityMigrationRequired,
@@ -260,49 +261,70 @@ for (const declared of [false, true]) {
     }));
 }
 
-Deno.test("instance startup: web setup publishes the account and chosen ACL, then restart retains both", () =>
-  identityFixture(async (root, scope) => {
-    const config = configuration(root);
-    const instance = await opened(scope, config);
-    const issued = await instance.bootstrap.setup({
-      username: "alice",
-      password: "private",
-      everybody: "view",
-      updateId: UPDATE,
+Deno.test("instance startup: split metadata roots support setup and durable access updates", () =>
+  identityFixture(async (vault) => {
+    await identityFixture(async (root, scope) => {
+      const config = new GlobalConfig(testEnvironment({
+        GLOBNOTES__VAULTS_BASEPATH: root,
+        GLOBNOTES_GLOBNOTES_PATH: vault,
+        fixtureStatePath: `${vault}/.globnotes`,
+      }));
+      assertEquals([config.resolved.instancePath, config.statePath], [
+        `${root}/.globnotes`,
+        `${vault}/.globnotes`,
+      ]);
+      const instance = await opened(scope, config);
+      const issued = await instance.bootstrap.setup({
+        username: "alice",
+        password: "private",
+        everybody: "view",
+        updateId: UPDATE,
+      });
+      const handoff = await new Response(issued.body).json();
+      assertEquals([
+        handoff.vaultId,
+        handoff.everybody,
+        instance.acl.effectiveLevel(issued.principal),
+      ], [instance.binding.id, "view", "admin"]);
+      const { revision, signature, grants } = await instance.acl.view();
+      const updateId = createUuid();
+      const updated = await instance.access.update(issued.principal, {
+        revision,
+        signature,
+        updateId,
+        everybody: "edit",
+        grants,
+      });
+      const receipt = await new Response(updated).json();
+      assertEquals([receipt.committed, receipt.updateId], [true, updateId]);
+      const paths = [
+        `${config.resolved.instancePath}/accounts.json`,
+        `${config.resolved.instancePath}/sessions.json`,
+        `${config.statePath}/access.json`,
+        `${config.resolved.instancePath}/single-vault.json`,
+      ];
+      const before = paths.map(present);
+      await instance.close();
+      const reopened = await opened(scope, config);
+      const token = await signIn(reopened.sessions, {
+        username: "alice",
+        password: "private",
+      });
+      assertEquals([
+        reopened.bootstrap.status(),
+        reopened.binding.id,
+        reopened.acl.effectiveLevel(token.principal),
+        reopened.acl.effectiveLevel({ kind: "guest" }),
+        paths.map(present),
+      ], [
+        { setupRequired: false },
+        instance.binding.id,
+        "admin",
+        "edit",
+        before,
+      ]);
     });
-    const handoff = await new Response(issued.body).json();
-    assertEquals([
-      handoff.vaultId,
-      handoff.everybody,
-      instance.acl.effectiveLevel(issued.principal),
-    ], [instance.binding.id, "view", "admin"]);
-    const paths = [
-      `${config.resolved.instancePath}/accounts.json`,
-      `${config.resolved.instancePath}/sessions.json`,
-      `${config.statePath}/access.json`,
-      `${config.resolved.instancePath}/single-vault.json`,
-    ];
-    const before = paths.map(present);
-    await instance.close();
-    const reopened = await opened(scope, config);
-    const token = await signIn(reopened.sessions, {
-      username: "alice",
-      password: "private",
-    });
-    assertEquals([
-      reopened.bootstrap.status(),
-      reopened.binding.id,
-      reopened.acl.effectiveLevel(token.principal),
-      reopened.acl.effectiveLevel({ kind: "guest" }),
-      paths.map(present),
-    ], [
-      { setupRequired: false },
-      instance.binding.id,
-      "admin",
-      "view",
-      before,
-    ]);
-  }));
+  }, "/artifacts")); // The devcontainer mounts this separately from TMPDIR.
 
 Deno.test("instance startup: changed credentials and token revocation survive restart, not seed synchronization", () =>
   identityFixture(async (root, scope) => {
@@ -699,7 +721,7 @@ Deno.test("instance startup: a live close failure hands an unjournaled discard t
           try {
             Deno.linkSync = (from, to) => {
               if (to === journal) {
-                candidate = stagedIdentityFile(instanceDirectory, "grants");
+                candidate = stagedIdentityFile(config.statePath, "grants");
                 throw new Error("prepared journal publication refused");
               }
               link(from, to);
@@ -768,10 +790,13 @@ Deno.test("instance startup: recovery of an abandoned staged group releases cand
     const config = configuration(root);
     const joinRecovery = recoveryJoin(scope, config);
     const rootPath = config.resolved.instancePath;
-    const scratch = transactionScratch(rootPath);
     const candidates = () =>
-      [...Deno.readDirSync(scratch)]
-        .map((entry) => `${scratch}/${entry.name}`);
+      [rootPath, config.statePath].flatMap((root) => {
+        const scratch = transactionScratch(root);
+        return [...Deno.readDirSync(scratch)].map((entry) =>
+          `${scratch}/${entry.name}`
+        );
+      });
     await assertRejects(
       () =>
         fixtureScope(async (live) => {
@@ -800,7 +825,7 @@ Deno.test("instance startup: recovery of an abandoned staged group releases cand
       "Identity publication requires recovery; no partial state is available.",
     );
     const accountCandidate = stagedIdentityFile(rootPath, "accounts");
-    const accessCandidate = stagedIdentityFile(rootPath, "grants");
+    const accessCandidate = stagedIdentityFile(config.statePath, "grants");
     const physicalAccessCandidate = Deno.realPathSync(accessCandidate);
     const remove = Deno.removeSync;
     const refusal = new Error("staged access candidate could not be removed");

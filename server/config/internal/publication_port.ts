@@ -83,6 +83,7 @@ export function recordedWriter(store: object) {
     throw new TypeError("Recorded publication requires an issued writer.");
   }
   return Object.freeze({
+    root: binding.root,
     reserveOrdinaryWrites: binding.writer.reserveOrdinaryWrites,
     prepare: binding.writer.prepare,
     recover(

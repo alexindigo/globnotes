@@ -243,7 +243,7 @@ function configBinding(configured: string): StoredConfigSnapshot["binding"] {
   });
 }
 
-// Instance-owned, never adjacent to the resolved identity destination.
+// Owned by the configured record directory, not by a file-link destination.
 const scratchName = ".identity-scratch";
 const candidateName = /^\.config-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
@@ -308,6 +308,7 @@ export class BoundFileStore {
   // retry our own mkdir effects without accepting any foreign replacement.
   readonly #parents = new WeakMap<StoredConfigSnapshot, StoredConfigSnapshot>();
   readonly #candidates = new Set<CandidateCustody>();
+  readonly #recoveryRoot: string;
   #bound(snapshot: StoredConfigSnapshot): StoredConfigSnapshot {
     while (this.#parents.has(snapshot)) snapshot = this.#parents.get(snapshot)!;
     return snapshot;
@@ -316,12 +317,14 @@ export class BoundFileStore {
     readonly filename: string,
     readonly root = path.dirname(path.resolve(filename)),
     private readonly staging: "adjacent" | "identity-scratch" = "adjacent",
+    recoveryRoot = root,
   ) {
+    this.#recoveryRoot = path.resolve(recoveryRoot);
     registerPublicationWriter(
       this,
       (...args) => this.#preparePublication(...args),
     );
-    registerRecordedWriter(this, path.resolve(this.root), {
+    registerRecordedWriter(this, this.#recoveryRoot, {
       reserveOrdinaryWrites: (expected) =>
         reserveTarget(expected.binding.target),
       prepare: (raw, expected, lease, setId, role) => {
@@ -379,8 +382,12 @@ export class BoundFileStore {
     ) throw new StoredConfigConflict();
   }
 
-  /** The only metadata-parent creator. No file bytes are written or recaptured. */
-  prepareParents(expected = this.capture()): StoredConfigSnapshot {
+  /** The only metadata-parent creator. Explicit identity preparation can also
+   * initialize its shared scratch before any participant owns a candidate. */
+  prepareParents(
+    expected = this.capture(),
+    prepareStaging = false,
+  ): StoredConfigSnapshot {
     expected = this.#bound(expected);
     this.assertUnchanged(expected);
     const owned = physicalStateRoot(this.root);
@@ -443,6 +450,7 @@ export class BoundFileStore {
     this.assertUnchanged(prepared);
     if (!rootExists) preflightStateRoot(owned);
     syncOwnedStoredDirectory(path.dirname(prepared.binding.target), this.root);
+    if (prepareStaging) this.#stagingDirectory(prepared.binding.target);
     return prepared;
   }
 
@@ -674,7 +682,7 @@ export class BoundFileStore {
       version: 1,
       setId,
       role,
-      root: path.resolve(this.root),
+      root: this.#recoveryRoot,
       before: candidate.expected,
       after: candidate.snapshot,
       candidate: path.basename(candidate.temporary),
@@ -822,7 +830,7 @@ export class BoundFileStore {
         "candidate",
       ]) ||
       data.version !== 1 || data.setId !== setId || data.role !== role ||
-      data.root !== path.resolve(this.root) ||
+      data.root !== this.#recoveryRoot ||
       typeof data.candidate !== "string" ||
       !candidateName.test(data.candidate)
     ) throw new StoredConfigConflict();

@@ -70,10 +70,11 @@ export async function prepareFixtureAccount(
 }
 export async function identityFixture(
   run: (root: string, scope: FixtureScope) => Promise<void> | void,
+  directory?: string,
 ): Promise<void> {
   await fixtureScope(async (scope) => {
     const root = await scope.acquire(
-      () => Deno.makeTempDir({ prefix: "identity-" }),
+      () => Deno.makeTempDir({ dir: directory, prefix: "identity-" }),
       (root) => Deno.remove(root, { recursive: true }),
     );
     await scope.admit(() => run(root.value, scope));

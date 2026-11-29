@@ -22,7 +22,7 @@ const f = transactionContext(root, undefined, (point) => {
     const fileToFail = phase === "cleanup-journal"
       ? `${root}/identity-transaction.json`
       : stagedIdentityFile(
-        root,
+        phase === "cleanup-access" ? `${root}/vault` : root,
         phase === "cleanup-access" ? "grants" : "accounts",
       );
     Deno.removeSync = (path, options) => {

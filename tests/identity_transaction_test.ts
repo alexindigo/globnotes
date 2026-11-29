@@ -204,9 +204,13 @@ Deno.test("identity transaction: an issued recovery lease cannot stage or consum
     const stage = await f.prepareStage();
     const lease = identityRecoveryLease(scope) as unknown as typeof f.lease;
     const modeError = "Sink requires an issued operation lease of its mode";
+    const names = (directory: string) =>
+      [...Deno.readDirSync(directory)].map((entry) => entry.name).sort();
     assertThrows(() => stage(lease), TypeError, modeError);
-    assertEquals([...Deno.readDirSync(root)].map((e) => e.name), ["vault"]);
-    assertEquals([...Deno.readDirSync(`${root}/vault`)], []);
+    assertEquals(names(root), [".identity-scratch", "vault"]);
+    assertEquals(names(`${root}/vault`), [".identity-scratch"]);
+    assertEquals(names(transactionScratch(root)), []);
+    assertEquals(names(transactionScratch(`${root}/vault`)), []);
     const staged = stage();
     assertThrows(
       () => f.transaction.commit(staged.meta, staged.parts, lease),
@@ -326,7 +330,13 @@ Deno.test("identity transaction: prepared rejection discards both without public
       "vault",
     ]);
     assertEquals([...Deno.readDirSync(transactionScratch(root))], []);
-    assertEquals([...Deno.readDirSync(`${root}/vault`)], []);
+    assertEquals([...Deno.readDirSync(`${root}/vault`)].map((e) => e.name), [
+      ".identity-scratch",
+    ]);
+    assertEquals(
+      [...Deno.readDirSync(transactionScratch(`${root}/vault`))],
+      [],
+    );
   }));
 
 for (
@@ -408,16 +418,17 @@ for (
         ]);
         assertEquals(
           names(transactionScratch(root)),
-          [
-            ...(phase === "decision-attempt" || phase === "cleanup-accounts"
-              ? [accounts]
-              : []),
-            ...(phase === "decision-attempt" || phase === "cleanup-access"
-              ? [access]
-              : []),
-          ].sort(),
+          phase === "decision-attempt" || phase === "cleanup-accounts"
+            ? [accounts]
+            : [],
         );
-        assertEquals(names(`${root}/vault`), []);
+        assertEquals(names(`${root}/vault`), [".identity-scratch"]);
+        assertEquals(
+          names(transactionScratch(`${root}/vault`)),
+          phase === "decision-attempt" || phase === "cleanup-access"
+            ? [access]
+            : [],
+        );
       }
       const recovery = recoveryForRoot(root);
       scope.defer(() => recovery.close());
@@ -468,7 +479,10 @@ for (
           ],
       );
       assertEquals(names(transactionScratch(root)), []);
-      if (undecided) assertEquals(names(`${root}/vault`), []);
+      assertEquals(names(transactionScratch(`${root}/vault`)), []);
+      if (undecided) {
+        assertEquals(names(`${root}/vault`), [".identity-scratch"]);
+      }
     }));
 }
 

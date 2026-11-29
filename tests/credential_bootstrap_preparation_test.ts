@@ -322,6 +322,13 @@ for (const action of ["standalone", "set"] as const) {
       const scratch = `${f.root}/.identity-scratch`;
       assertEquals([...Deno.readDirSync(scratch)], []);
       const before = f.accounts.capture();
+      const vaultFiles = () =>
+        [...Deno.readDirSync(`${f.root}/vault`)].map((e) => e.name).sort();
+      const vaultScratch = `${f.root}/vault/.identity-scratch`;
+      if (acl) {
+        assertEquals(vaultFiles(), [".identity-scratch"]);
+        assertEquals([...Deno.readDirSync(vaultScratch)], []);
+      }
       const prepared = await f.accounts.credentials.prepareInitialAccount(
         f.authority("initial"),
         f.request(),
@@ -349,7 +356,8 @@ for (const action of ["standalone", "set"] as const) {
           ));
           createPublicationSet(SET, parts, journalPath(f.root)).discard();
           assertStrictEquals(acl.capture(), aclBefore);
-          assertEquals([...Deno.readDirSync(`${f.root}/vault`)], []);
+          assertEquals(vaultFiles(), [".identity-scratch"]);
+          assertEquals([...Deno.readDirSync(vaultScratch)], []);
         }
         assertStrictEquals(f.accounts.capture(), before);
         f.signing.assertUnchanged(signingBefore);
@@ -1972,8 +1980,9 @@ Deno.test("setup enrollment: confirming request retirement after transfer reject
       f.accounts.capture().value.accounts,
       acl.grants,
       [...Deno.readDirSync(f.root)].map((entry) => entry.name).sort(),
-      [...Deno.readDirSync(`${f.root}/vault`)],
-    ], [[], {}, [".identity-scratch", "vault"], []]);
+      [...Deno.readDirSync(`${f.root}/vault`)].map((e) => e.name),
+      [...Deno.readDirSync(`${f.root}/vault/.identity-scratch`)],
+    ], [[], {}, [".identity-scratch", "vault"], [".identity-scratch"], []]);
   }, setupOptions));
 
 Deno.test("setup enrollment: a newer issuance retires already prepared confirmation before transfer", () =>

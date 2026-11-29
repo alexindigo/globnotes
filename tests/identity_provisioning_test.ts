@@ -665,7 +665,7 @@ for (
     identityWorkflowFixture(async (f, scope) => {
       const input = await request(f), before = bytes(f);
       const acl = f.acl.capture();
-      const scratch = `${f.root}/.identity-scratch`;
+      const scratch = `${f.root}/vault/.identity-scratch`;
       let alias: string | undefined;
       const preparationFailure = new Error("Account preparation refused.");
       const replaceCandidate = () => {

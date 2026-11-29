@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { assertEquals, assertStrictEquals, assertThrows } from "@std/assert";
+import { dirname } from "@std/path";
 import { identityFixture } from "./helpers/identity.ts";
 import { transactionContext } from "./helpers/identity_transaction.ts";
 import { observeDurability } from "./helpers/durability.ts";
@@ -326,6 +327,7 @@ Deno.test("identity transaction durability: every published file is synced befor
     const stage = await f.prepareStage();
     const vault = `${root}/vault`,
       scratch = `${root}/.identity-scratch`,
+      aclScratch = `${vault}/.identity-scratch`,
       journal = `${root}/identity-transaction.json`;
     observeDurability((events) => {
       const staged = stage();
@@ -336,15 +338,18 @@ Deno.test("identity transaction durability: every published file is synced befor
       const [prepared, decided, access, accounts] = events.filter((e) =>
         e.kind === "link" || e.kind === "rename"
       ).map((e) => e.source!);
+      assertEquals([prepared, decided, access, accounts].map(dirname), [
+        scratch,
+        scratch,
+        aclScratch,
+        scratch,
+      ]);
       assertEquals(events, [
-        { kind: "directory", file: root },
         { kind: "directory", file: vault },
-        { kind: "directory", file: root },
-        { kind: "mkdir", file: scratch },
-        { kind: "directory", file: root },
+        { kind: "directory", file: vault },
         { kind: "file", file: access },
-        { kind: "directory", file: scratch },
-        { kind: "directory", file: root },
+        { kind: "directory", file: aclScratch },
+        { kind: "directory", file: vault },
         { kind: "directory", file: root },
         { kind: "directory", file: root },
         { kind: "file", file: accounts },
@@ -363,9 +368,8 @@ Deno.test("identity transaction durability: every published file is synced befor
         { kind: "directory", file: scratch },
         { kind: "directory", file: root },
         { kind: "link", file: `${vault}/access.json`, source: access },
-        { kind: "directory", file: scratch },
+        { kind: "directory", file: aclScratch },
         { kind: "directory", file: vault },
-        { kind: "directory", file: root },
         { kind: "link", file: `${root}/accounts.json`, source: accounts },
         { kind: "directory", file: scratch },
         { kind: "directory", file: root },

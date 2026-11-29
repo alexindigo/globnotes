@@ -6,7 +6,7 @@ import {
   assertMatch,
   assertRejects,
 } from "@std/assert";
-import { dirname, fromFileUrl, join } from "@std/path";
+import { basename, dirname, fromFileUrl, join } from "@std/path";
 import { createUuid } from "../shared/uuid.ts";
 import { AclRepository } from "../server/auth/acl.ts";
 import { OwnAccount } from "../server/auth/account.ts";
@@ -21,7 +21,6 @@ import { ownedContenders } from "./helpers/owned_contenders.ts";
 import { spawnOwnedChild } from "./helpers/owned_child.ts";
 import { DENO } from "./helpers/process_values.ts";
 import { done, pending, waitUntil } from "./helpers/wait.ts";
-import { bounded } from "./helpers/worker_liveness.ts";
 import {
   openRecordDirectory,
   recordChannel,
@@ -304,28 +303,25 @@ async function assertInterruptedFiles(
       ["access", "accounts"],
     );
   }
-  const scratch = join(f.paths.instance, ".identity-scratch");
-  const stagedFiles = await candidates(scratch);
-  const stagedByRole = new Map<number, string>();
-  for (const file of stagedFiles) {
-    const candidate = JSON.parse((await optionalBytes(file))!);
-    const index = Array.isArray(candidate.accounts) ? 1 : 0;
-    assert(!stagedByRole.has(index));
-    stagedByRole.set(index, file);
-  }
+  const stagedFiles: string[] = [];
   let futureAcl;
   for (const [index, file] of files.entries()) {
     const entry = journal?.participants[index];
-    const staged = stagedByRole.get(index);
+    const scratch = join(dirname(file), ".identity-scratch");
     const expectedCandidate = !installed[index] &&
       !(index === 1 && phase === "staged-access");
-    assertEquals(staged !== undefined, expectedCandidate);
+    const owned = await candidates(scratch);
+    assertEquals(owned.length, expectedCandidate ? 1 : 0);
+    const [staged] = owned;
+    stagedFiles.push(...owned);
     const actual = await optionalBytes(file);
     if (!installed[index]) assertEquals(actual, before[index]);
     if (entry) {
+      // The final file may not exist yet, but its staged parent does.
+      const target = join(await Deno.realPath(dirname(file)), basename(file));
       assertEquals(
         [entry.before.raw, entry.after.binding.target, entry.setId],
-        [before[index], file, operationId],
+        [before[index], target, operationId],
       );
       if (expectedCandidate) {
         assertEquals(staged, join(scratch, entry.candidate));
@@ -404,13 +400,12 @@ async function crash(
   })).value;
   const stderr = new Response(child.stderr).text();
   scope.defer(() => stderr);
-  const directory = await waitUntil(() => {
+  const checkpoint = await waitUntil(async (signal) => {
+    let directory;
     try {
-      return done(
-        openRecordDirectory(
-          scope,
-          `${f.layout.artifacts}/${checkpointDirectory}`,
-        ),
+      directory = openRecordDirectory(
+        scope,
+        `${f.layout.artifacts}/${checkpointDirectory}`,
       );
     } catch (error) {
       if (error instanceof Deno.errors.NotFound) {
@@ -418,13 +413,14 @@ async function crash(
       }
       throw error;
     }
-  }, { label: "crash child record directory", children: [child] });
-  const record = recordChannel(directory, checkpointFile, crashCheckpoint, {
-    label: "crash child",
-    exit: child.exited,
-  });
+    const record = recordChannel(directory, checkpointFile, crashCheckpoint, {
+      label: "crash child",
+      exit: child.exited,
+    }, { signal });
+    return done(await record.wait());
+  }, { label: `transaction checkpoint ${phase}`, children: [child] });
   assertEquals(
-    (await bounded(record.wait(), `transaction checkpoint ${phase}`)).value,
+    checkpoint.value,
     { mode, phase, operationId },
   );
   const stagedFiles = await assertInterruptedFiles(
@@ -479,8 +475,10 @@ for (const mode of ["setup", "provision"] as const) {
             assertEquals(await optionalBytes(file), null);
           }
           assertEquals(
-            await candidates(join(f.paths.instance, ".identity-scratch")),
-            [],
+            await Promise.all([f.paths.vault, f.paths.instance].map(
+              (root) => candidates(join(root, ".identity-scratch")),
+            )),
+            [[], []],
           );
           assertEquals(
             await Deno.readTextFile(unrelated),
