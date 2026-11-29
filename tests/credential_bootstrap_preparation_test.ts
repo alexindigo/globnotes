@@ -300,6 +300,27 @@ Deno.test("account participation: replacing the second member with identical byt
 for (const action of ["standalone", "set"] as const) {
   Deno.test(`account participation: undecided ${action} discard restores exact before state but never reuses preparation`, () =>
     preparationFixture(async (f) => {
+      const acl = action === "set"
+        ? new AclRepository(`${f.root}/vault`, VAULT_A, {
+          accounts: f.accounts,
+        })
+        : undefined;
+      acl?.prepareParents();
+      // Setup initializes instance signing before it stages either participant.
+      // The shared scratch directory belongs to that instance, not to the set.
+      f.signing.initialize();
+      const signingBefore = f.signing.capture();
+      const names = () =>
+        [...Deno.readDirSync(f.root)].map((e) => e.name).sort();
+      const filesBefore = names();
+      assertEquals(
+        filesBefore,
+        acl
+          ? [".identity-scratch", "sessions.json", "vault"]
+          : [".identity-scratch", "sessions.json"],
+      );
+      const scratch = `${f.root}/.identity-scratch`;
+      assertEquals([...Deno.readDirSync(scratch)], []);
       const before = f.accounts.capture();
       const prepared = await f.accounts.credentials.prepareInitialAccount(
         f.authority("initial"),
@@ -314,14 +335,10 @@ for (const action of ["standalone", "set"] as const) {
             SET,
           ),
         );
-        if (action === "standalone") {
+        if (!acl) {
           assertMissingPeer(f.root, parts);
           parts[0].discard();
         } else {
-          const acl = new AclRepository(`${f.root}/vault`, VAULT_A, {
-            accounts: f.accounts,
-          });
-          acl.prepareParents();
           const aclBefore = acl.capture();
           parts.push(acl.prepareInitialParticipant(
             prepared.identity,
@@ -335,13 +352,9 @@ for (const action of ["standalone", "set"] as const) {
           assertEquals([...Deno.readDirSync(`${f.root}/vault`)], []);
         }
         assertStrictEquals(f.accounts.capture(), before);
-        assertEquals(
-          [...Deno.readDirSync(f.root)].map((e) => e.name),
-          action === "standalone"
-            ? [".identity-scratch"]
-            : [".identity-scratch", "vault"],
-        );
-        assertEquals([...Deno.readDirSync(`${f.root}/.identity-scratch`)], []);
+        f.signing.assertUnchanged(signingBefore);
+        assertEquals(names(), filesBefore);
+        assertEquals([...Deno.readDirSync(scratch)], []);
         assertThrows(
           () =>
             f.accounts.credentials.prepareAccountParticipant(
