@@ -487,19 +487,21 @@ new choice; lost replies do not authorize blind replay.
 ## Browser changes
 
 `GET /_/api/changes` with `Accept: text/event-stream` emits `change` frames
-with a sequence `id` and `{seq,path,kind,oldPath?,hash?,peer}`. Resume through
+with a sequence `id` and `{seq,path,kind,oldPath?,hash?,peer}`; `peer` is
+included only for Admin callers. Resume through
 `Last-Event-ID` or `?since=N`. Comment heartbeats run every 25 seconds (`CHANGE_STREAM_HEARTBEAT_MS` in
 `shared/vault_changes.ts`).
 `?since=N&poll=1` returns `{entries,next,conflictRevision,driverRevision}` or
-`{gap:true,next,conflictRevision,driverRevision}`, including metadata-only empty packets. Cursors older
+`{gap:true,next,conflictRevision,driverRevision}`, including metadata-only empty packets.
+`driverRevision` is included only for Admin callers; a non-Admin poll omits it. Cursors older
 than retained history, cursors beyond the current log, and replay containing
 anonymous deleted names require a snapshot reset. Live deletion frames retain
 their transient path. Neither transport discloses anonymous keys or origins.
 
 Read authorization is the same as note reads, rechecked before stream emissions
 and heartbeats; expiry and policy changes close streams. Each connection owns
-one file, one conflict and one driver-state subscription on the same connection, all
-disposed on disconnect. Hidden paths, reserved app paths,
+one file and one conflict subscription, plus one driver-state subscription
+only when the caller is an Admin, all disposed on disconnect. Hidden paths, reserved app paths,
 canonical state and paths outside the ordinary note/file read namespace are
 filtered. Renames crossing that boundary disclose only the visible side.
 `client/vaultChanges.js` is the single reference-counted connection owner,
