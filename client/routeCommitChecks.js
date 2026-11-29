@@ -2,6 +2,10 @@
 
 const owners = new WeakMap();
 
+// Vue Router returns a failure value, rather than throwing, for aborted,
+// cancelled and duplicated navigations. Those never authorize route effects.
+export const navigationCommitted = failure => !failure;
+
 /** Vue Router snapshots the beforeResolve guards in registration order. Keep
  * the synchronous commit check at the tail, including when another owner
  * adds a waiting guard. A route's checks belong to its normalized destination

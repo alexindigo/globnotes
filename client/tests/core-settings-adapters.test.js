@@ -23,6 +23,54 @@ beforeEach(() => {
 afterEach(() => { adapter.dispose(); URL.createObjectURL = originalCreateUrl; URL.revokeObjectURL = originalRevokeUrl; vi.useRealTimers(); });
 
 describe("Branding unknown-outcome recovery consumers", () => {
+  it("blocks both write actions after a failed receipt read and re-enables reset after review", async () => {
+    const readFailed = Promise.withResolvers();
+    writeBrand.mockResolvedValueOnce({ committed: true });
+    readBrand.mockReturnValueOnce(readFailed.promise);
+    adapter.editBrand("name", "submitted");
+    expect(adapter.brandSnapshot().canReset).toBe(true);
+    expect(await adapter.saveBrand()).toBe(true);
+    readFailed.reject(Error("Read failed"));
+    await vi.waitFor(() => expect(adapter.brandSnapshot()).toMatchObject({ busy: false, error: "Read failed" }));
+    expect(adapter.brandSnapshot()).toMatchObject({ canReset: false, canSave: false, canRetry: true });
+    expect(await adapter.saveBrand(true)).toBe(false);
+    expect(writeBrand).toHaveBeenCalledTimes(1);
+    readBrand.mockResolvedValueOnce({ ...current, name: "submitted" });
+    expect(await adapter.reviewBrand()).toBe(true);
+    expect(adapter.brandSnapshot()).toMatchObject({ canReset: true, canRetry: false, name: "submitted" });
+  });
+
+  it.each(["projection", "receipt", "unknown"])("a retired branding write's %s keeps a newer name edit with the original vault", async outcome => {
+    const vault = ref("a"), session = ref("session-a"), themes = { a: current, b: { name: "Vault B", files: [] } };
+    const sent = Promise.withResolvers(), reply = Promise.withResolvers(), publishBrand = vi.fn(fresh => { themes[vault.value] = fresh; });
+    adapter.dispose();
+    adapter = createCoreSettingsAdapters({ getVault: () => vault.value, sessionKey: () => session.value,
+      getBrand: () => themes[vault.value], applyBrand: publishBrand, writable: () => true, writeBrand, readBrand });
+    writeBrand.mockImplementationOnce(form => { sent.resolve(form); return reply.promise; });
+    adapter.editBrand("name", "submitted");
+    const saving = adapter.saveBrand(), committed = { ...themes.a, name: "submitted" };
+    try {
+      expect((await bounded(sent.promise, "branding write admitted in vault A")).get("name")).toBe("submitted");
+      adapter.editBrand("name", current.name);
+      session.value = "session-b"; vault.value = "b";
+      expect(adapter.brandSnapshot()).toMatchObject({ name: "Vault B", dirty: false, busy: false });
+      session.value = "session-a-next"; vault.value = "a";
+      expect(adapter.brandSnapshot().busy).toBe(true);
+      if (outcome === "unknown") reply.reject(Error("response lost"));
+      else reply.resolve(outcome === "receipt" ? { committed: true } : committed);
+      await saving;
+      expect([publishBrand.mock.calls, readBrand.mock.calls]).toEqual([[], []]);
+      expect(adapter.brandSnapshot()).toMatchObject({ name: current.name, dirty: true, canSave: false, canReset: false, canRetry: true });
+      expect(adapter.hasWork()).toBe(true);
+      readBrand.mockResolvedValueOnce(committed);
+      expect(await adapter.reviewBrand()).toBe(true);
+      expect(adapter.brandSnapshot()).toMatchObject({ name: current.name, dirty: true, canSave: true, canCancel: true });
+      writeBrand.mockResolvedValueOnce(current);
+      expect(await adapter.saveBrand()).toBe(true);
+      expect(writeBrand.mock.calls.map(([form]) => Array.from(form))).toEqual([[["name", "submitted"]], [["name", current.name]]]);
+      expect(themes).toEqual({ a: current, b: { name: "Vault B", files: [] } });
+    } finally { reply.resolve(committed); await saving; }
+  });
   it("rebases a receipt onto fresh branding without replacing a newer edit back to the original name", async () => {
     const original = current, fresh = { ...original, name: "submitted", accent: "#abcdef" };
     const reply = Promise.withResolvers(), started = Promise.withResolvers(), readStarted = Promise.withResolvers(), readBack = Promise.withResolvers(), applied = Promise.withResolvers();

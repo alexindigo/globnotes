@@ -28,30 +28,40 @@ function createBrandingDraft({ getBrand, applyBrand, writable, readable, writeBr
   const prefix = readPathPrefix();
   const state = reactive({ loaded: false, committed: {}, name: "", accent: "#38bdf8", accentTouched: false, accentCleared: false,
     picked: { logo: null, icon: null }, urls: { logo: null, icon: null }, remove: { logo: false, icon: false }, versions: { name: 0, accent: 0, logo: 0, icon: 0 },
-    pending: false, inFlight: false, reviewing: false, unknown: false, readBack: false, receipt: null, error: "", reload: 0 });
-  let disposed = false, wire = null, uncertain = null;
+    pending: false, inFlight: false, reviewing: false, submission: null, outcome: null, error: "", reload: 0 });
+  let disposed = false, wire = null;
   const origin = key => getBrand()?.fields?.[key] ?? state.committed.fields?.[key];
   const canEdit = key => writable() && !origin(key)?.readonly;
   const blockedEdits = () => !canEdit('name') && state.name !== (state.committed.name ?? '') || !canEdit('accent') && (state.accentTouched || state.accentCleared);
   const hasResettableBranding = () => canEdit('name') && !!state.committed.name || canEdit('accent') && !!state.committed.accent || !!state.committed.files?.length;
+  const busy = () => state.pending || state.inFlight || state.reviewing;
+  const unknown = () => state.outcome?.kind === "unknown";
+  const canDiscard = () => !disposed && !busy() && !unknown();
+  function writeAdmission() {
+    const current = capture(), allowed = !disposed && !busy() && !state.outcome && current() && writable();
+    return { current, save: allowed && brandDirty() && !blockedEdits(), reset: allowed && hasResettableBranding() };
+  }
   function releaseUrl(slot) { if (state.urls[slot]) URL.revokeObjectURL(state.urls[slot]); state.urls[slot] = null; }
   function loadBrand() {
-    if (disposed || state.loaded && (brandDirty() || state.pending || state.inFlight || state.reviewing || state.unknown || state.receipt)) return;
+    if (disposed || state.loaded && (brandDirty() || busy() || state.outcome)) return;
     state.committed = copy(getBrand() ?? {}); state.name = state.committed.name ?? ""; state.accent = state.committed.accent ?? "#38bdf8";
     state.accentTouched = false; state.accentCleared = false; state.loaded = true; state.error = "";
     for (const slot of slots) { releaseUrl(slot); state.picked[slot] = null; state.remove[slot] = false; }
   }
-  function brandDirty() { return state.loaded && (state.name !== (state.committed.name ?? "") || state.receipt && state.versions.name !== state.receipt.versions.name || state.accentTouched || state.accentCleared || slots.some(slot => state.picked[slot] || state.remove[slot])); }
+  function brandDirty() {
+    const submitted = state.outcome?.submitted ?? state.submission;
+    return !!(state.loaded && (state.name !== (state.committed.name ?? "") || submitted && state.versions.name !== submitted.versions.name ||
+      state.accentTouched || state.accentCleared || slots.some(slot => state.picked[slot] || state.remove[slot])));
+  }
   function customFile(slot) { return state.committed.files?.find(file => file.startsWith(`${slot}.`)); }
   function brandSnapshot() {
     if (!state.loaded) loadBrand();
-    return { name: state.name, accent: state.accent, nameReadonly:!canEdit('name'), accentReadonly:!canEdit('accent'), namePin:pinExplanation(origin('name')), accentPin:pinExplanation(origin('accent')), accentCleared: state.accentCleared, dirty: brandDirty(), busy: state.pending || state.inFlight || state.reviewing, reviewing: state.reviewing,
+    const admission = writeAdmission();
+    return { name: state.name, accent: state.accent, nameReadonly:!canEdit('name'), accentReadonly:!canEdit('accent'), namePin:pinExplanation(origin('name')), accentPin:pinExplanation(origin('accent')), accentCleared: state.accentCleared, dirty: brandDirty(), busy: busy(), reviewing: state.reviewing,
       slots: slots.map(id => ({ id, label: id === 'logo' ? 'Logo' : 'Icon', accept:brandFileAccept, help:brandFileHelp })), accept:brandFileAccept,
-      canCancel:!!brandDirty() && !state.pending && !state.inFlight && !state.reviewing && !state.unknown,
-      canSave:writable() && !blockedEdits() && !!brandDirty() && !state.pending && !state.inFlight && !state.reviewing && !state.unknown && !state.receipt,
-      canReset:writable() && !state.pending && !state.inFlight && !state.reviewing && hasResettableBranding(),
-      pendingText:state.unknown ? 'Waiting for the server to confirm…' : state.reviewing ? 'Reading current branding…' : 'Saving branding…',
-      writable: writable(), unknown: state.unknown, error: state.error, canRetry: !!(state.unknown || state.receipt) && !state.inFlight,
+      canCancel:brandDirty() && canDiscard(), canSave:admission.save, canReset:admission.reset,
+      pendingText:unknown() ? 'Waiting for the server to confirm…' : state.reviewing ? 'Reading current branding…' : 'Saving branding…',
+      writable: writable(), unknown: unknown(), error: state.error, canRetry: !!state.outcome && !busy() && readable(),
       hasBranding: !!(state.committed.name || state.committed.accent || state.committed.files?.length),
       files: Object.fromEntries(slots.map(slot => [slot, { picked: !!state.picked[slot], present: !!customFile(slot), removed: state.remove[slot],
         preview: state.urls[slot] || (customFile(slot) && !state.remove[slot] ? `${prefix}/_/brand/${customFile(slot)}?v=${state.reload}` : null) }])) };
@@ -72,20 +82,22 @@ function createBrandingDraft({ getBrand, applyBrand, writable, readable, writeBr
     if (current()) publish(TOPICS.BRAND_CHANGE, fresh);
   }
   function acknowledge(submitted, fresh, current) {
-    const projection = fresh.committed !== true;
+    const live = current(), projection = live && fresh.committed !== true;
+    // A retired wire can settle the original vault's write, but only a
+    // current read may install its data as that vault's new baseline.
+    state.outcome = projection ? null : { kind: "committed", submitted };
+    state.error = live ? "" : "Read current branding before saving again.";
+    if (!live) return;
     const baseline = projection ? fresh : state.committed;
     if (state.versions.name === submitted.versions.name) state.name = baseline.name ?? "";
     if (state.versions.accent === submitted.versions.accent) { state.accent = baseline.accent ?? "#38bdf8"; state.accentTouched = false; state.accentCleared = false; }
     for (const slot of slots) if (state.versions[slot] === submitted.versions[slot]) { releaseUrl(slot); state.picked[slot] = null; state.remove[slot] = false; }
-    state.receipt = projection ? null : submitted;
-    state.unknown = false; state.readBack = false; state.error = ""; uncertain = null;
     if (projection) project(fresh, current);
   }
   async function saveBrand(reset = false) {
-    const current = capture();
-    if (!current() || !writable() || state.pending || state.inFlight || state.reviewing || state.receipt || (state.unknown && !state.readBack)) return false;
     if (!state.loaded) loadBrand();
-    if (!reset && blockedEdits()) return false;
+    const { current, save, reset: canReset } = writeAdmission();
+    if (!(reset ? canReset : save)) return false;
     const submitted = { versions: { ...state.versions }, reset }, form = new FormData();
     if (reset) { if(canEdit('name'))form.append("name", ""); if(canEdit('accent'))form.append("accent", ""); form.append("removeLogo", "true"); form.append("removeIcon", "true"); }
     else {
@@ -94,44 +106,54 @@ function createBrandingDraft({ getBrand, applyBrand, writable, readable, writeBr
       for (const slot of slots) { if (state.picked[slot]) form.append(slot, state.picked[slot]); if (state.remove[slot]) form.append(slot === "logo" ? "removeLogo" : "removeIcon", "true"); }
     }
     if (form.keys().next().done) return false;
-    state.pending = true; state.inFlight = true; state.error = ""; state.readBack = false;
-    let observed = false, receiptOnly = false;
-    const settle = fresh => {
-      receiptOnly = fresh.committed === true;
-      acknowledge(submitted, fresh, current);
+    state.pending = true; state.inFlight = true; state.error = ""; state.submission = submitted;
+    const finished = () => {
+      if (state.pending || state.inFlight) return;
+      state.submission = null;
+      if (state.outcome?.kind === "committed" && current() && readable()) void reviewBrand();
     };
-    const refreshAfterReceipt = () => {
-      if (receiptOnly && current() && readable() && !state.pending && !state.inFlight) {
-        receiptOnly = false;
-        void reviewBrand();
+    let dispatched = false;
+    wire = Promise.resolve().then(() => {
+      if (!current() || !writable()) return null;
+      dispatched = true;
+      return writeBrand(form);
+    }).then(fresh => {
+      if (fresh && !disposed) acknowledge(submitted, fresh, current);
+      return fresh;
+    }).finally(() => {
+      if (!disposed) { state.inFlight = false; finished(); }
+    });
+    try { return !!(await observe(wire)) && current(); }
+    catch (error) {
+      if (!disposed && dispatched && state.outcome?.kind !== "committed") {
+        state.outcome = { kind: "unknown", submitted, form };
+        state.error = current() ? error.response?.data?.detail ?? error.message : "Read current branding before saving again.";
       }
-    };
-    wire = Promise.resolve().then(() => current() && writable() ? writeBrand(form) : null);
-    wire.then(fresh => { if (fresh && !observed && current() && state.unknown) settle(fresh); }, () => {})
-      .finally(() => { if (!disposed) { state.inFlight = false; refreshAfterReceipt(); } }).catch(() => {});
-    try { const fresh = await observe(wire); observed = true; if (!current() || !fresh) return false; settle(fresh); return true; }
-    catch (error) { if (current()) { state.error = error.response?.data?.detail ?? error.message; state.unknown = true; uncertain = { submitted, form }; } return false; }
-    finally { if (!disposed) { state.pending = false; refreshAfterReceipt(); } }
+      return false;
+    } finally { if (!disposed) { state.pending = false; finished(); } }
   }
   async function reviewBrand() {
     const current = capture();
-    if (!current() || !readable() || state.inFlight || state.pending || state.reviewing) return false;
-    const submitted = state.receipt ?? uncertain?.submitted;
+    if (!current() || !readable() || busy()) return false;
+    const outcome = state.outcome, submitted = outcome?.submitted;
+    const receipt = outcome?.kind === "committed", uncertain = outcome?.kind === "unknown" ? outcome : null;
     const observed = { ...state.versions };
     const unchanged = key => state.versions[key] === (submitted?.versions[key] ?? observed[key]);
     state.reviewing = true;
     try {
       const fresh = await observe(Promise.resolve().then(() => current() && readable() ? readBrand() : null), "Current branding could not be read within the deadline; your choices are retained.");
-      if (!current() || !readable() || !fresh) return false;
+      if (!current() || !readable() || !fresh || state.outcome !== outcome) return false;
       const old = state.committed;
       const nameRequested = uncertain?.form.get("name");
-      if (unchanged("name") && (state.receipt || state.name === (old.name ?? "") || nameRequested === (fresh.name ?? ""))) state.name = fresh.name ?? "";
+      if (unchanged("name") && (receipt || state.name === (old.name ?? "") || nameRequested === (fresh.name ?? ""))) state.name = fresh.name ?? "";
       const accentRequested = uncertain?.form.get("accent");
-      if (unchanged("accent") && (state.receipt || !state.accentTouched && !state.accentCleared || (fresh.accent ?? "") === accentRequested)) {
+      if (unchanged("accent") && (receipt || !state.accentTouched && !state.accentCleared || (fresh.accent ?? "") === accentRequested)) {
         state.accent = fresh.accent ?? "#38bdf8"; state.accentTouched = false; state.accentCleared = false;
       }
       for (const slot of slots) {
-        if (unchanged(slot) && state.remove[slot] && !fresh.files?.some(file => file.startsWith(`${slot}.`))) state.remove[slot] = false;
+        if (!unchanged(slot)) continue;
+        if (receipt) { releaseUrl(slot); state.picked[slot] = null; state.remove[slot] = false; }
+        else if (state.remove[slot] && !fresh.files?.some(file => file.startsWith(`${slot}.`))) state.remove[slot] = false;
       }
       if (uncertain?.submitted.reset && ["name", "accent"].every(key => !uncertain.form.has(key) || (fresh[key] ?? "") === uncertain.form.get(key)) && !fresh.files?.length) {
         const submitted = uncertain.submitted;
@@ -141,18 +163,28 @@ function createBrandingDraft({ getBrand, applyBrand, writable, readable, writeBr
       }
       // File names cannot acknowledge uploaded bytes. Keep chosen File drafts
       // until a successful response, explicit retry, or explicit discard.
-      state.receipt = null; state.unknown = false; state.readBack = true; state.error = ""; uncertain = null;
+      state.outcome = null; state.error = "";
       project(fresh, current);
       return true;
     } catch (error) { if (current() && readable()) state.error = error.message; return false; }
     finally { if (!disposed) state.reviewing = false; }
   }
-  async function settle() { if (state.inFlight) { try { await observe(wire); } catch {} } return !state.inFlight && !state.pending && !state.reviewing && !state.unknown; }
-  function discardBrand() { if (disposed || state.pending || state.inFlight || state.reviewing || (state.unknown && !state.readBack)) return false; state.unknown = false; state.receipt = null; state.loaded = false; loadBrand(); return true; }
+  async function settle() { if (state.inFlight) { try { await observe(wire); } catch {} } return !busy() && !unknown(); }
+  function discardBrand() {
+    if (!canDiscard()) return false;
+    if (state.outcome?.kind === "committed") {
+      // Discard local edits, not the obligation to read the committed baseline.
+      state.outcome = { kind: "committed", submitted: { versions: { ...state.versions } } };
+      state.name = state.committed.name ?? ""; state.accent = state.committed.accent ?? "#38bdf8";
+      state.accentTouched = false; state.accentCleared = false;
+      for (const slot of slots) { releaseUrl(slot); state.picked[slot] = null; state.remove[slot] = false; }
+    } else { state.loaded = false; loadBrand(); }
+    return true;
+  }
   function resetMessage() { const parts = []; if (canEdit('name') && state.committed.name) parts.push(`name "${state.committed.name}"`); if (canEdit('accent') && state.committed.accent) parts.push(`accent ${state.committed.accent}`); if (state.committed.files?.length) parts.push(`${state.committed.files.length} uploaded files (${state.committed.files.join(", ")})`); return `This clears ${parts.join(", ")}. Unsaved branding choices are also replaced only when this reset succeeds. ${origin('name')?.readonly || origin('accent')?.readonly ? 'Pinned settings remain unchanged.' : 'The instance returns to default globnotes branding.'}`; }
 
   return { loadBrand, brandSnapshot, editBrand, clearAccent, chooseFile, discardFile, removeFile, saveBrand, resetMessage, reviewBrand, discardBrand, settle,
-    hasWork: () => !!(brandDirty() || state.pending || state.inFlight || state.reviewing || state.unknown),
+    hasWork: () => brandDirty() || busy() || unknown(),
     dispose() { if (!disposed) { disposed = true; slots.forEach(releaseUrl); } } };
 }
 

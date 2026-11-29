@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { nextTick, ref } from "vue";
+import { createMemoryHistory, createRouter, isNavigationFailure, NavigationFailureType } from "vue-router";
 import { heldOperation } from "../../tests/helpers/owned_operation.ts";
 import { done, READINESS_MS, waitUntil } from "../../tests/helpers/wait.ts";
 import { createIdentityAppSession } from "../appSession.js";
@@ -10,6 +11,7 @@ import { identitySessionKey, permissionEligibility, readerRuntimeEligibility } f
 import { createIdentityTokenStorage } from "../tokenStorage.js";
 import { createIdentityApi } from "../api.js";
 import { createIdentityRouteGuard } from "../router.js";
+import { stageRouteCommitCheck } from "../routeCommitChecks.js";
 import { createIdentityNoteIndex } from "../noteIndex.js";
 import { createIdentityNoteDraftStore } from "../noteDrafts.js";
 import { createAppPermissions } from "../appPermissions.js";
@@ -103,6 +105,32 @@ it("startup consumers follow the replacement config without waiting for a retire
   } finally { old.resolve(projection(null)); }
   await application.session.settle();
   expect(stored.value).toEqual(accepted);
+});
+it.each(["restore remembered token", "preserve shared sign-in"])("same-turn startup and refresh %s before the config read", async scenario => {
+  const cookies = vi.fn(), events = { addEventListener: vi.fn(), removeEventListener: vi.fn() };
+  const tokens = createIdentityTokenStorage({ prefix: "/one", setCookie: cookies, storageEvents: events });
+  const accepted = projection("alice", "none"), stored = ref({});
+  const getConfig = vi.fn(async () => tokens.getStoredToken() === "active.jwt" ? accepted : projection(null));
+  const session = createIdentityAppSession({ config: () => stored.value, setConfig: value => { stored.value = value; },
+    tokens, transport: { getConfig }, stopRuntime() {}, applyBrand() {} });
+  cleanups.push(session.dispose);
+  if (scenario === "restore remembered token") localStorage.setItem(tokens.scope.key, "active.jwt");
+  expect(tokens.getStoredToken()).toBeNull();
+  let refresh;
+  if (scenario === "preserve shared sign-in") {
+    localStorage.setItem(tokens.scope.key, "active.jwt");
+    const [[, receive]] = events.addEventListener.mock.calls;
+    receive({ storageArea: localStorage, key: tokens.scope.key, newValue: "active.jwt" });
+    // A newer local value without a delivered event must not be restored
+    // over the shared credential that was already admitted by this document.
+    localStorage.setItem(tokens.scope.key, "undelivered.jwt");
+  }
+  const pending = session.load();
+  if (scenario === "restore remembered token") refresh = session.refresh();
+  expect(await pending).toBe(true);
+  if (refresh) expect(await refresh).toBe(true);
+  expect([stored.value, tokens.getStoredToken(), getConfig.mock.calls.length]).toEqual([accepted, "active.jwt", 1]);
+  expect(cookies).toHaveBeenCalledTimes(scenario === "restore remembered token" ? 1 : 0);
 });
 function app({ resolve = vi.fn(async () => "proceed"), transport, account = "alice", reloadPage = vi.fn(), storageEvents } = {}) {
   const current = ref(projection(account, "edit")), events = [];
@@ -350,13 +378,35 @@ it.each(["view", "none"])("dialog sign-in lands according to the accepted accoun
   const f = app({ account: null, transport: { getConfig: async () => projection("bob", level), getToken: async () => "fresh.jwt" } });
   const events = [];
   const authenticated = vi.fn(() => { events.push("close"); void login.login.dispose(); });
-  const login = flow(f, { authenticated, navigate: vi.fn(target => events.push(target.name)) });
+  const login = flow(f, { authenticated, navigate: vi.fn(target => { events.push(target.name); }) });
   await login.login.logIn();
   expect([events, login.navigate.mock.calls]).toEqual(level === "view" ? [["close"], []] : [["account", "close"], [[{ name: "account" }]]]);
 });
 it.each([["view", { name: "home" }], ["edit", true]])("new-note navigation requires Edit (%s)", async (level, expected) => {
   const guard = createIdentityRouteGuard({ status: () => projection(null, level) });
   expect(await guard({ name: "new", fullPath: "/_/new" })).toEqual(expected);
+});
+it("a staged Account abort leaves the accepted sign-in dialog open until navigation succeeds", async () => {
+  const account = projection("bob", "none"), enter = Promise.withResolvers(), hold = Promise.withResolvers();
+  const f = app({ account: null, transport: { getConfig: async () => account, getToken: async () => "fresh.jwt" } });
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: "/", name: "home", component: {} }, { path: "/_/account", name: "account", component: {} },
+  ] });
+  await router.push("/");
+  router.beforeEach(createIdentityRouteGuard({ session: () => f.session, stage: (to, current) => stageRouteCommitCheck(router, to, current) }));
+  const stop = router.beforeResolve(async to => { enter.resolve(to.name); return await hold.promise; });
+  const authenticated = vi.fn(), navigate = vi.fn(target => router.push(target));
+  const login = flow(f, { authenticated, navigate });
+  const signingIn = login.login.logIn();
+  try {
+    expect(await bounded(enter.promise, "Account guard waiting after admission")).toBe("account");
+    expect(f.session.state.valid).toBe(true);
+    f.session.adopt({ ...account, authorityRevision: 2 });
+  } finally { hold.resolve(true); await signingIn; stop(); }
+  expect(isNavigationFailure(await navigate.mock.results[0].value, NavigationFailureType.aborted)).toBe(true);
+  expect([router.currentRoute.value.name, authenticated.mock.calls]).toEqual(["home", []]);
+  await login.login.logIn();
+  expect([router.currentRoute.value.name, authenticated.mock.calls]).toEqual(["account", [[]]]);
 });
 it("a token response from a retired owner is not persisted", async () => {
   let hold;
@@ -513,6 +563,20 @@ it("a route's current 401 retains work and retires live account effects before t
   const guard = createIdentityRouteGuard({ status, credentials: () => f.tokens, session: () => f.session });
   expect(await guard({ name: "note", fullPath: "/private" })).toEqual({ name: "login", query: { redirect: "/private" } });
   expect([status.mock.calls.length, f.session.snapshot(), f.session.state.valid]).toEqual([2, guest, true]);
+});
+it("a route refusal during a nested handoff is revalidated only after the last release", async () => {
+  const denied = { response: { status: 401 } }, read = vi.fn().mockRejectedValue(denied);
+  const f = app({ transport: { getConfig: read } });
+  const finish = f.session.beginCredentialHandoff(), finishNested = f.session.beginCredentialHandoff();
+  try {
+    expect(await f.session.routeStatus()).toBeNull();
+    expect([f.tokens.getStoredToken(), f.session.state.valid, read.mock.calls.length]).toEqual(["old.jwt", true, 1]);
+    finish();
+    expect(read).toHaveBeenCalledTimes(1);
+    finishNested(); await f.session.settle();
+    expect([f.tokens.getStoredToken(), f.session.key(), f.current.value.capabilities.canRead, read.mock.calls.length])
+      .toEqual([null, null, false, 2]);
+  } finally { finish(); finishNested(); }
 });
 it("a retired Note load cannot install the old text or report an old 401", async () => {
   let hold;
