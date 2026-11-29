@@ -12,8 +12,8 @@ export interface PublicationOutcome {
   readonly notificationFailed: boolean;
 }
 export class PublicationRecoveryRequired extends Error {
-  constructor(readonly outcome: PublicationOutcome) {
-    super("Stored state was published; runtime recovery is required.");
+  constructor(readonly outcome: PublicationOutcome, options?: ErrorOptions) {
+    super("Stored state was published; runtime recovery is required.", options);
   }
 }
 export class StoredConfigConflict extends Error {

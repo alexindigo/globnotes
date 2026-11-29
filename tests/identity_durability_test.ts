@@ -1,19 +1,304 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-import { assertEquals, assertStrictEquals, assertThrows } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStrictEquals,
+  assertThrows,
+} from "@std/assert";
 import { dirname } from "@std/path";
 import { identityFixture, identityScratch } from "./helpers/identity.ts";
 import { transactionContext } from "./helpers/identity_transaction.ts";
-import { observeDurability } from "./helpers/durability.ts";
-import { IdentityTransactionUnavailable } from "../server/auth/transaction.ts";
+import {
+  type DurabilityEvent,
+  observeDurability,
+} from "./helpers/durability.ts";
+import {
+  IdentityTransaction,
+  IdentityTransactionUnavailable,
+} from "../server/auth/transaction.ts";
 import { recoveryForRoot } from "./helpers/account_preparation.ts";
 import {
   BoundFileStore,
   StoredConfigDurabilityError,
 } from "../server/config/file_store.ts";
-import { PublicationSetUnavailable } from "../server/config/publication_outcome.ts";
+import {
+  PublicationRecoveryRequired,
+  PublicationSetUnavailable,
+} from "../server/config/publication_outcome.ts";
+import { openInstanceIdentity } from "../server/auth/instance.ts";
+import { runIdentityCli } from "../server/auth/cli.ts";
+import { GlobalConfig } from "./helpers/config.ts";
+import { testEnvironment } from "./helpers/environment.ts";
 
 const unavailable = new IdentityTransactionUnavailable().message;
 const setUnavailable = new PublicationSetUnavailable().message;
+
+// Actual entry points, not a mock recovery callback: every lane must leave
+// the same journal and aliases intact when either fsync cannot be confirmed.
+for (const lane of ["live", "offline", "startup", "cli"] as const) {
+  for (const phase of ["prepared", "decided"] as const) {
+    for (const failed of ["none", "file", "directory"] as const) {
+      Deno.test(`journal durability: ${lane} ${phase} (${failed})`, () =>
+        identityFixture(async (base, scope) => {
+          const env = {
+            GLOBNOTES__VAULTS_BASEPATH: base,
+            GLOBNOTES_GLOBNOTES_PATH: base,
+            GLOBNOTES__METADATA_PATH: base,
+          };
+          const root = `${base}/_`, vault = `${base}/globnotes`;
+          const config = new GlobalConfig(testEnvironment({
+            ...env,
+            fixtureStatePath: vault,
+          }));
+          assertEquals(config.resolved.instancePath, root);
+          Deno.mkdirSync(root);
+          const journal = `${root}/identity-transaction.json`;
+          const targets = [`${vault}/access.json`, `${root}/accounts.json`];
+          const interrupted = new Error("fixture before journal effects");
+          let arm: (() => void) | undefined;
+          const seed = transactionContext(root, scope, (point) => {
+            if (lane === "live" && point === phase) {
+              arm?.();
+              if (phase === "prepared" && failed === "none") throw interrupted;
+            } else if (lane !== "live") {
+              if (
+                phase === "prepared" && point === "decision-attempt" ||
+                phase === "decided" && point === "decided"
+              ) throw interrupted;
+            }
+          }, vault);
+          if (phase === "decided") seed.signing.initialize();
+          const staged = await seed.stage();
+          const start = () =>
+            seed.transaction.commit(staged.meta, staged.parts, seed.lease);
+          if (lane !== "live") {
+            assertThrows(start, IdentityTransactionUnavailable, unavailable);
+            seed.retire();
+          }
+          const aliases = [identityScratch(vault, root), identityScratch(root)]
+            .map((dir) => {
+              const [entry] = [...Deno.readDirSync(dir)];
+              assert(entry?.isFile);
+              return `${dir}/${entry.name}`;
+            });
+          const observe = (file: string) =>
+            file === journal || aliases.includes(file);
+          const bytes = aliases.map((file) => Deno.readTextFileSync(file));
+          const recover = async () => {
+            if (lane === "live") return start();
+            if (lane === "offline") {
+              const offline = recoveryForRoot(root);
+              try {
+                const next = transactionContext(root, scope, undefined, vault);
+                next.transaction.recover(offline.authority);
+              } finally {
+                offline.close();
+              }
+            } else if (lane === "startup") {
+              const opened = await openInstanceIdentity(config, () => {
+                throw new Error("no plugin needed");
+              }, { version: null, revision: null });
+              await opened.close();
+            } else {
+              const cli = () =>
+                runIdentityCli(
+                  ["account", "disable-totp", "--login", "bob"],
+                  env,
+                  () => {
+                    throw new Error("no password needed");
+                  },
+                );
+              if (failed === "none") {
+                await assertRejects(
+                  cli,
+                  Error,
+                  phase === "decided"
+                    ? "Unknown account."
+                    : "Identity state requires offline operator recovery or explicit migration; public setup is unavailable.",
+                );
+              } else await cli();
+            }
+          };
+          const read = (file: string) => new BoundFileStore(file).capture().raw;
+          await observeDurability(async (events, failSync) => {
+            // For entry points with startup IO, fail the exact journal file, or
+            // its directory only after the journal's file sync has completed.
+            const open = Deno.openSync;
+            if (failed !== "none") {
+              arm = () => failSync(failed === "file" ? journal : root, failed);
+              if (lane !== "live") {
+                Deno.openSync = ((file, options) => {
+                  const handle = open(file, options);
+                  if (String(file) === journal) {
+                    const sync = handle.syncSync.bind(handle);
+                    handle.syncSync = () => {
+                      if (failed === "file") arm!();
+                      sync();
+                      if (failed === "directory") arm!();
+                    };
+                  }
+                  return handle;
+                }) as typeof open;
+              }
+            }
+            try {
+              if (failed !== "none") {
+                const error = await assertRejects(
+                  recover,
+                  IdentityTransactionUnavailable,
+                  unavailable,
+                );
+                assert(error.cause instanceof PublicationRecoveryRequired);
+                assertEquals(
+                  error.cause.outcome.warning,
+                  "stored-durability-unconfirmed",
+                );
+              } else if (lane === "live" && phase === "prepared") {
+                assertStrictEquals(
+                  await assertRejects(recover, Error, interrupted.message),
+                  interrupted,
+                );
+              } else await recover();
+            } finally {
+              Deno.openSync = open;
+            }
+            const confirm = (e: DurabilityEvent) =>
+              e.kind === "file" && e.file === journal;
+            const confirmation = failed === "none"
+              ? events.findIndex(confirm)
+              : events.findLastIndex(confirm);
+            assert(confirmation >= 0);
+            if (failed !== "file") {
+              assertEquals(events[confirmation + 1], {
+                kind: "directory",
+                file: root,
+              });
+            }
+            const settlement = events.slice(confirmation + 1);
+            if (failed !== "none") {
+              assertEquals(
+                settlement.filter((e) =>
+                  ["link", "rename", "unlink"].includes(e.kind) &&
+                  (targets.includes(e.file) || observe(e.file))
+                ),
+                [],
+              );
+              assertEquals([
+                JSON.parse(read(journal)!).phase,
+                targets.map(read),
+                aliases.map(read),
+              ], [phase, [null, null], bytes]);
+              return;
+            }
+            if (lane === "live" && phase === "decided") {
+              const decide = index(settlement, "rename", journal);
+              assert(decide > 0);
+              const sourceSync = index(
+                settlement,
+                "file",
+                settlement[decide].source!.slice(0, -".replace".length),
+              );
+              assert(sourceSync >= 0 && sourceSync < decide);
+            }
+            const lastConfirmation = events.findLastIndex((e) =>
+              e.kind === "file" && e.file === journal
+            );
+            const afterJournal = events.slice(lastConfirmation + 2);
+            const retire = index(afterJournal, "unlink", journal);
+            for (const [i, file] of targets.entries()) {
+              const unlink = index(afterJournal, "unlink", aliases[i]);
+              assert(unlink >= 0 && unlink < retire);
+              const sync = index(afterJournal, "directory", dirname(file));
+              if (phase === "decided") {
+                assert(
+                  index(afterJournal, "link", file) >= 0 &&
+                    index(afterJournal, "link", file) < sync,
+                );
+              }
+              assert(sync >= 0 && sync < unlink);
+              assert(
+                afterJournal.slice(unlink + 1, retire).some((e) =>
+                  e.kind === "directory" && e.file === dirname(aliases[i])
+                ),
+              );
+            }
+            assertEquals(afterJournal[retire + 1], {
+              kind: "directory",
+              file: root,
+            });
+            assertEquals([read(journal), aliases.map(read)], [null, [
+              null,
+              null,
+            ]]);
+          }, observe);
+        }));
+    }
+  }
+}
+
+function index(events: readonly DurabilityEvent[], kind: string, file: string) {
+  return events.findIndex((event) =>
+    event.kind === kind && event.file === file
+  );
+}
+
+for (
+  const failure of [
+    "none",
+    "journal absence",
+    "record file",
+    "record directory",
+  ] as const
+) {
+  Deno.test(`journal durability: orphan cleanup confirms absence and surviving records (${failure})`, () =>
+    identityFixture(async (root, scope) => {
+      const seed = transactionContext(root, scope);
+      const staged = await seed.stage();
+      seed.transaction.commit(staged.meta, staged.parts, seed.lease);
+      seed.retire();
+      const authority = recoveryForRoot(root);
+      scope.defer(() => authority.close());
+      const vault = `${root}/vault`;
+      const file = `${vault}/access.json`;
+      const scratch = identityScratch(vault, root);
+      const alias = `${scratch}/.config-00000000-0000-4000-8000-000000000013`;
+      Deno.linkSync(file, alias);
+      const inode = Deno.statSync(file).ino;
+      const journal = new BoundFileStore(`${root}/identity-transaction.json`);
+      const absent = journal.capture();
+      observeDurability((events, fail) => {
+        if (failure === "journal absence") fail(root);
+        else if (failure === "record file") fail(file, "file");
+        else if (failure === "record directory") fail(vault);
+        const recover = () =>
+          IdentityTransaction.recoverOrphans(
+            root,
+            vault,
+            authority.authority,
+            absent,
+          );
+        if (failure !== "none") {
+          assertThrows(
+            recover,
+            StoredConfigDurabilityError,
+            "Stored configuration directory durability could not be confirmed.",
+          );
+          assertEquals(index(events, "unlink", alias), -1);
+          assertEquals(Deno.statSync(alias).ino, inode);
+          return;
+        }
+        recover();
+        const cut = index(events, "unlink", alias);
+        const confirm = index(events, "file", file);
+        assertEquals(events[0], { kind: "directory", file: root });
+        assert(confirm > 0 && confirm + 1 < cut);
+        assertEquals(events[confirm + 1], { kind: "directory", file: vault });
+        assertEquals(events[cut + 1], { kind: "directory", file: scratch });
+        assertEquals(Deno.statSync(file).ino, inode);
+      }, alias);
+    }));
+}
 
 function ordinaryTargets(root: string) {
   return [
@@ -378,6 +663,8 @@ Deno.test("identity transaction durability: every published file is synced befor
           { kind: "directory", file: root },
           { kind: "unlink", file: prepared },
           { kind: "directory", file: scratch },
+          { kind: "file", file: journal },
+          { kind: "directory", file: root },
           { kind: "directory", file: root },
           { kind: "directory", file: root },
           { kind: "directory", file: dirname(scratch) },
@@ -391,6 +678,8 @@ Deno.test("identity transaction durability: every published file is synced befor
           { kind: "directory", file: root },
           { kind: "unlink", file: decided },
           { kind: "directory", file: scratch },
+          { kind: "file", file: journal },
+          { kind: "directory", file: root },
           { kind: "link", file: `${vault}/access.json`, source: access },
           { kind: "directory", file: vault },
           { kind: "unlink", file: access },

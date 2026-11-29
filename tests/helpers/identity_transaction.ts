@@ -33,13 +33,13 @@ export function transactionContext(
   root: string,
   scope?: FixtureScope,
   checkpoint?: (phase: string) => void,
+  vaultRoot = `${root}/vault`,
 ) {
   const f = preparationContext(root, {});
   scope?.defer(() => f.accounts.retireCredentials());
   scope?.defer(() => f.retire());
   const lifetime = createOperationLease("live", [() => undefined]);
   scope?.defer(() => lifetime.retire());
-  const vaultRoot = `${root}/vault`;
   const acl = new AclRepository(vaultRoot, VAULT_A, { accounts: f.accounts });
   const transaction = new IdentityTransaction(f.accounts, acl, {
     vaultRoot,

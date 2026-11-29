@@ -627,6 +627,10 @@ export function createOwnedPublication<T>(
       assertAvailable();
       store.assertUnchanged(expected);
     },
+    confirmDurable(expected: StoredConfigSnapshot) {
+      assertAvailable();
+      store.confirmDurable(expected);
+    },
     prepareParents(expected: StoredConfigSnapshot) {
       assertAvailable();
       return store.prepareParents(expected, true);

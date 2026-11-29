@@ -583,6 +583,7 @@ for (const existing of [false, true]) {
         const outcome = next.publish();
         assertEquals([outcome.state, outcome.warning], ["committed", null]);
         assertEquals(events, [
+          { kind: "file", file: targets[0] },
           { kind: "directory", file: root },
           { kind: "unlink", file: aliases[0] },
           { kind: "directory", file: scratch },

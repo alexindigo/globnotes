@@ -10,10 +10,7 @@ import {
   IdentityTransaction,
   IdentityTransactionUnavailable,
 } from "./transaction.ts";
-import {
-  BoundFileStore,
-  discardIdentityScratch,
-} from "../config/file_store.ts";
+import { BoundFileStore } from "../config/file_store.ts";
 import { loadInstanceConfig, type Sources } from "../config/loader.ts";
 import { instanceMetadataPath, vaultMetadataPath } from "../config/paths.ts";
 import { singleVaultBindings } from "../config/single_vault.ts";
@@ -112,17 +109,18 @@ export function openIdentityTransaction(
   } = {},
 ) {
   IdentityTransaction.assertUnowned(accounts.root);
-  const offline = assertOfflineRecovery(authority, accounts.root);
-  const raw =
-    new BoundFileStore(join(accounts.root, "identity-transaction.json"))
-      .capture().raw;
+  assertOfflineRecovery(authority, accounts.root);
+  const saved = new BoundFileStore(
+    join(accounts.root, "identity-transaction.json"),
+  ).capture();
+  const { raw } = saved;
   if (raw === null) {
-    discardIdentityScratch(accounts.root, vaultRoot, offline.assertCurrent, [
-      join(accounts.root, "accounts.json"),
-      join(accounts.root, "sessions.json"),
-      join(accounts.root, "single-vault.json"),
-      join(vaultRoot, "access.json"),
-    ]);
+    IdentityTransaction.recoverOrphans(
+      accounts.root,
+      vaultRoot,
+      authority,
+      saved,
+    );
     return undefined;
   }
   let value: unknown;

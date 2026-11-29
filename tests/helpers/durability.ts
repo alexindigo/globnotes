@@ -1,20 +1,28 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 export type DurabilityEvent = { kind: string; file: string; source?: string };
 /** Real fsyncs and effects, with an optional one-shot directory failure. */
-export function observeDurability(
+export function observeDurability<T>(
   run: (
     events: DurabilityEvent[],
-    failDirectory: (file: string) => void,
-  ) => void,
+    failSync: (file: string, kind?: "directory" | "file") => void,
+  ) => T,
   traceUnlink?: string | ((file: string) => boolean),
-): void {
+): T {
   const open = Deno.openSync,
     mkdir = Deno.mkdirSync,
     link = Deno.linkSync,
     rename = Deno.renameSync,
     remove = Deno.removeSync;
   const events: DurabilityEvent[] = [];
-  let denied: string | undefined;
+  let denied: { file: string; kind: string } | undefined;
+  let async = false;
+  const restore = () => {
+    Deno.openSync = open;
+    Deno.mkdirSync = mkdir;
+    Deno.linkSync = link;
+    Deno.renameSync = rename;
+    Deno.removeSync = remove;
+  };
   try {
     Deno.openSync = ((file, options) => {
       const handle = open(file, options), sync = handle.syncSync.bind(handle);
@@ -24,10 +32,13 @@ export function observeDurability(
           kind: directory ? "directory" : "file",
           file: String(file),
         });
-        if (directory && String(file) === denied) {
+        if (
+          String(file) === denied?.file &&
+          (directory ? "directory" : "file") === denied.kind
+        ) {
           denied = undefined;
           throw new Deno.errors.PermissionDenied(
-            "fixture directory fsync failure",
+            `fixture ${directory ? "directory" : "file"} fsync failure`,
           );
         }
         sync();
@@ -59,14 +70,18 @@ export function observeDurability(
         }
       };
     }
-    run(events, (file) => {
-      denied = file;
+    const result = run(events, (file, kind = "directory") => {
+      denied = { file, kind };
     });
+    if (
+      result && typeof result === "object" && "finally" in result &&
+      typeof result.finally === "function"
+    ) {
+      async = true;
+      return result.finally(restore) as T;
+    }
+    return result;
   } finally {
-    Deno.openSync = open;
-    Deno.mkdirSync = mkdir;
-    Deno.linkSync = link;
-    Deno.renameSync = rename;
-    Deno.removeSync = remove;
+    if (!async) restore();
   }
 }

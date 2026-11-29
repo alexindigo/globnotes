@@ -113,6 +113,8 @@ interface CandidateCustody {
   identity: ConfigNode["identity"];
   destination?: string;
   deliveryAlias?: string;
+  scratch?: string;
+  replayDestination?: StoredConfigSnapshot;
   requested: boolean;
   unlinked: boolean;
 }
@@ -329,10 +331,13 @@ export function discardIdentityScratch(
   vaultRoot: string,
   assertCurrent: () => void,
   records: readonly string[],
+  confirmNoJournal: () => void,
 ): void {
   assertCurrent();
   const owner = scratchOwner(instanceRoot);
   if (!owner) return;
+  confirmNoJournal();
+  const retire: (() => void)[] = [];
   for (
     const root of new Set([instanceRoot, vaultRoot].map(physicalStateRoot))
   ) {
@@ -360,22 +365,23 @@ export function discardIdentityScratch(
     // orphan sweep can retire the only durable name.
     if (entries.length) {
       assertScratch();
-      const directories = new Set([root]);
       for (const file of records) {
         if (physicalStateRoot(path.dirname(file)) !== root) continue;
-        const binding = configBinding(path.resolve(file));
-        directories.add(path.dirname(binding.target));
+        const store = new BoundFileStore(file);
+        store.confirmDurable(store.capture());
       }
-      for (const directory of directories) syncStoredDirectory(directory);
     }
-    for (const { name } of entries) {
+    retire.push(() => {
+      for (const { name } of entries) {
+        assertScratch();
+        Deno.removeSync(path.join(location, name));
+      }
+      // Also confirm an empty directory after a previous failed sync.
       assertScratch();
-      Deno.removeSync(path.join(location, name));
-    }
-    // Also confirm an empty directory after a previous failed sync.
-    assertScratch();
-    syncStoredDirectory(location);
+      syncStoredDirectory(location);
+    });
   }
+  for (const remove of retire) remove();
 }
 
 // A destination can have several bound writer instances (including symlink
@@ -471,6 +477,34 @@ export class BoundFileStore {
       current.raw !== snapshot.raw ||
       JSON.stringify(current.binding) !== JSON.stringify(snapshot.binding)
     ) throw new StoredConfigConflict();
+  }
+
+  /** Reading the exact record does not prove it survived its publisher. Confirm
+   * the pinned file first, then its directory; for absence confirm the directory. */
+  confirmDurable(snapshot: StoredConfigSnapshot): void {
+    snapshot = this.#bound(snapshot);
+    this.assertUnchanged(snapshot);
+    const { target, nodes } = snapshot.binding;
+    if (snapshot.raw !== null) {
+      const expected = nodes.find((node) => node.location === target)?.identity;
+      const file = Deno.openSync(target, { read: true });
+      try {
+        const actual = file.statSync();
+        if (
+          !expected || !actual.isFile || actual.dev !== expected.dev ||
+          actual.ino !== expected.ino
+        ) throw new StoredConfigConflict();
+        try {
+          file.syncSync();
+        } catch (cause) {
+          throw new StoredConfigDurabilityError({ cause });
+        }
+      } finally {
+        file.close();
+      }
+    }
+    syncOwnedStoredDirectory(path.dirname(target), this.root);
+    this.assertUnchanged(snapshot);
   }
 
   /** The only metadata-parent creator. Explicit identity preparation can also
@@ -639,6 +673,7 @@ export class BoundFileStore {
         identity: null,
         requested: false,
         unlinked: false,
+        scratch: this.staging === "identity-scratch" ? directory : undefined,
       };
       try {
         custody.handle = Deno.openSync(temporary, {
@@ -706,8 +741,14 @@ export class BoundFileStore {
     // Also covers a later discard or a retry from another preparation. Never
     // unlink a published candidate until the destination entry is durable.
     if (custody.destination !== undefined) {
-      syncOwnedStoredDirectory(path.dirname(custody.destination), this.root);
+      if (custody.replayDestination) {
+        this.confirmDurable(custody.replayDestination);
+      } else {syncOwnedStoredDirectory(
+          path.dirname(custody.destination),
+          this.root,
+        );}
       custody.destination = undefined;
+      custody.replayDestination = undefined;
     }
     if (custody.deliveryAlias !== undefined) {
       const { identity } = this.#inspectCandidate(custody);
@@ -721,8 +762,9 @@ export class BoundFileStore {
       if (nlink !== 0) this.#discardExact(custody.temporary, identity);
       custody.unlinked = true;
     }
-    if (this.staging === "identity-scratch" && custody.handle) {
-      syncStoredDirectory(path.dirname(custody.temporary));
+    if (custody.scratch !== undefined) {
+      syncStoredDirectory(custody.scratch);
+      custody.scratch = undefined;
     }
     // Revoke pathname unlink authority before releasing the original inode.
     custody.identity = null;
@@ -1044,6 +1086,14 @@ export class BoundFileStore {
       requested: false,
       unlinked: alias === null,
       destination: published ? target : undefined,
+      replayDestination: published ? data.after : undefined,
+      scratch: this.staging === "identity-scratch"
+        ? scratch?.identity
+          ? scratch.location
+          : alias
+          ? path.dirname(temporary)
+          : undefined
+        : undefined,
     };
     // Reopen without following a foreign symlink.
     if (alias) {

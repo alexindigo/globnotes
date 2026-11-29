@@ -153,8 +153,10 @@ discarding an undecided preparation even if cleanup already removed some or all
 of its candidates, provided both targets still match their preimages. An
 uncertain decision or incomplete settlement requires exclusive offline recovery
 before repositories are exposed. Foreign replacements and changed roots retain
-the journal as evidence. This is process-loss recovery, not a machine-power-loss
-guarantee, and does not activate account routes or the new setup screens.
+the journal as evidence. Live commit and recovery confirm the journal file and
+its directory before acting on a phase, and retire the journal only after the
+participant effects are durable. A failed sync leaves recovery evidence in place.
+This ordering depends on the filesystem honoring successful syncs.
 `prepareInitial` obtains both sealed participants from its registered repositories
 and returns one transaction-issued group. Commit rejects cloned, cross-owner,
 reused or differently correlated groups before taking custody; a refused caller

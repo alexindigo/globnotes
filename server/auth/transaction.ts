@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 /** Identity decisions and recovery. G1 owns every participant file effect. */
-import { dirname, join, resolve } from "@std/path";
+import { join, resolve } from "@std/path";
 import {
   createOwnedPublication,
   createPublicationSet,
   type PublicationParticipant,
 } from "../config/owned_publication.ts";
 import {
+  BoundFileStore,
+  discardIdentityScratch,
+  StoredConfigDurabilityError,
   type StoredConfigSnapshot,
-  syncOwnedStoredDirectory,
 } from "../config/file_store.ts";
 import { PublicationRecoveryRequired } from "../config/publication_outcome.ts";
 import { physicalStateRoot } from "../config/state_root.ts";
@@ -82,6 +84,62 @@ export class IdentityTransaction {
     if (ownedRoots.has(physicalStateRoot(root))) {
       throw new IdentityTransactionUnavailable();
     }
+  }
+
+  static recoverOrphans(
+    root: string,
+    vaultRoot: string,
+    authority: OfflineRecoveryAuthority,
+    absent: StoredConfigSnapshot,
+  ): void {
+    this.assertUnowned(root);
+    const offline = assertOfflineRecovery(authority, root);
+    const journal = new BoundFileStore(join(root, "identity-transaction.json"));
+    if (
+      absent.raw !== null ||
+      absent.binding.target !==
+        join(physicalStateRoot(root), "identity-transaction.json")
+    ) {
+      throw new IdentityStateError();
+    }
+    // Confirm absence before discarding the evidence an interrupted retirement
+    // could otherwise still need. Recheck it at every orphan-cleanup fence.
+    const assertCurrent = () => {
+      offline.assertCurrent();
+      journal.assertUnchanged(absent);
+    };
+    discardIdentityScratch(root, vaultRoot, assertCurrent, [
+      join(root, "accounts.json"),
+      join(root, "sessions.json"),
+      join(root, "single-vault.json"),
+      join(vaultRoot, "access.json"),
+    ], () => this.#confirm(offline, journal, absent));
+  }
+
+  /** The phase record (or its absence) must survive before it can authorize
+   * the next filesystem effect. A quiet read or a successful rename is not proof. */
+  static #confirm(
+    lease: OperationLease<"live" | "recovery">,
+    store: Pick<BoundFileStore, "confirmDurable">,
+    saved: StoredConfigSnapshot,
+  ): void {
+    lease.assertCurrent();
+    try {
+      store.confirmDurable(saved);
+    } catch (error) {
+      if (
+        !(error instanceof StoredConfigDurabilityError) || saved.raw === null
+      ) throw error;
+      throw new PublicationRecoveryRequired({
+        operation: lease.identity,
+        committed: true,
+        state: "recovery-required",
+        warning: "stored-durability-unconfirmed",
+        destinationPending: true,
+        notificationFailed: false,
+      }, { cause: error });
+    }
+    lease.assertCurrent();
   }
 
   readonly #journal;
@@ -470,8 +528,7 @@ export class IdentityTransaction {
     if (this.#unlinked) {
       this.#checkpoint("journal-unlinked");
       assertCurrent();
-      syncOwnedStoredDirectory(dirname(this.#saved.binding.target), this.#root);
-      this.#journal.assertUnchanged(this.#saved);
+      this.#journal.confirmDurable(this.#saved);
       this.#checkpoint("retired");
     }
   }
@@ -501,6 +558,52 @@ export class IdentityTransaction {
       this.#unlinked = unlinked;
       throw cause;
     }
+  }
+
+  /** The sole route from a journal phase to its effects and retirement. The set
+   * owns participant durability: it cannot install a decided pair while a
+   * destination is unconfirmed, or retire a prepared journal before cleanup. */
+  #settleJournal(
+    phase: Journal["phase"],
+    lease: OperationLease<"live" | "recovery">,
+    assertCurrent: () => void,
+    getSet: () => PublicationSet,
+    replay: boolean,
+  ) {
+    assertCurrent();
+    if (phase === "decided" && this.#saved.raw === null) {
+      throw new IdentityTransactionUnavailable();
+    }
+    if (this.#saved.raw !== null) {
+      IdentityTransaction.#confirm(lease, this.#journal, this.#saved);
+    }
+    assertCurrent();
+    const set = getSet();
+    if (phase === "prepared") {
+      if (this.#saved.raw !== null) {
+        if (replay) set.validate();
+        // A prepared journal describes a rollback. Confirm every preimage
+        // before retiring any of the evidence, not one member at a time.
+        for (const member of set.records) {
+          const store = new BoundFileStore(member.before.binding.configured);
+          IdentityTransaction.#confirm(lease, store, member.before);
+        }
+      }
+      this.#discardPrepared(set, assertCurrent);
+      return;
+    }
+    if (replay) set.decide();
+    const outcome = set.publish(
+      replay ? undefined : (role) =>
+        this.#checkpoint(
+          role === "accounts" ? "published-accounts" : "published-access",
+        ),
+    );
+    if (outcome.state !== "committed") {
+      throw new PublicationRecoveryRequired(outcome);
+    }
+    if (!replay) this.#checkpoint("installed");
+    return this.#releaseDecided(set, assertCurrent);
   }
   recover(authority: OfflineRecoveryAuthority): void {
     this.#recover(authority, false);
@@ -551,43 +654,33 @@ export class IdentityTransaction {
         return;
       }
       const value = this.#read(JSON.parse(this.#saved.raw));
-      const accessRecord = value.participants.find((p) =>
-        record(p) && p.role === "access"
-      );
-      const accountRecord = value.participants.find((p) =>
-        record(p) && p.role === "accounts"
-      );
-      const access = this.#acl.recoverParticipant(
-        accessRecord,
-        authority,
-        value.operationId,
-        value.phase,
-      );
-      parts.push(access);
-      const accounts = this.#accounts.recoverParticipant(
-        accountRecord,
-        authority,
-        value.operationId,
-        value.phase,
-        access,
-      );
-      parts.push(accounts);
-      const set = createPublicationSet(
-        value.operationId,
-        parts,
-        this.#saved.binding.configured,
-      );
-      if (value.phase === "prepared") {
-        set.validate();
-        this.#discardPrepared(set, assertCurrent);
-      } else {
-        set.decide();
-        const outcome = set.publish();
-        if (outcome.state !== "committed") {
-          throw new PublicationRecoveryRequired(outcome);
-        }
-        this.#releaseDecided(set, assertCurrent);
-      }
+      this.#settleJournal(value.phase, offline, assertCurrent, () => {
+        const accessRecord = value.participants.find((p) =>
+          record(p) && p.role === "access"
+        );
+        const accountRecord = value.participants.find((p) =>
+          record(p) && p.role === "accounts"
+        );
+        const access = this.#acl.recoverParticipant(
+          accessRecord,
+          authority,
+          value.operationId,
+          value.phase,
+        );
+        parts.push(access);
+        parts.push(this.#accounts.recoverParticipant(
+          accountRecord,
+          authority,
+          value.operationId,
+          value.phase,
+          access,
+        ));
+        return createPublicationSet(
+          value.operationId,
+          parts,
+          this.#saved.binding.configured,
+        );
+      }, true);
     } catch (cause) {
       this.#ready = false;
       const errors = [cause, ...this.#discardParts(parts)];
@@ -641,29 +734,37 @@ export class IdentityTransaction {
       set.validate();
       this.#write(value, lease);
       this.#checkpoint("prepared");
+      IdentityTransaction.#confirm(lease, this.#journal, this.#saved);
       set.decide();
       decisionAttempted = true;
       this.#checkpoint("decision-attempt");
       this.#write({ ...value, phase: "decided" }, lease);
       this.#checkpoint("decided");
-      const outcome = set.publish((role) =>
-        this.#checkpoint(
-          role === "accounts" ? "published-accounts" : "published-access",
-        )
-      );
-      if (outcome.state !== "committed") {
-        throw new PublicationRecoveryRequired(outcome);
-      }
-      this.#checkpoint("installed");
-      return this.#releaseDecided(set, this.#lease.assertCurrent);
+      return this.#settleJournal(
+        "decided",
+        lease,
+        this.#lease.assertCurrent,
+        () => set!,
+        false,
+      )!;
     } catch (cause) {
       this.#ready = false;
-      if (decisionAttempted) {
+      if (
+        decisionAttempted || (this.#saved.raw !== null &&
+          cause instanceof PublicationRecoveryRequired)
+      ) {
         throw new IdentityTransactionUnavailable({ cause });
       }
       try {
-        if (set) this.#discardPrepared(set, this.#lease.assertCurrent);
-        else {
+        if (set) {
+          this.#settleJournal(
+            "prepared",
+            this.#lease,
+            this.#lease.assertCurrent,
+            () => set!,
+            false,
+          );
+        } else {
           group.discard();
           this.#ready = true;
         }
