@@ -20,7 +20,7 @@ import { InstanceSessions, SessionRepository } from "./sessions.ts";
 import {
   IdentityBootstrap,
   IdentityRecoveryError,
-  legacyIdentityPresent,
+  legacyIdentityCheck,
   openIdentityTransaction,
 } from "./bootstrap.ts";
 import { type IdentityCheckpoint, IdentityTransaction } from "./transaction.ts";
@@ -58,6 +58,7 @@ export async function openInstanceIdentity(
   // Capture resolved paths before lock acquisition yields. A caller cannot
   // retarget the startup by mutating its settings projection during hashing.
   const settings = Object.freeze({ ...config.resolved });
+  const legacy = legacyIdentityCheck(settings, settings.instance.metadata.path);
   const { signal, credentials } = options;
   const version = Object.freeze({ ...release });
   const custody = createOwnershipScope();
@@ -175,11 +176,6 @@ export async function openInstanceIdentity(
       serviceSettings(settings.instance).sessions,
       options.sessionClock,
     );
-    const legacy = () =>
-      legacyIdentityPresent([
-        `${settings.instancePath}/config.json`,
-        `${settings.statePath}/config.json`,
-      ]);
     const accessFile = new BoundFileStore(accessFilename);
     const accessBefore = accessFile.capture();
     const before = new IdentityBootstrap(accounts, sessions, {

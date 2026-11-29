@@ -10,7 +10,6 @@ import {
   IdentityMigrationRequired,
   identityPaths,
   IdentityRecoveryError,
-  legacyIdentityPresent,
   openIdentityTransaction,
 } from "./bootstrap.ts";
 import {
@@ -100,15 +99,12 @@ export async function runIdentityCli(
     const sessions = new InstanceSessions(accounts, signing, paths.sessions);
     bootstrap = new IdentityBootstrap(accounts, sessions, {
       lease: lifetime.lease,
-      legacy: () => legacyIdentityPresent(paths.legacyFiles),
+      legacy: paths.legacy,
       transaction,
     });
     const state = bootstrap.state();
     const creating = scope === "account" && operation === "create";
     if (state !== "ready" && !creating) throw new IdentityRecoveryError();
-    if (state !== "ready" && legacyIdentityPresent(paths.legacyFiles)) {
-      throw new IdentityRecoveryError();
-    }
     if (
       state === "incomplete" &&
       (new BoundFileStore(join(paths.instance, "accounts.json")).capture()

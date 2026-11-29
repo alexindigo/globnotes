@@ -12,7 +12,7 @@ import {
   bootstrapHandlers,
   IdentityMigrationRequired,
   IdentityRecoveryError,
-  legacyIdentityPresent,
+  legacyIdentityCheck,
   openIdentityTransaction,
 } from "../server/auth/bootstrap.ts";
 import { AuthenticationError } from "../server/auth/account_credentials.ts";
@@ -526,7 +526,11 @@ Deno.test("identity bootstrap: actual legacy/corrupt input remains intact, and a
     ) {
       Deno.writeTextFileSync(filename, bytes);
       const f = bootstrapContext(root, scope, {
-        legacy: () => legacyIdentityPresent([filename]),
+        legacy: legacyIdentityCheck({
+          notesPath: root,
+          statePath: root,
+          instancePath: root,
+        }, ""),
       });
       const migration = bytes !== "{bad";
       assertThrows(

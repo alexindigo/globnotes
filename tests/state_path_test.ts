@@ -4,11 +4,12 @@
  * External metadata selects <base>/globnotes; unset retains in-tree metadata.
  */
 
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 import * as path from "@std/path";
 import { bootServer } from "./helpers/boot.ts";
 import { createUuid } from "../shared/uuid.ts";
 import { fixtureAdmin } from "./helpers/fixture_http.ts";
+import { withFixtureDirectory } from "./helpers/fixture_layout.ts";
 
 const initialAccount = () => ({
   username: "alice",
@@ -27,6 +28,10 @@ Deno.test("state dir: GLOBNOTES__METADATA_PATH selects per-vault metadata", asyn
   });
   try {
     await t.step("setup config lands in the state dir", async () => {
+      const setup = await fetch(`${server.baseUrl}/_/api/setup`);
+      assertEquals([setup.status, await setup.json()], [200, {
+        setupRequired: true,
+      }]);
       const res = await fetch(`${server.baseUrl}/_/api/setup`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -112,49 +117,45 @@ Deno.test("state dir: GLOBNOTES__METADATA_PATH selects per-vault metadata", asyn
   }
 });
 
-Deno.test("state dir: external metadata neither converts nor warns about in-tree records", async () => {
-  const vault = await Deno.makeTempDir({ prefix: "gn-legacy-vault-" });
-  const stateDir = await Deno.makeTempDir({ prefix: "gn-legacy-state-" });
-  // Existing in-tree records remain untouched when an operator selects another base.
-  const legacyDir = path.join(vault, ".globnotes");
-  Deno.mkdirSync(legacyDir, { recursive: true });
-  Deno.writeTextFileSync(
-    path.join(legacyDir, "config.json"),
-    JSON.stringify({ auth_type: "none" }),
-  );
+for (
+  const dir of [
+    "metadata",
+    "metadata/_",
+    "metadata/globnotes",
+    "notes/.globnotes",
+  ]
+) {
+  Deno.test(`state dir: startup requires migration for legacy config in ${dir}`, () =>
+    withFixtureDirectory(async (root, scope) => {
+      const legacyDir = path.join(root, dir);
+      const filename = path.join(legacyDir, "config.json");
+      const bytes = '{"auth_type":"none","secret_key":"fixture-secret"}\n';
+      await Deno.mkdir(path.join(root, "notes"));
+      await Deno.mkdir(legacyDir, { recursive: true });
+      await Deno.writeTextFile(filename, bytes);
 
-  const server = await bootServer({
-    GLOBNOTES_GLOBNOTES_PATH: vault,
-    GLOBNOTES__METADATA_PATH: stateDir,
-  });
-  try {
-    const seen = server.logs().stderr;
-    assertEquals(seen.includes("GLOBNOTES_INDEX_PATH"), false);
-    assertEquals(seen.includes("mv "), false);
-    assertEquals(
-      Deno.readTextFileSync(path.join(legacyDir, "config.json")),
-      JSON.stringify({ auth_type: "none" }),
-    );
-    assertEquals([...Deno.readDirSync(legacyDir)].map((e) => e.name), [
-      "config.json",
-    ]);
-    assertEquals(
-      (await fetch(`${server.baseUrl}/_/api/config`).then((r) => r.json()))
-        .setupRequired,
-      true,
-    );
-    assertEquals(
-      [...Deno.readDirSync(path.join(stateDir, "globnotes"))].some((e) =>
-        e.name === "config.toml" || e.name === "config.json"
-      ),
-      false,
-    );
-  } finally {
-    await server.close();
-    Deno.removeSync(vault, { recursive: true });
-    Deno.removeSync(stateDir, { recursive: true });
-  }
-});
+      const migration =
+        "Account migration required; public setup is unavailable.";
+      const error = await assertRejects(
+        () =>
+          scope.acquire(() =>
+            bootServer({
+              GLOBNOTES__VAULTS_BASEPATH: path.join(root, "vaults"),
+              GLOBNOTES_GLOBNOTES_PATH: path.join(root, "notes"),
+              GLOBNOTES__METADATA_PATH: path.join(root, "metadata"),
+            }), (server) => server.close()),
+        Error,
+        `exit code 1). stderr:\n${migration}`,
+      );
+      assertEquals([
+        error.message.split("stderr:\n")[1],
+        await Deno.readTextFile(filename),
+      ], [
+        `${migration}\n`,
+        bytes,
+      ]);
+    }));
+}
 
 Deno.test("state dir: unset var keeps the legacy vault layout", async () => {
   const vault = await Deno.makeTempDir({ prefix: "gn-legacy-default-" });

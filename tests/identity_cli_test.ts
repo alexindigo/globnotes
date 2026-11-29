@@ -538,7 +538,7 @@ Deno.test("identity CLI: actual stdin interruption releases ownership without cr
     owner.close();
   }));
 
-Deno.test("identity CLI: deliberate create finishes signing-only interruption, while corrupt/legacy inputs and argv passwords stay untouched", () =>
+Deno.test("identity CLI: deliberate create finishes signing-only interruption, while corrupt inputs and argv passwords stay untouched", () =>
   identityFixture(async (root, scope) => {
     const f = context(root, scope);
     new SessionRepository(f.paths.instance).initialize();
@@ -573,19 +573,36 @@ Deno.test("identity CLI: deliberate create finishes signing-only interruption, w
     );
   }));
 
-Deno.test("identity CLI: recognized unimported legacy state and unknown vault are refused without repair", () =>
+for (
+  const dir of ["meta", "meta/_", "meta/globnotes", "data/globnotes/.globnotes"]
+) {
+  Deno.test(`identity CLI: create requires migration for legacy config in ${dir}`, () =>
+    identityFixture(async (root, scope) => {
+      const f = context(root, scope);
+      const legacyDir = `${root}/${dir}`;
+      await Deno.mkdir(legacyDir, { recursive: true });
+      const file = `${legacyDir}/config.json`;
+      const bytes = '{"auth_type":"none","password_hash":"fixture-secret"}';
+      await Deno.writeTextFile(file, bytes);
+      assertEquals(await f.cli(create, "temporary\n"), {
+        code: 1,
+        success: false,
+        stdout: "",
+        stderr: "Account migration required; public setup is unavailable.\n",
+      });
+      assertEquals([
+        await Deno.readTextFile(file),
+        [...Deno.readDirSync(f.paths.instance)].map((e) => e.name).sort(),
+      ], [
+        bytes,
+        dir === "meta/_" ? ["config.json", "identity.lock"] : ["identity.lock"],
+      ]);
+    }));
+}
+
+Deno.test("identity CLI: rejects an unknown vault before opening identity state", () =>
   identityFixture(async (root, scope) => {
     const f = context(root, scope);
-    Deno.mkdirSync(f.paths.instance, { recursive: true });
-    const file = `${f.paths.instance}/config.json`,
-      bytes = '{"auth_type":"none","password_hash":"fixture-secret"}';
-    Deno.writeTextFileSync(file, bytes);
-    assertEquals(await f.cli(create, "temporary\n"), {
-      code: 1,
-      success: false,
-      stdout: "",
-      stderr: "Account migration required; public setup is unavailable.\n",
-    });
     assertEquals(
       await f.cli([
         "vault",
@@ -597,10 +614,7 @@ Deno.test("identity CLI: recognized unimported legacy state and unknown vault ar
       ]),
       { code: 1, success: false, stdout: "", stderr: refusal },
     );
-    assertEquals([
-      Deno.readTextFileSync(file),
-      [...Deno.readDirSync(f.paths.instance)].map((e) => e.name).sort(),
-    ], [bytes, ["config.json", "identity.lock"]]);
+    assertThrows(() => Deno.statSync(f.paths.instance), Deno.errors.NotFound);
   }));
 
 Deno.test("identity CLI: recover the decided configured-root pair before admitting another account command", () =>

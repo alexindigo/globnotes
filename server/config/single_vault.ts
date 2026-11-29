@@ -3,7 +3,6 @@ import { resolve } from "@std/path";
 import {
   ConfigError,
   type InstanceLoadResult,
-  type Sources,
   vaultEnvironment,
 } from "./loader.ts";
 import { instanceMetadataPath, vaultMetadataPath } from "./paths.ts";
@@ -23,9 +22,9 @@ export function singleVaultIdentity(
   );
 }
 
-export const singleVaultBindings: Sources["vaults"] = (
+export function singleVaultBindings(
   instance: InstanceConfig,
-): Record<string, { path: string }> => {
+): Record<string, { path: string }> {
   const declared = instance.vaults.entries.globnotes?.path;
   // The loader is still collecting errors, including missing shipped leaves.
   // Do not turn an incomplete baseline into a path-library exception.
@@ -38,7 +37,25 @@ export const singleVaultBindings: Sources["vaults"] = (
   return {
     globnotes: { path: resolve(instance.vaults.basepath, "globnotes") },
   };
-};
+}
+
+/** Resolve the configured layout without requiring the notes or metadata to exist. */
+export function singleVaultPaths(instance: InstanceConfig) {
+  const notesPath = resolve(singleVaultBindings(instance).globnotes.path);
+  return {
+    notesPath,
+    statePath: vaultMetadataPath(
+      notesPath,
+      instance.metadata.path,
+      "globnotes",
+    ),
+    instancePath: instanceMetadataPath(
+      instance.vaults.basepath,
+      instance.metadata.path,
+    ),
+  };
+}
+
 export function singleVaultSettings(
   loaded: InstanceLoadResult,
   env: Record<string, string>,
@@ -49,33 +66,24 @@ export function singleVaultSettings(
       "config: runtime vault layout requires piece 3; only the sole globnotes vault is supported.",
     ]);
   }
-  const notesPath = resolve(
-    instance.vaults.entries.globnotes?.path ||
-      resolve(instance.vaults.basepath, "globnotes"),
-  );
+  const paths = singleVaultPaths(instance);
   try {
-    if (!Deno.statSync(notesPath).isDirectory) throw new Error();
+    if (!Deno.statSync(paths.notesPath).isDirectory) throw new Error();
   } catch {
     throw new ConfigError([
       "config: vaults.globnotes.path: notes directory must already exist.",
     ]);
   }
-  const statePath = vaultMetadataPath(
-    notesPath,
-    instance.metadata.path,
+  const vault = new VaultConfigStore(
     "globnotes",
+    `${paths.statePath}/config.toml`,
+    {
+      env: vaultEnvironment("globnotes", env),
+    },
   );
-  const vault = new VaultConfigStore("globnotes", `${statePath}/config.toml`, {
-    env: vaultEnvironment("globnotes", env),
-  });
   return {
     instance,
     vault,
-    notesPath,
-    statePath,
-    instancePath: instanceMetadataPath(
-      instance.vaults.basepath,
-      instance.metadata.path,
-    ),
+    ...paths,
   };
 }

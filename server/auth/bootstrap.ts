@@ -12,8 +12,10 @@ import {
 } from "./transaction.ts";
 import { BoundFileStore } from "../config/file_store.ts";
 import { loadInstanceConfig, type Sources } from "../config/loader.ts";
-import { instanceMetadataPath, vaultMetadataPath } from "../config/paths.ts";
-import { singleVaultBindings } from "../config/single_vault.ts";
+import {
+  singleVaultBindings,
+  singleVaultPaths,
+} from "../config/single_vault.ts";
 import { serviceSettings } from "../config/consumers.ts";
 import { createUuid } from "../../shared/uuid.ts";
 import {
@@ -43,35 +45,42 @@ export class IdentityMigrationRequired extends IdentityRecoveryError {
     super("Account migration required; public setup is unavailable.");
   }
 }
-/** Inert configuration selection, shared by boot and the offline command. */
+/** Inert configuration selection for the offline command. */
 export function identityPaths(sources: Sources) {
   const loaded = loadInstanceConfig({
     ...sources,
     vaults: singleVaultBindings,
   });
   const config = loaded.config;
-  const notes = resolve(
-    config.vaults.entries.globnotes?.path ||
-      resolve(config.vaults.basepath, "globnotes"),
-  );
-  const instance = instanceMetadataPath(
-    config.vaults.basepath,
-    config.metadata.path,
-  );
-  const vault = vaultMetadataPath(notes, config.metadata.path, "globnotes");
+  const paths = singleVaultPaths(config);
   return {
     loaded,
-    instance,
-    vault,
-    notes,
-    legacyFiles: [
-      ...new Set([join(instance, "config.json"), join(vault, "config.json")]),
-    ],
+    instance: paths.instancePath,
+    vault: paths.statePath,
+    notes: paths.notesPath,
+    legacy: legacyIdentityCheck(paths, config.metadata.path),
     sessions: serviceSettings(config).sessions,
   };
 }
+
+/** Bind the legacy locations once. v2 wrote directly into its configured state
+ * directory or into <notes>/.globnotes, independent of where v3 puts state. */
+export function legacyIdentityCheck(
+  paths: ReturnType<typeof singleVaultPaths>,
+  metadataBase: string,
+): () => boolean {
+  const roots = [
+    paths.instancePath,
+    paths.statePath,
+    join(paths.notesPath, ".globnotes"),
+  ];
+  if (metadataBase) roots.push(metadataBase);
+  const files = new Set(roots.map((root) => resolve(root, "config.json")));
+  return () => legacyIdentityPresent(files);
+}
+
 /** Inspect names only. Legacy or malformed inputs are never imported or repaired. */
-export function legacyIdentityPresent(files: readonly string[]): boolean {
+function legacyIdentityPresent(files: ReadonlySet<string>): boolean {
   let recognized = false;
   for (const filename of files) {
     const raw = new BoundFileStore(filename).capture().raw;
