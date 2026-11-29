@@ -207,10 +207,10 @@ Neither this feed nor its snapshots strengthen the legacy backup guarantee.
 `server/plugins/changes.ts` binds each declared subscription to its current
 service Worker, canonical whole-vault read authority and host-selected plugin id.
 The runtime starts it only after combined readiness and stops it synchronously
-on failure/retirement/setup/access transitions. Ordinary FIFO argument preparation
+when the service fails or retires. Ordinary FIFO argument preparation
 performs the final disclosure check; no eager packet is sent after a queue wait.
-Read-only observation can update host delivery progress without authorizing
-plugin content/private-data writes. Catalog/status expose declaration, API version,
+Background services use their own plugin grants, independent of viewer access.
+The Admin catalog and status expose declaration, API version,
 cursor/lag/reset/last-error metadata; uninstall also sweeps cursors for plugins
 removed while offline. See [plugin API](plugin-api.md#acknowledged-log-facts-changes-api-1).
 Canonical grant roots are re-derived at planning, dispatch and acknowledgement.
@@ -448,8 +448,8 @@ best-effort versioning limits are unchanged.
 `base` contains both `original` and `copy`, each `{kind:"version",version}` for
 the exact raw bytes displayed by detail. Member paths come from this vault's
 record, never from the caller. Missing either base returns `428 base_required`;
-malformed input returns 400 before hooks or effects. Whole-vault read-only mode
-refuses every action, including metadata-only Keep both.
+malformed input returns 400 before hooks or effects. Resolving a conflict, even
+with metadata-only Keep both, requires Edit or Admin access.
 
 | # | Action | Effects |
 |---|---|---|
@@ -530,8 +530,8 @@ an equal revision is quiet, while any different revision (including a lower one)
 invalidates consumers. A real transport reconnect, stream retry, owner restart
 or page-lifetime resume delivers a fresh snapshot even at the same revision.
 Rows/counts come from the filtered list, never from this invalidation cursor.
-`event: drivers` likewise carries only `{revision}`, without an SSE id, settings,
-keys or paths. Its own revision memory shares the same reconnect/poll lifetime
+`event: drivers` goes only to vault Admins and carries only `{revision}`, without
+an SSE id, settings, keys or paths. It shares the same reconnect/poll lifetime
 without advancing or suppressing either other domain. Settings -> Sync reads the
 instance API after this fact; local drafts and key-input ownership survive reads.
 Failed list/comparison reads retry independently with bounded backoff, paused
@@ -544,6 +544,10 @@ the browser's few HTTP/1.1 connections per host, shared by all tabs.
 `client/api.js` owns fetch streaming and the JSON polling fallback.
 
 ## Driver keys and Settings
+
+Vault Admins configure instances in **Settings -> Sync**. A connection starts
+Off and shows Active when enabled and running normally. Sync runs independently
+of signed-in users and visitors; View access does not pause it.
 
 The supervisor owns per-instance scheduling, configuration CAS and write-only key
 delivery. `driver-secrets.sqlite` is a separate mode-0600 file in the configured

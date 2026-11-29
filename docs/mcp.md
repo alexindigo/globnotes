@@ -25,29 +25,27 @@ It's built on the official TypeScript SDK (`@modelcontextprotocol/server`).
 The server sends short instructions with the handshake (`initialize`, or `server/discover`
 in 2026-07-28), for clients that pass them to their model: search or browse, then read,
 then edit with `expected_last_modified` and `expected_hash`; follow `next_offset` for more; heading changes
-rename notes; a read-only instance offers only the read tools.
+rename notes. A caller with View access is offered only the read tools.
 
 ## Getting a token
 
-The MCP endpoint accepts the same credentials as the REST API.
+Use `Authorization: Bearer <token>` for named-account access. To use **Everybody
+else** access, omit credentials entirely. Invalid or expired credentials fail
+with `401`, not a fallback to guest access. See
+[Vault Access](accounts-and-access.md#vault-access).
 
-| # | Saved access mode (setup/access, not env) | What MCP clients send |
-|---|---|---|
-| 1 | `none` | Nothing. Anyone who can reach the server can read and write |
-| 2 | `read_only` | Nothing. Only the read tools are offered ([Read-only mode](#read-only-mode)) |
-| 3 | `password`, `totp` | `Authorization: Bearer <token>`, with a token from `POST /_/api/token` |
-
-Get a token with your login. In `totp` mode, append the current authenticator code to the
-password, as on the login page:
+Get a token with your account login and password. If using an authenticator,
+send the current code as a separate `totp` field, not as part of the password:
 
 ```sh
 curl -s -X POST http://globnotes.home/_/api/token \
   -H 'Content-Type: application/json' \
-  -d '{"username": "me", "password": "my password"}'
-# {"access_token":"eyJ…","token_type":"bearer"}
+  -d '{"username":"me","password":"my password","totp":"123456"}'
 ```
 
-Keep the `access_token` value, e.g. in `GLOBNOTES_TOKEN`.
+Omit `totp` for password-only sign-in. Keep the `access_token` value, for example
+in `GLOBNOTES_TOKEN`. Replace a temporary password in the web app first; a
+temporary-password session cannot use MCP.
 
 **Token lifetime.** The token is the web app's session token. It expires with the session,
 after `GLOBNOTES__SESSIONS_EXPIRYDAYS` (30 days by default), and it stops working earlier when
@@ -58,8 +56,8 @@ tokens or MCP OAuth.
 ## Client configuration
 
 The examples use `http://globnotes.home/_/mcp`; replace it with your server's address and
-prefix. They read the token from `GLOBNOTES_TOKEN` ([Getting a token](#getting-a-token)). In
-`none` and `read_only` mode, leave out the `Authorization` header (or the token setting).
+prefix. They read the token from `GLOBNOTES_TOKEN` ([Getting a token](#getting-a-token)).
+For guest access, leave out the `Authorization` header or token setting.
 
 Each setup follows the client's official documentation, linked below. The command-line
 clients were checked against a running globnotes server in a container, with the
@@ -337,8 +335,8 @@ Notes:
 
 ## Read-only mode
 
-MCP sends every call as `POST`, so globnotes doesn't use the HTTP method to decide what is
-a write. With read-only access selected through setup/access:
+MCP checks each caller's vault access, not the HTTP method. No access cannot
+use the endpoint. Edit and Admin can use read and write tools. With View:
 
 - `tools/list` lists only the four read tools;
 - a client that calls a write tool anyway gets the tool error "This globnotes instance is
@@ -389,9 +387,9 @@ agent's edit doesn't overwrite it either.
 
 ## Security
 
-- **Same access as the token.** An MCP client can do exactly what the REST API allows with
-  the same credentials. In `none` mode, that means anyone on the network, including any
-  agent, can read and change every note ([Home network deployment](../README.md#home-network-deployment)).
+- **Same vault access as the web app.** MCP checks the account's grant or the
+  Everybody else fallback. If Everybody else has Edit, any caller who can
+  reach the server can read and change notes without signing in.
 - **Plain HTTP exposes the token.** Over plain HTTP, the bearer token travels unencrypted,
   as the web app's login does. Anyone who can watch the network traffic can copy it and use
   it until it expires. Use plain HTTP only on networks you trust, or put globnotes behind
@@ -410,11 +408,9 @@ agent's edit doesn't overwrite it either.
   port (`nas.home:8080`, `[::1]:8080`) only that one. Entries and `Host` headers are compared
   the way a browser writes them: names ignore case and a trailing dot, and every spelling of
   an IP address is the same entry (`[0:0:0:0:0:0:0:1]` is `[::1]`). Unset, every host is answered. With
-  `none` or `read_only` authentication and the setting unset, globnotes logs a warning at
-  startup, or when first-run setup or the access settings switch to such a mode (a
-  rebinding page could read a `read_only` vault). A
-  rebinding page never receives your login token, so `password` or `totp` authentication
-  also protects the notes.
+  Everybody else set to View or Edit and no allowed hosts configured, globnotes
+  logs a warning at startup or when access becomes public. Choose No access for
+  Everybody else to require a named account with a grant.
 - **Tokens in configuration files.** Client configurations hold the token in plain text.
   Prefer environment variables where the client supports them, and treat the file like a
   password.

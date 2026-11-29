@@ -84,8 +84,8 @@ invalidation, not retained state or permission: inbox consumers read the filtere
 list/count, and comparison consumers review current versions. The existing
 connection owns both event domains; reconnects publish a fresh metadata snapshot.
 
-`vault:drivers` uses that same connection and lifetime. It contains only a revision,
-never keys, settings, paths or attention items. Driver, conflict and file cursors
+`vault:drivers` uses that same connection and lifetime for vault Admins. It carries
+only a revision, never keys, settings, paths or attention items. Driver, conflict and file cursors
 are independent. Consecutive successful polls deduplicate each metadata domain;
 a reconnect or page resume invalidates each again, even at an equal or lower
 revision. `driverSettingsController.js` coalesces invalidations into current API

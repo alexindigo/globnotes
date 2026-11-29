@@ -149,21 +149,30 @@ rejection described below, they do not retry, resume or skip the failed work.
 
 ### Sign-in while editing
 
-A 401 while unsaved work exists opens the existing login form in a shared modal,
-without leaving the note or opening Save/Discard. The note controller immediately
-flushes its current text to the existing browser draft store. Cancelling sign-in
+A refused session while unsaved work exists opens the login form in a modal
+without leaving the note or opening Save/Discard. The editor immediately
+flushes its current text to the browser draft store. Cancelling sign-in
 keeps the same editor, draft and pending saves, with a **Not saved** status. Press
 **Save** to reopen sign-in; newer typing can join the retained FIFO.
 
-An unsent preparation's 401 (including a rename preview), or the exact pre-write
-middleware response (`401`, `Invalid authentication credentials`), pauses the FIFO
-for authentication. Newer submissions join the same recovery without a Save held
-error. After successful sign-in, the save owner
-retries that same immutable submission, in order, with its original base. Changes
-made elsewhere during sign-in therefore merge or produce the usual conflict copy.
-Newer typing and queued saves remain owned by the same edit session. A cancelled
-form's late response cannot store credentials or release a replacement session.
-Successful in-place sign-in also restarts credential-owned streams.
+An unsent preparation's 401 (including a rename preview), or the server's coded
+pre-write `401 credentials_refused`, pauses the queue for authentication.
+Sign back in as the same account with Edit or Admin access to retry the refused
+submission once, in order, with its original base. Changes made elsewhere meanwhile
+merge or produce the usual conflict copy. Newer typing and queued saves stay
+with their original account and vault; switching accounts does not send them.
+A cancelled form's late reply cannot replace the current sign-in. Same-account
+renewal stays in place and reconnects live updates. If a different account signs
+in here or changes the shared remembered sign-in from another tab, the page
+freezes and shows a sticky **Reload** notice. Select **Reload** to continue as
+that account. The outgoing account keeps its draft and no pending save is sent
+as the new account.
+
+Note drafts are kept in this browser by account, vault and note. Globnotes offers
+the newest surviving draft across remembered and tab-only storage. Saving or
+discarding a draft retires older copies of that draft, not newer work. Closing
+a tab with a tab-only draft does not retire an older remembered one. A recovered
+draft keeps its original base for merging if the saved note has changed.
 
 A 60-second observation deadline is not cancellation of a server write. A late
 reply belongs to its original editing session and submission. It cannot resume
@@ -177,11 +186,11 @@ are no general Retry/Resume/Skip controls, persistent outbox or crash-safe repla
 
 ## Leaving an editing session
 
-Logout, Access Finish, navigation, close/edit-exit and Delete wait for owned
-pending saves within a bound. Credentials and the editor remain available until
-the write outcome and newer unsaved work are resolved. A failure encountered
-while waiting aborts that attempt. Successful settlement is followed by the
-existing Save/Discard/Cancel decision if newer work remains.
+Logout, saving a change that lowers your own access, credential changes,
+navigation, close/edit-exit and Delete wait for owned pending saves within a
+bound. Credentials and the editor remain available while the write outcome and
+newer unsaved work are resolved. A failure encountered while waiting aborts that
+attempt. If newer work remains, choose Save, Discard or Cancel.
 
 **Exit edit** is separate from Save. **Save & close** and the Save Changes dialog's
 Save save the text, await settlement and then exit edit or commit navigation.
@@ -193,16 +202,14 @@ The Save indicator, unload warning, Save Changes prompt and `note:edit-state`
 share one unsaved fact: buffer differs from the latest submitted content, or the
 queue has unresolved work. Unapplied filename input is not unsaved text.
 
-Configured Access updates are in place, not a setup reset. Password/2FA changes
-retire sessions only after the admitted work is resolved and the access update
-commits; a new authenticator must first be confirmed. An uncertain Access response
-retains its wire/choices and requires explicit persisted-update read-back before
-retry or handoff. A public settings-only lock leaves note saving available.
+**Your account** handles passwords and authenticators, separately from **Vault
+Access**. A saved credential change retires the affected account's sessions.
+If its reply is lost, sign in again; the browser does not resend the change.
 
-A known Access conflict also requires **Review current access** before a separate
-explicit Save. Review refreshes current account/proof requirements and its CAS
-while retaining proposed credentials, mode/lock choices and enrolment bundle. It
-does not generate another bundle, resolve participants or write access policy.
+For an uncertain or conflicting Vault Access save, use **Review current access**.
+It checks the current state without resending the change or discarding the
+choices. Losing vault access does not discard an unsaved note or reassign it
+to the next person who signs in.
 
 Pending inventory enablement/auto-enable, declarative settings and permission work
 participate in the existing Settings/session handoff. Observation deadlines do not
@@ -259,11 +266,10 @@ attachment strategy.
 
 ## Server admission and actual effects
 
-HTTP note/file mutations retain their original verified request authority through
-body preparation, queue/guard waits and the final storage effect. A later auth
-rotation or protection change cannot lend an old request a new epoch. Read-only
-notes, setup and token expiry still deny writes; the public settings-only lock
-remains independent of note writability.
+HTTP note/file mutations keep their original caller through body preparation,
+queue and guard waits, and the final write. They need Edit or Admin access.
+If the credentials expire or permissions change before the write, an old
+request cannot gain permission from a new sign-in or grant.
 
 Upload preparation discloses one selected collision name and canonical destination.
 The commit re-resolves the original logical directory and rejects a retargeted or

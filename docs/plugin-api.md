@@ -146,8 +146,9 @@ and attention decisions. Hub publications debounce exports for one second;
 discovery runs every 60 seconds. Hints and Sync now request discovery. Retry uses
 observed time, from five seconds doubling to five minutes, honoring longer native
 retry advice. The public `nextRetry` is the remaining observed milliseconds, not
-a wall-clock deadline. Off, starting, active, locked, failed and read-only paused
-are separate states. Reads alone do not start an instance or advance its revision.
+a wall-clock deadline. A connection is Off until enabled and Active when running
+normally. A viewer's access level does not pause it. Reads alone do not start
+an instance or advance its revision.
 
 Sync now waits for its full discovery and resulting attention publication. If a
 cycle is already running, concurrent requests share a follow-up full cycle and
@@ -283,12 +284,12 @@ log following does not strengthen its best-effort preservation guarantee.
 
 The catalog publishes `changesApiVersion:1` separately from plugin contract 2,
 the declaration and `changesStatus:{cursor,lag,reset,lastError}`. Runtime status
-and bounded value-free diagnostics report failures. Disable, source/grant/access
-replacement, setup, failure and shutdown fence dispatch and late acks, cancel
+and bounded value-free diagnostics report failures. Disable, source or plugin
+grant replacement, failure and shutdown fence dispatch and late acks, cancel
 timers and release inventories. Disable retains the cursor; uninstall removes it,
 including removal while the server was stopped. Re-enable resumes or resets as
-required. Read-only mode permits observation and host progress, but does not grant
-plugin data/content mutations; setup-pending starts no subscriber.
+required. Setup pending starts no subscriber. Once initialized, background
+services follow their own grants, not a browser's vault access level.
 
 ## Current note metadata
 
@@ -752,12 +753,16 @@ effects, a public start endpoint or a general background-run facility.
 ## Effective settings and auxiliary filesystem
 
 `GLOBNOTES_GLOBNOTES_PLUGINS_SETTINGS` is a bounded host-only JSON overlay addressed by plugin
-ID → page ID → field key, parsed once per host lifetime. Environment fields win
+ID -> page ID -> field key, parsed once per host lifetime. Environment fields win
 leaf-wise over stored fields/defaults; explicit empty strings remain present.
 Invalid/unknown addressed values fail visibly without logging values or repairing
-private storage. HTTP/SDK reads and PUT acknowledgements expose effective `values`,
-persisted numeric `revision`, opaque `sourceKey` and host-owned `fields` provenance
-(`source: environment|vault|default`, `readonly`). Unchanged pins may be echoed by
+private storage. Anyone who can use an enabled browser/editor contribution can
+read its declared runtime settings pages as `{values}`. Only vault Admins can
+see the Settings page, write settings, or receive the full HTTP response:
+`values`, numeric `revision`, opaque `sourceKey` and field provenance in `fields`.
+For non-Admins, a missing page, unknown plugin, or plugin outside their view
+all return the same `403 operation_not_permitted`. Do not put secrets in browser
+settings values. Unchanged pins may be echoed by
 complete-page saves; their exact stored fallback/absence is preserved. Pin changes
 reject. New clients submit accepted sourceKey; legacy revision-only callers retain
 their old behavior without new cross-restart source-CAS guarantees. Override
@@ -986,7 +991,7 @@ not settings pages: opening one preserves the current page, tab, drafts and URL
 without running page departure. The expanded Plugins row points to the same item
 and manual fresh-read opening; plugin pages have no separate permission action.
 
-Another modal or Access wizard postpones automatic opening without deferring,
+Another modal or first-account setup postpones automatic opening without deferring,
 denying or approving the request. After it closes, a fresh accepted/current
 permission read must still match the pending request's plugin, kind, scopes and
 source. Failed or superseded loads cannot open a prompt from cached state.
@@ -1007,19 +1012,17 @@ may rebuild owners, even if a read-back shows equal policy.
 
 Mutations use durable namespace-bound revision/content-signature CAS under
 `<statePath>/plugin-network/<id>.json`. Malformed/unsupported records retain their
-bytes and delegate no authority. Payloads are bounded at 1 MiB. Setup/auth/read-only
-gates are inherited. Stale revision/signature/source/request gives 409; malformed
-scope gives 422. Durable decision, scheduled reload and actual readiness are
-distinct statuses.
+bytes and delegate no authority. Payloads are bounded at 1 MiB. Vault Admin
+access is required at admission and final commit. A stale revision, signature,
+source or request gives 409; malformed scope gives 422. A saved decision,
+scheduled reload and actual readiness are distinct statuses.
 
-Public access may separately enable **Read-only settings**. That policy denies
-vault plugin enablement/auto-enable, declarative settings and operator permission
-mutations at admission and final commit, including browser SDK/direct HTTP calls.
-It does not deny public note writes, commands/endpoints under their existing
-authority, plugin-private data or permission request publication, and does not
-replace unrelated workflow/browser owners. Browser-local preferences remain
-available. The lock cannot unlock itself through Access or setup/reset; recover
-through deployment configuration. Read-only note mode still prohibits note writes.
+Vault Admins alone manage enablement, settings and approvals, including through
+direct HTTP calls and the browser SDK. Calls started by a viewer inherit that
+caller's access as well as the plugin's grants, including in deferred work. View
+allows reader contributions, not writes; Edit allows note writes, not Admin
+changes. Independent background work uses its own plugin grants. Browser-local
+preferences do not require Admin. See [Vault Access](accounts-and-access.md#vault-access).
 
 Effective reductions terminate affected old server Workers immediately; accepted
 effects are not rolled back or replayed. Metadata-driven expansions return their

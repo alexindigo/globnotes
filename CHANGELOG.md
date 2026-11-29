@@ -1,234 +1,86 @@
 # Changelog
 
-## Unreleased (v3)
+## Unreleased
 
-### Added
+### Breaking
 
-The plugin-host catalogue exposes read-only service work summaries: generation,
-startup, independent lane settlement and value-free failure counts. Native
-consumers can follow product-owned deadlines without a competing idle timer.
+- Startup stops with a migration-required message if it finds a legacy login
+  or saved access mode instead of initialized accounts. Existing data stays
+  intact. There is no importer yet; stay on v2.6.x. See [MIGRATION.md](MIGRATION.md).
+- Instance accounts and per-vault access replace the single login and global
+  access modes. Old browser tokens and login environment variables are not
+  carried over. Only named Admins can manage vault settings.
+- Configuration now uses defaults, optional TOML and environment overrides. Old
+  environment names have no aliases. The default notes mount is `/data/globnotes`;
+  existing files are not moved. This version still serves one vault.
+- REST and MCP updates, renames and deletes require the version or text they
+  were based on, as supported by each API. Plugin writes require a base under
+  plugin contract 2, and render Workers can no longer write files directly.
+- Flatnotes compatibility settings and the Legacy Flatnotes keymap are gone.
+  Saved Legacy keymaps fall back to Obsidian.
 
-Keep configuration pins and saved settings consistent across reloads.
+### Features
 
-Switch server and container startup to strict layered configuration.
+- First install offers one-screen setup or a configured first account. Setup
+  grants Admin; the configured account needs a separate offline grant. Sign in
+  with a named account and optional authenticator, even on a public vault.
+  Manage your own credentials without needing vault access.
+- In Vault Access, Admins grant Admin, Edit, View or No access to named accounts
+  and set the fallback for Everybody else. Add an existing account by login or
+  create one with a temporary password. With the server stopped, operators can
+  create or recover accounts and restore Admin access.
+- Explicit TOML or environment pins show which branding and plugin settings
+  are deployment-owned and preserve saved values for when a pin is removed.
+  An allowed-host list protects web, API and file requests from DNS rebinding.
+- Clean notes follow outside changes; dirty editors keep their text. Saves merge
+  independent changes and keep overlaps in a neighboring conflict copy. Review
+  both versions in Conflicts, keep either or both, or save a manual merge.
+- Settings -> Sync manages independent connections with write-only keys,
+  manual sync and deletion review. Connections start Off and show Active when
+  running normally. The Remotely Save plugin can connect to
+  existing S3-compatible or WebDAV stores with plain or encrypted files. The
+  top-bar sync indicator shows transfers and persistent connection trouble.
+- MCP clients can search, browse, read and, with Edit access or higher, write
+  through the same vault rules as the browser. Long notes can be read in parts.
+  See [MCP client setup](docs/mcp.md).
+- Service plugins can follow a vault change log and query or watch current note
+  metadata. The backup plugin keeps previous note text asynchronously after
+  the write; a save does not wait for it.
 
-Typed TOML configuration defaults and validation.
+### Fixes
 
-Explain pinned settings without exposing deployment paths or secret values.
-
-Preserve saved plugin policy beneath explicit deployment pins, with TOML/env
-provenance and inactive-plugin pin validation.
-
-Persist vault settings in partial TOML with checked replacement.
-
-Instance and vault configuration scopes, typed path/admin declarations and shared
-metadata paths.
-
-The top-bar sync cloud shows file transfers and persistent connection trouble,
-with a per-connection status panel and a link to Sync settings.
-
-A per-vault hub tracks file hashes, versions and an ordered change log for
-outside programs and globnotes writes. Deleted files leave anonymous keyed-path
-tombstones; the hub retains no note content or previous versions.
-
-Service plugins can opt into changes API 1: bounded acknowledged log facts for
-local, editor, plugin and sync-driver writes, durable per-plugin cursors, explicit
-retention gaps and current metadata snapshots. Queued disclosure rechecks scrubbed
-names and current read authority. Hub schema 5 upgrades in place without retaining
-file bodies. Current reads still cannot recover overwritten history; the legacy
-backup's best-effort delivery remains unchanged.
-
-Service plugins can read current parsed note metadata and run bounded structured
-or live queries for properties, links, headings, tasks and inline fields. Ordinary
-read grants filter records, counts and pages; narrow grants need no log
-subscription. The per-vault, memory-only projection follows all peers, invalidates
-old values immediately and rebuilds after restart/gaps. Unavailable reads/parses
-are explicit; queued watch results recheck current grants and generation.
-
-AI agents can work with the vault over the Model Context Protocol (MCP). The
-globnotes server now serves an MCP endpoint at `<prefix>/_/mcp` with seven tools:
-search notes, read a note, list a folder, list tags, and create, update (or
-rename) and delete a note. It uses the same login token, write path and plugin
-guards as the web app, and the hub records its writes as globnotes writes; in
-`read_only` mode it offers only the read tools. Reads and writes return the note's
-content hash; update and delete can take the `last_modified` and the hash the agent
-read, check them under the note lock, and refuse to overwrite a note changed since.
-Every result's text also carries the whole result as JSON, for clients that read
-only text. A note too large for one response is read in parts (`offset`, `length`,
-`has_more`). It works over plain HTTP and is on by default;
-`GLOBNOTES__MCP_ENABLED=false` turns it off. Tool calls are limited to
-`GLOBNOTES__MCP_RATELIMIT` per minute per client (default 600, `0` for no limit);
-over it, clients get `429` with `Retry-After`. See `docs/mcp.md` for client setup.
-
-`GLOBNOTES__SERVER_ALLOWEDHOSTS` lists the host names the server answers. When set, a
-request for any other host gets `421 Misdirected Request` on every route (web app,
-API, files and MCP), which stops DNS rebinding. Without a login (`none` or
-`read_only`) and without the setting, globnotes logs a warning at startup, or when
-setup or the access settings switch to such a mode.
-
-Open notes follow changes made elsewhere over the vault change stream, with a
-polling fallback. Clean editors refresh in place; dirty editors keep their text
-and explain that the next save will merge it.
-
-The Conflicts navigation button counts unresolved file pairs and opens a routed
-inbox and side-by-side source comparison. Keep Original, keep Copy, keep both,
-write a manual merge or postpone explicitly. Destructive choices name the files
-and check both reviewed versions before effects; merge drafts survive stale
-review, uncertain replies and outside resolution. Keep both preserves filenames.
-Outside member deletion closes metadata; recognized renames follow the files.
-Hub schema versions 1 and 2 upgrade automatically to metadata-only schema 3.
-
-Sync plugins can connect multiple independent endpoints through driver API 1.
-The hub owns all folder writes and metadata-only per-peer progress, conditional
-exports, conflict copies, groups and unknown-outcome recovery. A storage-provider
-SDK supplies paging, exact ETag reads and explicit conditional-write semantics.
-Each instance runs in its own sandboxed Worker with isolated write-only keys.
-Settings -> Sync adds configuration, key entry on plain HTTP, state, manual sync
-and revision-bound deleted-here/remote-empty decisions. Removing an instance
-preserves files on both sides. The driver author guide and test-only HTTP memory
-remote document and exercise the contract.
-
-The Remotely Save plugin joins existing v3 S3-compatible and WebDAV stores with
-plaintext, OpenSSL (including old base32 names) or rclone-base64 encryption.
-Per-instance optional keys support backend and encryption choices without dummy
-credentials. Reserved legacy metadata and folder markers stay untouched; the hub
-owns conflict copies, deletion review and uncertain-write recovery. Same-size
-uploads require a later server-visible timestamp so Remotely Save can detect them.
-Files are limited to 16 MiB plaintext; unsupported native names are reported,
-never renamed. Conditional writes remain explicitly emulated across providers.
-
-The legacy backup hook delivers displaced bytes asynchronously after commit.
-Saves never wait on versioning plugins. Each plugin has a bounded in-memory queue
-with visible gaps on overflow; a crash before plugin storage can lose a version.
-The host writes no content spool. Future v3 versioners follow the hub change log.
-
-### Changed
-
-Search follows committed hub changes instead of scanning the folder before
-each query. A filesystem watcher notices outside changes, backed by periodic
-full scans. Managed saves remain searchable immediately. Existing external-change
-plugin notifications are preserved without repeating globnotes' own writes.
-
-Editor saves now include their starting text. Independent edits merge; overlapping
-edits keep both versions by saving your text as a conflict copy next to the
-original. The editor moves to the copy, explains what happened and keeps any
-newer typing and queued saves. Saving a note deleted elsewhere re-creates it
-with a notice. No previous versions or base text are stored in the hub.
-
-Every globnotes write goes through the hub's write gate and states what it was
-based on. REST updates (also renames) and deletes, MCP updates and deletes, plugin
-actions and plugin file writes without a base are refused with nothing written; a
-stale base merges note text, keeps a conflict copy or is refused, and a stale rename
-or delete is always refused. Deleting a note that changed since it was opened keeps
-it and says why. Plugin filesystem writes are recorded as the plugin's.
-
-Plugin contract version 2: plugin writes take a `base` (and `onStale`), reads and
-receipts return versions, and render Workers can no longer write files directly.
-See `docs/plugin-api.md` "Contract version" and `MIGRATION.md`.
-
-The versioned backup plugin stages and publishes a note's displaced text after
-the save, rename or delete commits. Failed delivery is visible in plugin
-diagnostics; processing and recoverable journal state remain in backup status.
-
-Moving a note with its attachments never overwrites a file in the destination: an
-attachment whose name is taken there gets the next free name (`name 1.png`,
-`name 2.png`, ...), and the note's link follows it.
-
-### Fixed
-
-Toggle knobs are filled in both on and off states across settings, setup and the editor.
-
-Toggle controls keep equal space around the painted pill in every shared consumer.
-
-Settings reserve a line for save and pending feedback, keeping that feedback from
-shifting fields and actions.
-
-Settings pages fill the content pane, keeping row controls aligned to its padding
-instead of an invisible narrower column.
-
-Account and Access settings use the shared setting rows for consistent labels,
-summaries and actions.
-
-Sync now waits for discovery queued behind an active cycle, so the next explicit
-held-file decision does not fail against attention that sync had not published.
-
-Hub watches skip top-level dot folders to preserve SQLite locks; periodic scans still observe their content except the state directory.
-
-Remotely Save discovery reuses generation-local name and strong-validator body
-validation metadata. Warm scans and create bursts no longer download unchanged
-strong-validator bodies; cold, changed and weak/missing-validator observations
-still validate actual bytes, with fresh mutation checks and no body cache.
-
-Malformed numeric XML references from sync storage are rejected as invalid XML,
-including out-of-range values and invalid XML 1.0 characters in text or attributes.
-The XML parser dependency is updated to 5.12.0.
-
-S3 listings decode form-encoded spaces without confusing literal plus signs or
-double-decoding percent names, including in the configured remote prefix.
-
-Reopening a current search index retries pending erasure after an interrupted
-checkpoint, including a deletion that committed before the crash left no row
-for reconciliation to remove. A pinned WAL reader leaves erasure pending without
-blocking background indexing of new notes or sync-completed notifications.
-
-Driver-only plugins expose their server network consent controls in Settings,
-using the same explicit approvals and separate Allow network switch as other
-server plugins.
-
-Short settings rows keep labels on one line and move wide controls below them
-when the pair cannot fit. Help text stays below the pair across settings pages.
-
-Metadata-only sync revisions no longer manufacture conflict copies while local
-edits are pending. The hub adopts a changed native validator when its bytes still
-match the accepted endpoint version, then exports the newer local edit against
-that validator. Held alternatives retain their explicit review behavior.
-
-Deleted and replaced notes no longer leave obsolete names or content in search
-index files, WAL or FTS segments. Older indexes receive a one-time atomic
-fresh-file rebuild from the vault. The derived index can recover lost recent
-transactions after restart, while completed erasure checks its checkpoint;
-bulk hub changes share the erasure work.
-
-Existing attachments with special filenames download and follow note moves.
-Preview, move/relink and global reference rewriting compare decoded filenames
-once and write encoded URL paths, including literal percent names. Attachment
-moves retain base checks, non-overwrite naming and hub change notifications.
-
-Opening an existing search index no longer takes an unnecessary writer lock or
-misreports a busy database as missing FTS5 support. Other SQLite failures keep
-their original diagnosis, and failed initialization closes its connection.
-
-Vault roots with relative segments or repeated separators share one normalized
-path across storage, indexing and the hub. Initial indexing reports only committed
-notes as done and counts failed additions separately.
-
-Search displays note-controlled markup as text while keeping match highlights.
-Saved notes and previews preserve safe HTML formatting without executing note
-scripts or event handlers; configured logo accents cannot inject SVG attributes.
-
-An expired session no longer asks you to save or discard edits before sign-in.
-Sign in over the same editor to retry pending saves with their original base;
-cancelling keeps the edits and browser draft unsaved. Unsent rename previews can
-also recover after sign-in, and newer saves queue without a contradictory error.
-
-Background tabs release both vault-change and plugin-host connections after
-10 seconds, freeing HTTP connections for visible tabs. Returning catches up on
-vault changes and reactivates browser plugins from the current catalog.
-
-The index check at startup stays fast in large vaults. On a restart it looked
-up each indexed note with a query that read the whole index, time proportional
-to the square of the number of notes, while the server answered nothing else; it
-now reads the index once. The first index of a vault also builds much faster,
-because index writes are saved in batches instead of one disk sync per statement.
-The index also cuts each page of results itself, with any folder scope, so a page
-far into a long search costs about what the first page does; the search API takes
-`offset` along with `limit`.
-
-Plugins keep working when the server is briefly not scheduled, such as on a busy
-NAS, in a paused VM or during a large vault scan. Plugin time limits count only
-time in which globnotes was actually running, and a plugin worker counts as stuck
-after 3 seconds without a heartbeat instead of 0.75 seconds. Such pauses are
-logged as warnings.
+- Same-account renewal continues in place. A different account signing in here
+  or in another tab freezes the page and shows a sticky Reload notice. The editor
+  offers the newest surviving draft for the original account. Proven pre-write
+  refusals can retry with the original base; unknown writes are not replayed.
+- Authenticator codes cannot be reused, even after restart. Credential changes
+  revoke only that account's sessions. Invalid or expired credentials never fall
+  back to visitor access, and access changes stop pending private reads and writes.
+- Create and add saves the account and grant together. Startup finishes recorded
+  changes and cleans up per-instance `.identity-scratch` files after a crash.
+- View and Edit users can read the runtime values of enabled browser plugins
+  they can use, such as Autosave. Their Settings pages and permission controls
+  stay Admin-only. Plugins outside a non-Admin's view return the same settings
+  API 403. Background plugins and sync are not paused for viewers.
+- Back returns to the note viewer after editing, and saving an existing note
+  does not move the caret. New notes no longer show a false "Deleted elsewhere"
+  notice. Settings feedback no longer moves the controls; narrow pages keep
+  labels readable and actions within the pane.
+- Settings saves keep the original file if publication fails. If a save commits
+  but directory sync or cleanup fails afterward, it shows a durability warning
+  rather than a false failure. Failed hub startup releases its database.
+- Search updates from vault changes instead of scanning before each query.
+  Folder-only changes refresh path caches. Startup and paging are faster, and
+  the search index now erases deleted text and names. Old indexes rebuild once;
+  interrupted erasure retries on restart.
+- Moving a note keeps existing destination attachments and updates links to the
+  new names. Attachments with spaces, parentheses or literal percent signs keep
+  working. Search and rendered notes do not execute note-controlled markup.
+- Sync now waits for queued discovery before returning, and metadata-only remote
+  changes no longer create false conflicts. Remotely Save handles S3 spaces and
+  plus signs correctly and avoids downloading unchanged files with strong validators.
+- Background tabs free their live connections and catch up on return. Brief
+  server stalls no longer count as time spent running a plugin.
 
 ## v2.5.0 (2026-10-21)
 

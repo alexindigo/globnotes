@@ -1,6 +1,6 @@
 # <img src="client/assets/brand/logo.svg" width="300px" alt="globnotes" />
 
-A self-hosted, database-less note-taking web app built for Obsidian vaults and nested Markdown trees.
+A self-hosted note-taking web app built for Obsidian vaults and nested Markdown trees. Notes are plain files; globnotes keeps its own application state separately.
 
 globnotes is a fork of [flatnotes](https://github.com/dullage/flatnotes) by Adam Dullage. flatnotes deliberately keeps every note in one flat directory; globnotes keeps its spirit (zero-config, single container, distraction-free) and adds support for notes in subdirectories. A note's relative path identifies it; its display title can come from its content.
 
@@ -38,12 +38,12 @@ globnotes renders the markdown features Obsidian users rely on — and the set g
 
 ## Why
 
-Markdown is supposed to be app-independent. If your notes already live in folders — an Obsidian vault, a git repo, a Syncthing share — globnotes gives you a clean web view (and editor) over exactly that structure, without flattening anything. Mount whatever you like as subdirectories:
+Markdown is supposed to be app-independent. If your notes already live in folders, globnotes gives you a web view and editor without flattening them. Mount additional sources as folders in the same vault:
 
 ```yaml
 volumes:
-  - /srv/dad-notes:/data/dad
-  - /srv/mom-notes:/data/mom
+  - /srv/dad-notes:/data/globnotes/dad
+  - /srv/mom-notes:/data/globnotes/mom
 ```
 
 Folders are never "managed": creating `a/b/c` makes the directories, renaming `a/b` → `x/y` moves the file, and empty directories are pruned away (git-style).
@@ -71,7 +71,7 @@ can use the same contract through `ctx.createUuid()` or the browser
 - **Full-text search and `#tags`** across the whole tree, scoped to a folder or recursive, with real-time filtering.
 - **New-note flow** — `Untitled N` prefills in the current folder context; dead wiki-links offer a one-click "Create note" affordance.
 - **Attachment-aware renames** — moving a note across folders prompts you to move its referenced files along too, or just fix the links.
-- **First-run setup wizard** — no auth env vars? globnotes asks on first launch: set a password or explicitly disable auth. Each choice is deliberate.
+- **Named accounts** - sign in with a password and optional authenticator. Vault Admins choose what each account and visitors can do.
 - **Agent-friendly** — raw markdown and files over plain HTTP (see below).
 
 ## Versioned note backups
@@ -90,7 +90,8 @@ for environment pins, status, ownership/recovery and text/durability limits.
 This development tree uses [v3 layered configuration](docs/configuration.md).
 v3 is not released. Build this checkout before using the v3 examples below;
 do not use a published `latest` image with this configuration. The current
-runtime serves only `globnotes` and requires an existing notes directory.
+runtime serves only `globnotes` and requires an existing notes directory. For a
+persistent deployment, mount both notes and [metadata](#v3-keep-application-state-outside-your-notes).
 
 ```bash
 docker build -t globnotes:v3-dev .
@@ -101,7 +102,13 @@ docker run -d \
   globnotes:v3-dev
 ```
 
-Open `http://localhost:8080` and complete the first-run setup: create a password, choose read-only (browse and search, no editing), or disable auth entirely (trusted networks only).
+On a fresh install, open `http://localhost:8080`. The setup screen creates your
+account as vault Admin and lets you choose what **Everybody else** can do: View
+(the default), Edit or No access. You can also add an authenticator on this
+screen. Finish setup before making the site available to others. To skip setup,
+[configure the first account](docs/configuration.md#first-account-configuration)
+before startup, then grant it Admin offline. For an existing install, read
+[MIGRATION.md](MIGRATION.md) first.
 
 Or with docker compose from this checkout (create `./notes` first and run
 `docker compose up -d --build`):
@@ -134,7 +141,7 @@ Released images are published to [Docker Hub](https://hub.docker.com/r/alexindig
 (`alexindigo/globnotes`) and [GHCR](https://github.com/alexindigo/globnotes/pkgs/container/globnotes)
 (`ghcr.io/alexindigo/globnotes`) with the same tags and content. For v2, select
 `:v2` (or `:2`) and follow the README/configuration shipped with that release,
-not the v3 examples on this page. An exact tag such as `:2.5.1` pins a release.
+not the v3 examples on this page. An exact tag such as `:2.6.1` pins a release.
 
 `latest` follows the numerically highest stable major. Once v3 ships, a later
 v2 release updates `2` and `v2` without moving `latest` back. See
@@ -175,17 +182,18 @@ container path; the directory name is not special.
 | # | Content | Host location in this example |
 |---|---|---|
 | 1 | Markdown notes and attachments | `/srv/notes/` |
-| 2 | Saved setup/access and vault settings | `/srv/appdata/globnotes/globnotes/config.json`, `config.toml` |
+| 2 | Vault access and settings | `/srv/appdata/globnotes/globnotes/access.json`, `config.toml` |
 | 3 | Search index and SQLite companion files | `/srv/appdata/globnotes/globnotes/index.sqlite`, `index.sqlite-wal`, `index.sqlite-shm` |
 | 4 | Custom branding files | `/srv/appdata/globnotes/globnotes/brand/` |
 | 5 | Custom plugins and plugin policy | `/srv/appdata/globnotes/globnotes/plugins/`, `plugins.json` |
+| 6 | Instance accounts, session signing and vault binding | `/srv/appdata/globnotes/_/accounts.json`, `sessions.json`, `single-vault.json` |
 
 The value **is the metadata base**: `/state` means
 `/state/globnotes/config.toml`, not `/state/config.toml`. State remains grouped
 together; this setting does not provide independent directories for config and
 the database. Keep it on a persistent mount so container recreation preserves
-your settings. Environment-provided settings retain precedence over saved setup
-choices.
+your accounts and settings. Deployment configuration can pin individual
+settings or name a server-set vault Admin.
 
 Outside Docker, set `GLOBNOTES_GLOBNOTES_PATH` to the actual notes directory and
 `GLOBNOTES__METADATA_PATH` to the actual metadata base. There is no
@@ -193,7 +201,7 @@ container-path translation in a native deployment.
 
 The application user needs access to both directories and write permission for
 state and any notes it edits. Container startup only adjusts ownership of the
-selected state directory; it does not change ownership of the notes tree. Use
+selected metadata directories; it does not chown the notes tree. Use
 `PUID`/`PGID` when you need to select the application user's IDs explicitly.
 
 #### Moving an existing installation
@@ -204,16 +212,15 @@ it contains saved access configuration and other persistent application data.
 
 | Step | Action |
 |---|---|
-| 1 | Stop globnotes before transferring state, so SQLite and configuration files are not changing during the copy. Back up the existing `.globnotes` directory. |
-| 2 | For a v3 metadata relocation, copy its **entire contents**, including hidden files and SQLite companions, into an empty per-vault destination such as `/srv/appdata/globnotes/globnotes/`. Do not merge installations. v2 importing is separate future work, not a boot conversion. |
+| 1 | Stop globnotes before transferring state. Back up both the instance and vault metadata directories. |
+| 2 | For a v3 metadata relocation, copy both directories in full, including hidden files and SQLite companions. With a separate base, instance metadata goes under `_` and vault metadata under `globnotes`. Do not merge installations or treat a v2 state copy as an import. |
 | 3 | Add the state mount, set `GLOBNOTES__METADATA_PATH` to its container base path, and ensure the application user can access the destination. Restart globnotes. |
 | 4 | Confirm that the existing access configuration, branding, plugins, notes and search are present. Retain the original backup; remove the old vault-local state only after confirming the migration. |
 
-Pointing at an empty state directory without copying the old configuration may
-start the first-run setup wizard again. Startup never issues relocation hints,
-converts old JSON, deletes legacy index files or performs the transfer.
-Treat the state directory and its backups as sensitive: configuration can contain
-authentication and signing material.
+Do not point an existing install at empty state to regain access. It is not a
+recovery or import procedure. Startup does not transfer the state, convert old
+JSON or delete legacy index files. Keep metadata and its backups private: they
+contain credentials and signing material.
 
 **Note backups are separate from core application state.** On versions with the
 Versioned note backups plugin, `GLOBNOTES__METADATA_PATH` does not relocate its backup
@@ -251,7 +258,7 @@ configuration files, credentials or tokens.
 |---|---|
 | Notes | `/dad/recipes/soup` — the whole root space |
 | Vault files | `/dad/assets/broth.jpg` — same tree |
-| App pages | `/_/login`, `/_/new`, `/_/search` |
+| App pages | `/_/setup`, `/_/login`, `/_/account`, `/_/new`, `/_/search` |
 | API, health, swagger | `/_/api/*` |
 | Built assets | `/_/assets/*` |
 
@@ -287,47 +294,39 @@ and invalid types stop startup before service effects. See the complete commente
 | 16 | `GLOBNOTES_GLOBNOTES_BRAND_NAME`, `GLOBNOTES_GLOBNOTES_BRAND_ACCENT` | empty | Per-field branding pins, including explicit empty values |
 | 17 | `GLOBNOTES_CONFIG` | `config/globnotes.toml` | Alternate instance TOML; explicitly missing files fail |
 | 18 | `PUID`, `PGID`, `EXEC_TOOL` | launcher behavior | Retained launcher inputs, never app leaves; notes are not recursively chowned |
+| 19 | `GLOBNOTES__ACCOUNTS_FIRST_LOGIN`, `GLOBNOTES__ACCOUNTS_FIRST_PASSWORD` | empty | Supply both to create the first account without web setup |
+| 20 | `GLOBNOTES_GLOBNOTES_ADMIN` | empty | Optional server-set Admin login; also declare `GLOBNOTES_GLOBNOTES_PATH` or the TOML path |
 
-Old auth/credential/signing/read-only-settings env inputs are removed without
-aliases. Setup/access retain their guarded private records during this local
-transition; instance accounts, Admin permissions, registry and v2 import are
-separate future pieces. See [MIGRATION.md](MIGRATION.md).
+Old login and settings-lock variables are removed, not aliases. See the list in
+[MIGRATION.md](MIGRATION.md#environment-variables).
 
 ### Home network deployment
 
-Public setup makes notes readable and writable to everyone on the network.
-Read-only setup allows browsing without writes. Keep these modes on trusted
-networks; configure `GLOBNOTES__SERVER_ALLOWEDHOSTS` to prevent DNS rebinding.
-The server warns when public/read-only access has no host restriction.
+**Everybody else: Edit** lets anyone who reaches the site read and change notes.
+**View** allows reading but not editing. Choose **No access** for a private vault.
+On a home network, set `GLOBNOTES__SERVER_ALLOWEDHOSTS` to the names or addresses
+you use to reach globnotes to prevent DNS rebinding. The server warns about
+visitor access without a host restriction.
 
-### Access settings
+### Accounts and access
 
-**Settings → Access** updates the existing account in place. Leave the new-password
-field blank to keep the current password hash. Adding an authenticator first
-shows its enrolment QR; credentials and sessions remain unchanged until its new
-code is confirmed. Protected access changes additionally require the current
-password and current authenticator code when already enabled. A committed
-password/2FA change invalidates old sessions and requires sign-in with the
-confirmed credentials. Cancelling enrolment does not reset setup or the account.
-
-The public-access panel's **Read-only settings** locks access/security, branding,
-vault plugin policy/settings and operator permissions while retaining public note
-editing and browser-local theme/keybinding/line-number/debug preferences. It
-defaults off for initial public setup, on for a saved other-mode → public change,
-and remains selectable before saving. Existing public deployments without the
-option retain writable settings. Read-only note access still denies note writes.
-
-Locked public settings cannot unlock themselves through the UI, API or legacy
-setup/reset URL. For this transitional local record, recover by editing
-`read_only_settings` in the metadata directory's private `config.json` and
-restarting. Public/read-only modes provide no management-only login. This bridge
-is not the final v3 identity or import format.
+Sign in with your login and password, then an authenticator code if enabled.
+Use **Settings -> Your account** to change your password or authenticator even
+if you have no vault access. Renewing the same account continues in place;
+switching accounts freezes the page until you select **Reload**. Vault Admins
+use **Settings -> Vault Access** to
+add or create named accounts, assign Admin, Edit, View or No access, and choose
+the fallback for **Everybody else**. A new recipient must replace their
+temporary password before using the vault. See the
+[account guide](docs/accounts-and-access.md) for details and offline recovery.
 
 ## Agent access
 
 MCP clients (Claude Code, Codex CLI, Gemini CLI, opencode, Cursor, VS Code, Zed, Claude Desktop and others) can search, read and edit the vault through the built-in MCP endpoint: see [docs/mcp.md](docs/mcp.md) for each client's setup.
 
-With token auth (or no auth at all), your notes are plain HTTP:
+Use a bearer token from your account, or omit the header to use **Everybody
+else** access (omit any session cookie too). Reads need at least View; writes
+need Edit or Admin:
 
 ```bash
 # Raw markdown
@@ -345,11 +344,9 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 ## Migrating from v2 to v3
 
-v3 is in development on `main`. It is a major release with breaking changes:
-several vaults per instance, accounts with per-vault access, layered configuration
-and new environment variable names. v2 stays available (image tag `2`) and keeps
-receiving fixes. [MIGRATION.md](MIGRATION.md) describes what changes and the upgrade
-steps; it is a draft until v3 is released.
+This version stops if it finds a v2 login or saved public access choice. It
+leaves those files untouched. Stay on v2.6.x until the migration tool ships.
+See [MIGRATION.md](MIGRATION.md) for startup behavior and configuration changes.
 
 ## Plugins
 
@@ -359,10 +356,12 @@ extensions, commands, settings pages and sandboxed HTTP endpoints. The built-ins
 provide the Obsidian-flavored rendering; install your own under
 `<state dir>/plugins/<id>/` (`<vault>/.globnotes` by default).
 
-Open **Settings → Plugins** for inventory, enablement, auto-enable and permission
-review in expandable plugin rows. A plugin's **Open settings** action and its
+Admins open **Settings -> Plugins** for inventory, enablement, auto-enable and
+permission review in expandable plugin rows. A plugin's **Open settings** action and its
 **Plugin settings** navigation entry open its declared pages as tabs; **Manage in
-Plugins** returns to its expanded row. Vault policy owns server, browser and editor activation across browsers.
+Plugins** returns to its expanded row. These pages are for Admins; anyone who
+can use an enabled browser or editor plugin can read its runtime settings values.
+Vault policy owns server, browser and editor activation across browsers.
 Pending or postponed access requests also appear under **Needs attention** at the
 top of Settings navigation. Those entries open a decision layer over the current
 page, preserving its tab and drafts without triggering page departure.
@@ -394,7 +393,7 @@ Keyboard shortcuts are a **switchable layer** — **Settings → Keybindings** s
 
 ## Branding
 
-**Settings -> Branding** sets the name, accent and logo/icon. Name and accent
+Admins use **Settings -> Branding** to set the name, accent and logo/icon. Name and accent
 live in vault `config.toml`; image files live in `brand/` beside it. Metadata
 relocation uses `GLOBNOTES__METADATA_PATH`, including the per-vault directory.
 

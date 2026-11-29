@@ -33,50 +33,81 @@ path of a vault named `metadata`, never the instance metadata path. It is not an
 alias for `GLOBNOTES__METADATA_PATH`. The current single-vault runtime rejects
 unsupported declarations instead of treating old instance spellings as aliases.
 
-Declare an external path and optional admin login together:
+Declare the served vault's path and optional Admin login together:
 
 ```toml
-[vaults.entries.family]
-path = "/srv/family"
+[vaults.entries.globnotes]
+path = "/srv/notes"
 admin = "alex"
 ```
 
-The env equivalents are `GLOBNOTES_FAMILY_PATH` and `GLOBNOTES_FAMILY_ADMIN`.
-Declarations merge by name and leaf. An omitted/empty admin is valid and grants
-no configured administrator; this loader does not create accounts or grants.
-The shipped `vaults.entrydefaults` is a template, not an operator setting.
+The env equivalents are `GLOBNOTES_GLOBNOTES_PATH` and `GLOBNOTES_GLOBNOTES_ADMIN`.
+Set a path even if it is the default when declaring an Admin. This setting does
+not create the account. It gives Admin access when the matching login exists,
+and remains pending until then. Vault Access shows it as **Admin, Set by server**.
+Removing the Admin setting removes only the server-set grant; saved grants and the
+Everybody else fallback are unchanged. The shipped `vaults.entrydefaults` is a
+template, not an operator setting.
 
 Without relocation, instance data is `<base>/.globnotes/` and each vault's data
 is `<notes>/.globnotes/`. With `GLOBNOTES__METADATA_PATH=/etc/globnotes`, instance
 data is `/etc/globnotes/_/` and vault data `/etc/globnotes/<name>/`. There is no
 per-vault `_INDEX` alias. The loader calculates paths and validates all supplied
-scopes, never discovers folders, creates vaults or moves state. The future registry
-supplies persisted scopes alongside declarations; declaring one external vault
-does not erase saved vaults. Unavailable paths are not silently created.
+scopes, never discovers folders, creates vaults or moves state. Unavailable notes
+paths are not silently created.
 
 Plugin deployment settings remain addressed JSON under `plugins.settings`, not
 arbitrary TOML plugin tables. Installed plugin schemas still own address/field
-validation before workers start. Credentials and ACLs are not vault TOML leaves.
+validation before workers start. Account credentials and saved access lists are
+not vault TOML leaves.
+
+## First-account configuration
+
+To create the first account before serving requests, use both
+`GLOBNOTES__ACCOUNTS_FIRST_LOGIN` and `GLOBNOTES__ACCOUNTS_FIRST_PASSWORD`, or set
+the two leaves in the instance config:
+
+```toml
+[accounts.first]
+login = "alex"
+password = "REPLACE WITH YOUR PASSWORD"
+```
+
+Set both values or neither; spaces in the password are kept. On first startup,
+globnotes creates the account without an implicit vault grant. Stop the server,
+run the [offline command](accounts-and-access.md#offline-commands)
+`vault grant-admin --vault globnotes --login alex`, then restart and sign in.
+Set **Everybody else** in **Vault Access**. To add an authenticator, open
+**Your account**.
+
+Protect these values and remove them from the file or environment after use.
+On an initialized instance, they do not reset credentials or add another
+account. A partially completed seed may resume with the same settings; corrupt
+or legacy identity state is not overwritten.
+See [Accounts and vault access](accounts-and-access.md) for setup and recovery.
 
 ## Persistence boundary
 
 `BoundFileStore` provides checked replacement for both JSON callers and the
 vault TOML owner. File/directory symlinks retain their identities.
-Writes check target access, preserve ownership/mode and sync a sibling temporary
-file. Bound-file identity and bytes are rechecked immediately before an atomic
+Writes check target access, preserve ownership/mode and sync a temporary file.
+Identity writes stage these files in a per-instance directory under
+`.identity-scratch` in each metadata root. Startup cleans up that instance's
+leftover temporary files after a crash, after settling any recorded transaction.
+Other writes can stage next to the destination. Bound-file identity and bytes
+are rechecked immediately before an atomic
 rename; a detected change causes a conflict. The check and rename are separate
 operations: a concurrent external edit in that short window can still be
 overwritten. Owners serialize their own writes; only the owner parses policy
 and publishes updated state at successful link or replacement. Later directory
-sync or temporary-file cleanup failures are logged as secret-free durability
-warnings and exposed through config diagnostics, not as failed operations.
+sync or temporary-file cleanup failures in vault settings saves are logged as
+secret-free durability warnings and exposed through config diagnostics, not
+as failed operations.
 
 ### Owned state-root permissions and durability
 
 The configured instance and vault metadata roots are the durability boundaries.
-Startup currently opens and syncs only the active vault metadata root before
-serving requests. The instance path is resolved, but its storage is not yet active;
-instance storage joins startup preflight when activated. The server user needs
+Startup prepares both before serving requests. The server user needs
 read and search (`r+x`) permission on active roots and their owned directories,
 plus write permission wherever it creates or replaces entries. Failure to prepare
 an active root is a startup operator error naming the directory and required
@@ -109,10 +140,10 @@ existing owners; effective pins are never copied into those files.
 ```toml
 [plugins]
 autoenable = false
-settings = '{"backups":{"preferences":{"location":"/backups"}}}'
+settings = '{"globnotes-backup":{"backup":{"basePath":"/srv/backups"}}}'
 ```
 
-For vault `family`, `GLOBNOTES_FAMILY_PLUGINS_SETTINGS` replaces that addressed
+For vault `globnotes`, `GLOBNOTES_GLOBNOTES_PLUGINS_SETTINGS` replaces that addressed
 JSON leaf (including an explicit `{}`). Installed manifests validate plugin,
 page, field and value before any Worker starts, even for inactive plugins.
 Settings provenance distinguishes `toml` from `environment` and marks only pinned
@@ -131,9 +162,9 @@ facade keeps authentication separate.
 
 Index pacing, directory-cache TTL and hub scan interval are configured in seconds;
 the configuration boundary converts them once to milliseconds for their consumers.
-Session days become JWT expiry seconds at that boundary. Render workers remain per
-vault, so total worker count grows with vault count. Services receive snapshots,
-not live environment lookups. Runtime images include the shipped defaults.
+`GLOBNOTES__SESSIONS_EXPIRYDAYS` sets session lifetime in days (default 30).
+Services receive snapshots, not live environment lookups. Runtime images include
+the shipped defaults.
 
 `VaultConfigStore` saves partial vault TOML through this boundary.
 App writes preserve omitted leaves and explicit empty values, and cannot replace
@@ -146,11 +177,10 @@ owners, not to a second app-saved TOML copy. Branding images remain in `brand/`.
 
 ## Current single-vault startup
 
-This phase serves only the vault named `globnotes`, declared with
+This version serves only the vault named `globnotes`, declared with
 `GLOBNOTES_GLOBNOTES_PATH` or `[vaults.entries.globnotes]`, otherwise at
 `<vaults.basepath>/globnotes` (default `/data/globnotes`). The notes folder must
-already exist. Other names or multiple declarations require the future registry
-piece and fail explicitly; they are not silently reduced to the first vault.
+already exist. Other names or multiple declarations are rejected.
 
 Version, all configuration scopes and installed plugin pins validate before
 metadata parents are prepared by the bound-file owner and services start.
@@ -159,11 +189,7 @@ retains PUID/PGID/non-root handling. Health uses the same nonsecret shell projec
 for address, port, prefix and allowed Host header. It does not write configuration
 or export resolved values as environment overrides.
 
-Startup never converts `config.json` to TOML, relocates metadata, deletes old index
-files or logs relocation commands. Operator relocation is separate from the future
-v2 import tool. Setup/access still use the guarded private JSON record as a local
-transition bridge; this is not the final v3 import format or an Admin/ACL system.
-Auth mode, credentials, signing keys and read-only-settings environment inputs are
-retired without replacements. Use setup/access for those existing workflows.
-`LOGLEVEL` is ignored; use `GLOBNOTES__LOG_LEVEL`. See [MIGRATION](../MIGRATION.md)
-for the full old-to-new inventory.
+Startup does not convert `config.json` to TOML, relocate metadata or delete legacy
+index files. Old login, signing-key and settings-lock environment variables are
+removed, not aliases. `LOGLEVEL` is ignored; use `GLOBNOTES__LOG_LEVEL`. See
+[MIGRATION.md](../MIGRATION.md) for legacy startup refusal and the variable list.

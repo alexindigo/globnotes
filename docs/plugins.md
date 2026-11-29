@@ -133,12 +133,11 @@ inventory/enablement for every browser of the vault; legacy per-browser
 switches in localStorage remain old preferences only and are never promoted
 into vault policy.
 
-In public access, **Read-only settings** can lock these vault-owned controls and
-operator approvals while leaving note editing and local theme/keybinding/editor
-preferences available. Existing workflow owners, private data and request
-publications retain their normal authority. Locked settings cannot unlock
-themselves in the UI/API; deployment configuration owns recovery. Read-only note
-access remains a separate policy that also prohibits note writes.
+Vault Admins manage these controls, plugin Settings pages and approvals. Anyone
+who can use an enabled browser or editor plugin can read its runtime settings
+values. Non-Admins get the same 403 from the settings API for any plugin outside
+their view. Browser-local preferences do not require Admin. Plugin calls from
+the browser still need the caller's own vault access in addition to plugin grants.
 
 Vault disable retires render owners and service admission before asynchronous
 cleanup. Explicit re-enable rediscovers installed server code and can create
@@ -227,10 +226,11 @@ through the hub". Driver instances have no direct vault filesystem access; each
 has its own sandboxed Worker, configuration and write-only keys. Network consent
 is still per plugin and is managed in that plugin's expanded row.
 
-Open **Settings -> Sync**, choose **Add**, select an enabled sync plugin and name
+As an Admin, open **Settings -> Sync**, choose **Add**, select an enabled sync plugin and name
 the instance. New instances are off. Review its settings, save its keys and switch
 it on. Multiple instances of one plugin are independent peers. Sync now requests
-a full cycle; Off/Starting/Active/Locked/Failed/Paused describe its current state.
+a full cycle. A connection is Off or runs in the background, showing Active when
+healthy. Visitor access does not pause it.
 Plain local-domain HTTP supports the entire workflow. The memory-remote driver
 lives only in test fixtures. The shipped Remotely Save plugin connects existing
 S3-compatible or WebDAV stores; see its [setup and compatibility guide](../plugins/globnotes-remotely-save/README.md).

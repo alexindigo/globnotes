@@ -11,11 +11,12 @@ plus the serial timing tests.
 
 ## The devcontainer
 
-Layered configuration acceptance uses the existing server/client and native owners:
+Layered configuration and account startup acceptance use the existing server and
+native test owners:
 
 ```sh
-GLOBNOTES_CONTAINER_ENGINE=podman .devcontainer/run.sh -- deno test --unstable-worker-options --allow-read --allow-write --allow-env --allow-run --allow-net tests/config_acceptance_test.ts
-GLOBNOTES_CONTAINER_ENGINE=podman .devcontainer/run.sh --browser -- bash -lc 'set -euo pipefail; deno task build:client; GLOBNOTES_E2E_CASES=layered-config-native,setup-wizard GLOBNOTES_E2E_ARTIFACTS=/artifacts/native bash client/tests/e2e/run.sh'
+GLOBNOTES_CONTAINER_ENGINE=podman .devcontainer/run.sh -- deno test --unstable-worker-options --allow-read --allow-write --allow-env --allow-run --allow-net tests/config_acceptance_test.ts tests/identity_instance_startup_test.ts
+GLOBNOTES_CONTAINER_ENGINE=podman .devcontainer/run.sh --browser -- bash -c 'set -euo pipefail; deno task build:client; GLOBNOTES_E2E_CASES=layered-config-native,identity-session-native GLOBNOTES_E2E_ARTIFACTS=/artifacts/native bash client/tests/e2e/run.sh'
 ```
 
 Inspect `native/suite.json`, child `.exit.json` records and the layered case's
@@ -955,7 +956,7 @@ authenticated HTTP `memory_remote.ts`: random write ETags, pages, conditions,
 faults, held reads and commit-then-lost replies. It observes disk, API consumers,
 endpoint objects and metadata across convergence, five-cycle no-echo, locked and
 incomplete discovery, empty/held decisions, conditional conflicts, epoch reset,
-process restart during reads, permissions, plugin disable/read-only mode, bounds
+process restart during reads, permissions, plugin disable, bounds
 and secret privacy. No fixture driver ships under `plugins/`.
 
 `hub_driver_native_acceptance_test.ts` composes the actual supervisor, Workers,
@@ -978,9 +979,9 @@ does not await or delay production startup. P11 owns typed atomic snapshots,
 watcher cancellation and the final exit read. P03 owns preparation and cleanup
 before any new handle escapes. `driver_phase_ownership_test.ts` holds discovery
 while HTTP serves Starting, then checks the same cycle's Active state and
-imported bytes; it also exercises Paused, missing/wrong state, replacement,
-exit/cancel and the unchanged native heartbeat deadline. The read-only restart
-pilot awaits Paused before its immediate assertion.
+imported bytes. Isolated tests cover missing or wrong terminal states,
+replacement, exit/cancel and the native heartbeat deadline. Visitor access
+does not control whether production sync is Active or Off.
 
 Overlapping restarts queue the complete close/boot/bind sequence; each caller
 gets its own serialized replacement. Records carry a per-child sequence so a
