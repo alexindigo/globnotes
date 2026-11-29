@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { assertEquals, assertThrows } from "@std/assert";
-import { identityFixture } from "./helpers/identity.ts";
+import { identityFixture, identityScratch } from "./helpers/identity.ts";
 import { transactionContext } from "./helpers/identity_transaction.ts";
 import { PublicationSetUnavailable } from "../server/config/publication_outcome.ts";
 
@@ -25,7 +25,7 @@ for (const role of ["accounts", "access"] as const) {
           ? [".identity-scratch", "accounts.json", "vault"]
           : [".identity-scratch", "vault"],
       );
-      assertEquals([...Deno.readDirSync(`${root}/.identity-scratch`)], []);
+      assertEquals([...Deno.readDirSync(identityScratch(root))], []);
       assertEquals(
         [...Deno.readDirSync(`${root}/vault`)].map((e) => e.name).sort(),
         role === "access"
@@ -33,7 +33,7 @@ for (const role of ["accounts", "access"] as const) {
           : [".identity-scratch"],
       );
       assertEquals(
-        [...Deno.readDirSync(`${root}/vault/.identity-scratch`)],
+        [...Deno.readDirSync(identityScratch(`${root}/vault`, root))],
         [],
       );
     }));

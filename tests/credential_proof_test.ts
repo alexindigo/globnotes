@@ -20,7 +20,11 @@ import {
   importFixtureAccount,
   recoveryForRoot,
 } from "./helpers/account_preparation.ts";
-import { storedLogin, storedState } from "./helpers/identity.ts";
+import {
+  isIdentityCandidate,
+  storedLogin,
+  storedState,
+} from "./helpers/identity.ts";
 import type {
   CredentialOptions,
   LoginClaim,
@@ -298,7 +302,7 @@ Deno.test("sign-in proof: storage validation retirement cannot spend the code af
     let staged = false;
     Deno.readTextFileSync = (file) => {
       const value = read(file);
-      if (String(file).startsWith(`${root}/.identity-scratch/.config-`)) {
+      if (isIdentityCandidate(file, root)) {
         staged = true;
         accounts.retireCredentials();
       }

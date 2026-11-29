@@ -19,6 +19,7 @@ import {
   ACCOUNT_B,
   identityAccount,
   identityFixture,
+  isIdentityCandidate,
   VAULT_A,
 } from "./helpers/identity.ts";
 Deno.test("credential directory: every public query and snapshot is redacted and immutable", () =>
@@ -87,7 +88,7 @@ Deno.test("credential import: recovery lock remains a parent through the actual 
     let staged = false;
     Deno.readTextFileSync = (file) => {
       const value = read(file);
-      if (String(file).startsWith(`${root}/.identity-scratch/.config-`)) {
+      if (isIdentityCandidate(file, root)) {
         staged = true;
         owner.close();
       }

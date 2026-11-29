@@ -24,6 +24,7 @@ const f = transactionContext(root, undefined, (point) => {
       : stagedIdentityFile(
         phase === "cleanup-access" ? `${root}/vault` : root,
         phase === "cleanup-access" ? "grants" : "accounts",
+        root,
       );
     Deno.removeSync = (path, options) => {
       if (String(path) === fileToFail) {

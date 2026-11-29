@@ -14,6 +14,7 @@ export const ACCOUNT_B = "00000000-0000-4000-8000-000000000002";
 export const VAULT_A = "00000000-0000-4000-8000-000000000003";
 export const VAULT_B = "00000000-0000-4000-8000-000000000004";
 export const UPDATE = "00000000-0000-4000-8000-000000000005";
+export { identityScratch, isIdentityCandidate } from "./identity_scratch.ts";
 export function identityAccount(changes: Partial<Account> = {}): Account {
   return {
     id: ACCOUNT_A,

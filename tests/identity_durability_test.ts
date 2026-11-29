@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { assertEquals, assertStrictEquals, assertThrows } from "@std/assert";
 import { dirname } from "@std/path";
-import { identityFixture } from "./helpers/identity.ts";
+import { identityFixture, identityScratch } from "./helpers/identity.ts";
 import { transactionContext } from "./helpers/identity_transaction.ts";
 import { observeDurability } from "./helpers/durability.ts";
 import { IdentityTransactionUnavailable } from "../server/auth/transaction.ts";
@@ -326,8 +326,8 @@ Deno.test("identity transaction durability: every published file is synced befor
     const f = transactionContext(root, scope);
     const stage = await f.prepareStage();
     const vault = `${root}/vault`,
-      scratch = `${root}/.identity-scratch`,
-      aclScratch = `${vault}/.identity-scratch`,
+      scratch = identityScratch(root),
+      aclScratch = identityScratch(vault, root),
       journal = `${root}/identity-transaction.json`;
     observeDurability((events) => {
       const staged = stage();
@@ -347,21 +347,31 @@ Deno.test("identity transaction durability: every published file is synced befor
       assertEquals(events, [
         { kind: "directory", file: vault },
         { kind: "directory", file: vault },
+        { kind: "directory", file: dirname(scratch) },
+        { kind: "directory", file: root },
         { kind: "file", file: access },
         { kind: "directory", file: aclScratch },
+        { kind: "directory", file: dirname(aclScratch) },
         { kind: "directory", file: vault },
         { kind: "directory", file: root },
         { kind: "directory", file: root },
+        { kind: "directory", file: dirname(scratch) },
+        { kind: "directory", file: root },
         { kind: "file", file: accounts },
         { kind: "directory", file: scratch },
+        { kind: "directory", file: dirname(scratch) },
         { kind: "directory", file: root },
         { kind: "directory", file: root },
+        { kind: "directory", file: root },
+        { kind: "directory", file: dirname(scratch) },
         { kind: "directory", file: root },
         { kind: "file", file: prepared },
         { kind: "link", file: journal, source: prepared },
         { kind: "directory", file: scratch },
         { kind: "directory", file: root },
         { kind: "directory", file: root },
+        { kind: "directory", file: root },
+        { kind: "directory", file: dirname(scratch) },
         { kind: "directory", file: root },
         { kind: "file", file: decided },
         { kind: "rename", file: journal, source: decided },

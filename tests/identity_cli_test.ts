@@ -21,6 +21,7 @@ import { createOperationLease } from "../server/operation_lease.ts";
 import {
   identityAccount,
   identityFixture,
+  identityScratch,
   storedAccount,
   UPDATE,
   VAULT_A,
@@ -672,7 +673,7 @@ Deno.test("identity CLI: recover the decided configured-root pair before admitti
       [".identity-scratch", "accounts.json", "identity.lock", "sessions.json"],
     );
     assertEquals(
-      [...Deno.readDirSync(`${f.paths.instance}/.identity-scratch`)],
+      [...Deno.readDirSync(identityScratch(f.paths.instance))],
       [],
     );
   }));

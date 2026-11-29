@@ -17,6 +17,7 @@ import {
   ACCOUNT_B,
   identityAccount,
   identityFixture as fixture,
+  identityScratch,
   UPDATE,
 } from "./helpers/identity.ts";
 import { observeDurability as observe } from "./helpers/durability.ts";
@@ -105,13 +106,15 @@ for (const fresh of [false, true]) {
       observe((events) => {
         repo.credentials.publishPreparedAccount(second.prepared);
         const next = events;
-        const publication = next.findIndex((e) => e.kind === "link");
+        const publication = next.findIndex((e) =>
+          e.kind === "link" && e.file === `${directory}/accounts.json`
+        );
         assert(publication >= 0);
         assertEquals(
           next.slice(publication + 1).filter((e) => e.kind === "directory").map(
             (e) => e.file,
           ),
-          [`${directory}/.identity-scratch`, ...chain(directory)],
+          [identityScratch(directory), ...chain(directory)],
         );
       });
       assertEquals(repo.initialized, true);

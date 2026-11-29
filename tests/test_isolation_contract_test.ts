@@ -250,7 +250,7 @@ const STATE_WRITES_ALLOWED: NonNullable<Rule["allowed"]> = [
   },
   {
     file: "server/config/file_store.ts",
-    line: "Deno.mkdirSync(directory.location, { mode: 0o700 });",
+    line: "Deno.mkdirSync(directory, { mode: 0o700 });",
     reason:
       "create the private instance staging directory for identity records",
   },

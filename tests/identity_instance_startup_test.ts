@@ -219,6 +219,56 @@ Deno.test("instance startup: fresh preparation binds one target without creating
     assertEquals(next.binding, instance.binding);
   }));
 
+Deno.test("instance startup: a shared vault retains the other instance's staged ACL", () =>
+  identityFixture(async (root, scope) => {
+    const vault = `${root}/notes`;
+    Deno.mkdirSync(vault);
+    const settings = (name: string) =>
+      new GlobalConfig(testEnvironment({
+        GLOBNOTES__VAULTS_BASEPATH: `${root}/${name}`,
+        GLOBNOTES_GLOBNOTES_PATH: vault,
+        fixtureStatePath: `${vault}/.globnotes`,
+      }));
+    const a = settings("a"), b = settings("b");
+    const first = await opened(scope, a);
+    first.acl.prepareParents();
+    const prepared = await prepareFixtureInitialAccount(
+      first.accounts,
+      first.lifetime,
+      { login: "alice", password: "private", updateId: UPDATE },
+    );
+    const group = first.transaction.prepareInitial(
+      prepared,
+      "view",
+      first.acl.capture(),
+      first.lifetime,
+      UPDATE,
+    );
+    scope.defer(() => group.discard());
+    const firstRoot = a.resolved.instancePath,
+      secondRoot = b.resolved.instancePath;
+    const file = stagedIdentityFile(a.statePath, "grants", firstRoot);
+    const before = [present(file), Deno.statSync(file).ino];
+    const second = await opened(scope, b);
+    second.acl.prepareParents();
+    const own = [secondRoot, b.statePath].map((directory) =>
+      `${transactionScratch(directory, secondRoot)}/.config-${createUuid()}`
+    );
+    assertEquals(
+      transactionScratch(b.statePath, firstRoot) ===
+        transactionScratch(b.statePath, secondRoot),
+      false,
+    );
+    for (const orphan of own) Deno.writeTextFileSync(orphan, "orphan");
+    await second.close();
+    await opened(scope, b);
+    assertEquals(own.map(present), [null, null]);
+    assertEquals(
+      [present(file), present(file) && Deno.statSync(file).ino],
+      before,
+    );
+  }));
+
 for (const declared of [false, true]) {
   Deno.test(`instance startup: configured account signs in normally, with only explicit Admin declaration (${declared})`, () =>
     identityFixture(async (root, scope) => {
@@ -721,7 +771,11 @@ Deno.test("instance startup: a live close failure hands an unjournaled discard t
           try {
             Deno.linkSync = (from, to) => {
               if (to === journal) {
-                candidate = stagedIdentityFile(config.statePath, "grants");
+                candidate = stagedIdentityFile(
+                  config.statePath,
+                  "grants",
+                  instanceDirectory,
+                );
                 throw new Error("prepared journal publication refused");
               }
               link(from, to);
@@ -792,7 +846,7 @@ Deno.test("instance startup: recovery of an abandoned staged group releases cand
     const rootPath = config.resolved.instancePath;
     const candidates = () =>
       [rootPath, config.statePath].flatMap((root) => {
-        const scratch = transactionScratch(root);
+        const scratch = transactionScratch(root, rootPath);
         return [...Deno.readDirSync(scratch)].map((entry) =>
           `${scratch}/${entry.name}`
         );
@@ -825,7 +879,11 @@ Deno.test("instance startup: recovery of an abandoned staged group releases cand
       "Identity publication requires recovery; no partial state is available.",
     );
     const accountCandidate = stagedIdentityFile(rootPath, "accounts");
-    const accessCandidate = stagedIdentityFile(config.statePath, "grants");
+    const accessCandidate = stagedIdentityFile(
+      config.statePath,
+      "grants",
+      rootPath,
+    );
     const physicalAccessCandidate = Deno.realPathSync(accessCandidate);
     const remove = Deno.removeSync;
     const refusal = new Error("staged access candidate could not be removed");

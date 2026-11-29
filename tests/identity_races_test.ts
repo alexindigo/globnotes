@@ -34,6 +34,7 @@ import {
 } from "./helpers/identity_crash_protocol.ts";
 import { fixtureSignIn } from "./helpers/boot.ts";
 import { signedInScenario } from "./helpers/fixture_scenarios.ts";
+import { identityScratch } from "./helpers/identity_scratch.ts";
 import {
   accountServerFixture,
   completePassword,
@@ -307,7 +308,7 @@ async function assertInterruptedFiles(
   let futureAcl;
   for (const [index, file] of files.entries()) {
     const entry = journal?.participants[index];
-    const scratch = join(dirname(file), ".identity-scratch");
+    const scratch = identityScratch(dirname(file), f.paths.instance);
     const expectedCandidate = !installed[index] &&
       !(index === 1 && phase === "staged-access");
     const owned = await candidates(scratch);
@@ -476,7 +477,7 @@ for (const mode of ["setup", "provision"] as const) {
           }
           assertEquals(
             await Promise.all([f.paths.vault, f.paths.instance].map(
-              (root) => candidates(join(root, ".identity-scratch")),
+              (root) => candidates(identityScratch(root, f.paths.instance)),
             )),
             [[], []],
           );

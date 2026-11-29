@@ -117,9 +117,7 @@ export function openIdentityTransaction(
     new BoundFileStore(join(accounts.root, "identity-transaction.json"))
       .capture().raw;
   if (raw === null) {
-    for (const root of new Set([accounts.root, resolve(vaultRoot)])) {
-      discardIdentityScratch(root, offline.assertCurrent);
-    }
+    discardIdentityScratch(accounts.root, vaultRoot, offline.assertCurrent);
     return undefined;
   }
   let value: unknown;

@@ -246,10 +246,21 @@ function configBinding(configured: string): StoredConfigSnapshot["binding"] {
 // Owned by the configured record directory, not by a file-link destination.
 const scratchName = ".identity-scratch";
 const candidateName = /^\.config-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const scratchId = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-function identityScratch(root: string) {
-  const directory = path.join(physicalStateRoot(root), scratchName);
-  const node = configNode(directory);
+function scratchDirectory(directory: string, create = false) {
+  let node = configNode(directory);
+  if (!node.identity && create) {
+    try {
+      Deno.mkdirSync(directory, { mode: 0o700 });
+    } catch (error) {
+      // Instances can initialize the shared parent concurrently.
+      if (!(error instanceof Deno.errors.AlreadyExists)) throw error;
+    }
+    node = configNode(directory);
+    if (!node.identity) throw new StoredConfigConflict();
+    syncStoredDirectory(path.dirname(directory));
+  }
   if (
     node.identity && (node.identity.kind !== "directory" ||
       (node.identity.mode !== null && (node.identity.mode & 0o077) !== 0))
@@ -257,34 +268,94 @@ function identityScratch(root: string) {
   return node;
 }
 
+const scratchParent = (root: string) =>
+  path.join(physicalStateRoot(root), scratchName);
+
+/** The vault ID may be adopted by two instances and their configured paths may
+ * spell the same thing on different hosts. Keep the scratch ID with the instance
+ * metadata under its own root. Publish it once, durably, before staging any
+ * journal or credential candidate. The marker itself is not secret. */
+function scratchOwner(root: string, create = false) {
+  const parent = scratchDirectory(scratchParent(root), create);
+  if (!parent.identity) return;
+  const filename = path.join(parent.location, "owner");
+  const store = new BoundFileStore(filename, physicalStateRoot(root));
+  const capture = () => {
+    const marker = configNode(filename).identity;
+    if (marker && marker.kind !== "file") throw new StoredConfigConflict();
+    const saved = store.capture();
+    if (saved.binding.target !== filename) throw new StoredConfigConflict();
+    return saved;
+  };
+  let saved = capture();
+  if (saved.raw === null && create) {
+    try {
+      store.replace(createUuid(), saved);
+    } catch (error) {
+      if (
+        !(error instanceof Deno.errors.AlreadyExists) &&
+        !(error instanceof StoredConfigConflict)
+      ) throw error;
+    }
+    saved = capture();
+  }
+  if (saved.raw === null && !create) return;
+  if (saved.raw === null || !scratchId.test(saved.raw)) {
+    throw new StoredConfigConflict();
+  }
+  // A previous owner may have published the marker but failed its final sync.
+  if (create) {
+    syncStoredDirectory(parent.location, path.dirname(parent.location));
+  }
+  return { id: saved.raw, assertCurrent: () => store.assertUnchanged(saved) };
+}
+
+function identityScratch(root: string, id: string, create = false) {
+  const parent = scratchDirectory(scratchParent(root), create);
+  const location = path.join(parent.location, id);
+  return parent.identity
+    ? scratchDirectory(location, create)
+    : { location, identity: null };
+}
+
 /** Caller proves the exclusive instance lock and absence of live/journaled
- * candidates. Never traverse a link or sweep any ordinary staging directory. */
+ * candidates for this instance. Never enumerate sibling namespaces or follow
+ * links within the scratch tree. */
 export function discardIdentityScratch(
-  root: string,
+  instanceRoot: string,
+  vaultRoot: string,
   assertCurrent: () => void,
 ): void {
   assertCurrent();
-  const { location, identity } = identityScratch(root);
-  if (!identity) return;
-  const entries = [...Deno.readDirSync(location)];
-  if (
-    entries.some((entry) => !entry.isFile || !candidateName.test(entry.name))
+  const owner = scratchOwner(instanceRoot);
+  if (!owner) return;
+  for (
+    const root of new Set([instanceRoot, vaultRoot].map(physicalStateRoot))
   ) {
-    throw new StoredConfigConflict();
-  }
-  for (const { name } of entries) {
-    assertCurrent();
+    const { location, identity } = identityScratch(root, owner.id);
+    if (!identity) continue;
+    const entries = [...Deno.readDirSync(location)];
     if (
-      JSON.stringify(configNode(location).identity) !== JSON.stringify(identity)
+      entries.some((entry) => !entry.isFile || !candidateName.test(entry.name))
     ) {
       throw new StoredConfigConflict();
     }
-    Deno.removeSync(path.join(location, name));
+    const assertScratch = () => {
+      assertCurrent();
+      owner.assertCurrent();
+      const current = identityScratch(root, owner.id);
+      if (JSON.stringify(current.identity) !== JSON.stringify(identity)) {
+        throw new StoredConfigConflict();
+      }
+    };
+    for (const { name } of entries) {
+      assertScratch();
+      Deno.removeSync(path.join(location, name));
+    }
+    // Also confirm an empty directory after a previous failed sync.
+    assertScratch();
+    syncStoredDirectory(location);
   }
-  // Also confirm an empty directory: a prior owner's sync could have failed
-  // after removing the last entry.
-  assertCurrent();
-  syncStoredDirectory(location);
 }
 
 // A destination can have several bound writer instances (including symlink
@@ -532,13 +603,11 @@ export class BoundFileStore {
 
   #stagingDirectory(target: string): string {
     if (this.staging === "adjacent") return path.dirname(target);
-    const directory = identityScratch(this.root);
-    if (below(directory.location, target)) throw new StoredConfigConflict();
-    if (!directory.identity) {
-      Deno.mkdirSync(directory.location, { mode: 0o700 });
-      syncStoredDirectory(path.dirname(directory.location));
+    if (below(scratchParent(this.root), target)) {
+      throw new StoredConfigConflict();
     }
-    return directory.location;
+    const owner = scratchOwner(this.#recoveryRoot, true)!;
+    return identityScratch(this.root, owner.id, true).location;
   }
 
   #createCandidate(directory: string): CandidateCustody {
@@ -914,9 +983,10 @@ export class BoundFileStore {
       throw new StoredConfigConflict();
     }
     const adjacent = path.join(path.dirname(target), data.candidate);
-    const scratch = this.staging === "identity-scratch"
-      ? identityScratch(this.root)
+    const owner = this.staging === "identity-scratch"
+      ? scratchOwner(this.#recoveryRoot)
       : undefined;
+    const scratch = owner && identityScratch(this.root, owner.id);
     const owned = scratch?.identity &&
       path.join(scratch.location, data.candidate);
     // Older journals used an adjacent alias. It is still checked against the

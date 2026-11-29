@@ -24,7 +24,7 @@ import { createOperationLease } from "../server/operation_lease.ts";
 import { recoveryForRoot } from "./helpers/account_preparation.ts";
 import { heldOperation } from "./helpers/owned_operation.ts";
 import { ownedContenders } from "./helpers/owned_contenders.ts";
-import { VAULT_B } from "./helpers/identity.ts";
+import { identityScratch, VAULT_B } from "./helpers/identity.ts";
 import { signIn } from "./helpers/session_delivery.ts";
 import { bounded } from "./helpers/worker_liveness.ts";
 import {
@@ -665,10 +665,10 @@ for (
     identityWorkflowFixture(async (f, scope) => {
       const input = await request(f), before = bytes(f);
       const acl = f.acl.capture();
-      const scratch = `${f.root}/vault/.identity-scratch`;
       let alias: string | undefined;
       const preparationFailure = new Error("Account preparation refused.");
       const replaceCandidate = () => {
+        const scratch = identityScratch(`${f.root}/vault`, f.root);
         alias = [...Deno.readDirSync(scratch)].map((entry) =>
           `${scratch}/${entry.name}`
         )

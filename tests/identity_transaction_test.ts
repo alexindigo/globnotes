@@ -210,7 +210,7 @@ Deno.test("identity transaction: an issued recovery lease cannot stage or consum
     assertEquals(names(root), [".identity-scratch", "vault"]);
     assertEquals(names(`${root}/vault`), [".identity-scratch"]);
     assertEquals(names(transactionScratch(root)), []);
-    assertEquals(names(transactionScratch(`${root}/vault`)), []);
+    assertEquals(names(transactionScratch(`${root}/vault`, root)), []);
     const staged = stage();
     assertThrows(
       () => f.transaction.commit(staged.meta, staged.parts, lease),
@@ -334,7 +334,7 @@ Deno.test("identity transaction: prepared rejection discards both without public
       ".identity-scratch",
     ]);
     assertEquals(
-      [...Deno.readDirSync(transactionScratch(`${root}/vault`))],
+      [...Deno.readDirSync(transactionScratch(`${root}/vault`, root))],
       [],
     );
   }));
@@ -424,7 +424,7 @@ for (
         );
         assertEquals(names(`${root}/vault`), [".identity-scratch"]);
         assertEquals(
-          names(transactionScratch(`${root}/vault`)),
+          names(transactionScratch(`${root}/vault`, root)),
           phase === "decision-attempt" || phase === "cleanup-access"
             ? [access]
             : [],
@@ -479,7 +479,7 @@ for (
           ],
       );
       assertEquals(names(transactionScratch(root)), []);
-      assertEquals(names(transactionScratch(`${root}/vault`)), []);
+      assertEquals(names(transactionScratch(`${root}/vault`, root)), []);
       if (undecided) {
         assertEquals(names(`${root}/vault`), [".identity-scratch"]);
       }

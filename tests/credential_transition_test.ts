@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { signIn } from "./helpers/session_delivery.ts";
 import { importFixtureAccount } from "./helpers/account_preparation.ts";
-import { storedAccount } from "./helpers/identity.ts";
+import { isIdentityCandidate, storedAccount } from "./helpers/identity.ts";
 import {
   assert,
   assertEquals,
@@ -83,7 +83,7 @@ Deno.test("credential commands: storage validation retirement reaches the actual
     let staged = false;
     Deno.readTextFileSync = (file) => {
       const value = read(file);
-      if (String(file).startsWith(`${f.root}/.identity-scratch/.config-`)) {
+      if (isIdentityCandidate(file, f.root)) {
         staged = true;
         f.retire();
       }
@@ -1280,7 +1280,7 @@ for (const boundary of ["domain retirement", "abort"] as const) {
       let staged = false;
       Deno.writeTextFileSync = (file, data, options) => {
         write(file, data, options);
-        if (String(file).startsWith(`${f.root}/.identity-scratch/.config-`)) {
+        if (isIdentityCandidate(file, f.root)) {
           staged = true;
           if (boundary === "abort") abort.abort();
           else f.retire();

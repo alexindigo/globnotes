@@ -18,6 +18,8 @@ import {
   ACCOUNT_B,
   identityAccount,
   identityFixture,
+  identityScratch,
+  isIdentityCandidate,
   storedAccount,
   storedState,
 } from "./helpers/identity.ts";
@@ -133,7 +135,7 @@ Deno.test("credential import: release at staging rejects before the actual accou
     let staged = false;
     Deno.writeTextFileSync = (file, data, options) => {
       write(file, data, options);
-      if (String(file).startsWith(`${f.root}/.identity-scratch/.config-`)) {
+      if (isIdentityCandidate(file, f.root)) {
         staged = true;
         owner.close();
       }
@@ -159,7 +161,7 @@ Deno.test("credential import: release at staging rejects before the actual accou
       Deno.errors.NotFound,
     );
     assertEquals(
-      [...Deno.readDirSync(`${f.root}/.identity-scratch`)].filter((entry) =>
+      [...Deno.readDirSync(identityScratch(f.root))].filter((entry) =>
         entry.name.startsWith(".config-")
       ),
       [],
@@ -176,7 +178,7 @@ Deno.test("credential import: reentrant publication has one exact winner, not an
       write(file, data, options);
       if (
         !entered &&
-        String(file).startsWith(`${f.root}/.identity-scratch/.config-`)
+        isIdentityCandidate(file, f.root)
       ) {
         entered = true;
         f.accounts.credentials.importAccount(owner.authority, winner);

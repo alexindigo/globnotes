@@ -4,7 +4,12 @@ import {
   openSingleVaultBinding,
   VaultBindingError,
 } from "../server/config/vault_binding.ts";
-import { identityFixture, VAULT_A, VAULT_B } from "./helpers/identity.ts";
+import {
+  identityFixture,
+  identityScratch,
+  VAULT_A,
+  VAULT_B,
+} from "./helpers/identity.ts";
 
 for (
   const failure of [
@@ -22,7 +27,6 @@ for (
       Deno.mkdirSync(instance);
       Deno.mkdirSync(`${root}/vault`);
       const filename = `${instance}/single-vault.json`, link = Deno.linkSync;
-      const scratch = `${instance}/.identity-scratch`;
       let entered = false,
         candidate = "",
         bytes = "",
@@ -63,6 +67,7 @@ for (
                   e.name === ".identity-scratch"
                 )
               ) return;
+              const scratch = identityScratch(instance);
               const candidates = [...Deno.readDirSync(scratch)].filter((e) =>
                 e.name.startsWith(".config-")
               );
@@ -104,8 +109,10 @@ for (
           : [".identity-scratch"],
       );
       assertEquals(
-        [...Deno.readDirSync(scratch)].map((e) => e.name),
-        failure === "foreign" ? [candidate.slice(scratch.length + 1)] : [],
+        [...Deno.readDirSync(identityScratch(instance))].map((e) => e.name),
+        failure === "foreign"
+          ? [candidate.slice(identityScratch(instance).length + 1)]
+          : [],
       );
       if (failure === "foreign") {
         assertEquals([

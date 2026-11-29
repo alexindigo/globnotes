@@ -244,6 +244,7 @@ import {
   StoredConfigConflict,
 } from "../server/config/publication_outcome.ts";
 import type { RecordedCandidateData } from "../server/config/internal/publication_port.ts";
+import { identityScratch } from "./helpers/identity_scratch.ts";
 import { type FixtureScope, fixtureScope } from "./helpers/fixture_scope.ts";
 import { spawnOwnedChild } from "./helpers/owned_child.ts";
 import { DENO } from "./helpers/process_values.ts";
@@ -397,7 +398,7 @@ Deno.test("publication participant: acquisition fences reads before set assembly
       PublicationSetUnavailable,
       unavailable,
     );
-    assertEquals([...Deno.readDirSync(`${root}/.identity-scratch`)], []);
+    assertEquals([...Deno.readDirSync(identityScratch(root))], []);
   }));
 
 for (const writer of ["same owner", "alias owner"] as const) {
@@ -763,13 +764,13 @@ Deno.test("publication set: undecided cleanup attempts every member, rejects rea
     }
     assertEquals(
       calls,
-      set.records.map((r) => `${root}/.identity-scratch/${r.candidate}`),
+      set.records.map((r) => `${identityScratch(root)}/${r.candidate}`),
     );
     assertThrows(() => one.capture(), PublicationSetUnavailable, unavailable);
     assertThrows(() => set.decide(), PublicationSetUnavailable, unavailable);
     set.discard();
     assertEquals([one.capture().value, two.capture().value, [
-      ...Deno.readDirSync(`${root}/.identity-scratch`),
+      ...Deno.readDirSync(identityScratch(root)),
     ]], [{ revision: 0 }, { revision: 0 }, []]);
   }));
 
@@ -971,7 +972,7 @@ for (
       }
       assertStrictEquals(one.capture(), before[0]);
       assertStrictEquals(two.capture(), before[1]);
-      assertEquals([...Deno.readDirSync(`${root}/.identity-scratch`)], []);
+      assertEquals([...Deno.readDirSync(identityScratch(root))], []);
     }));
 }
 
@@ -1080,7 +1081,7 @@ for (const decision of ["prepared", "decided"] as const) {
       assertThrows(() => two.capture(), PublicationSetUnavailable, unavailable);
       assertEquals(
         original.set.records.map((record) =>
-          Deno.readTextFileSync(`${root}/.identity-scratch/${record.candidate}`)
+          Deno.readTextFileSync(`${identityScratch(root)}/${record.candidate}`)
         ),
         ['{"revision":1}\n', '{"revision":2}\n'],
       );
@@ -1249,6 +1250,6 @@ for (const phase of ["prepared", "decided", "half", "installed"] as const) {
           ? [".identity-scratch", "identity.lock"]
           : [".identity-scratch", "identity.lock", "one.json", "two.json"],
       );
-      assertEquals([...Deno.readDirSync(`${root}/.identity-scratch`)], []);
+      assertEquals([...Deno.readDirSync(identityScratch(root))], []);
     }));
 }

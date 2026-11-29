@@ -38,7 +38,12 @@ import { AclRepository } from "../server/auth/acl.ts";
 import { InstanceAuthority } from "../server/auth/authority.ts";
 import { createOperationLease } from "../server/operation_lease.ts";
 import { VAULT_A } from "./helpers/identity.ts";
-import { storedAccount, storedState } from "./helpers/identity.ts";
+import {
+  identityScratch,
+  isIdentityCandidate,
+  storedAccount,
+  storedState,
+} from "./helpers/identity.ts";
 
 const AUTHENTICATION_MESSAGE = "Invalid authentication credentials.";
 const CONFLICT_MESSAGE = "Stored configuration changed before commit.";
@@ -64,7 +69,7 @@ for (const purpose of ["initial", "recipient"] as const) {
       let staged = false;
       Deno.readTextFileSync = (file) => {
         const value = read(file);
-        if (String(file).startsWith(`${f.root}/.identity-scratch/.config-`)) {
+        if (isIdentityCandidate(file, f.root)) {
           staged = true;
           f.retire();
         }
@@ -83,7 +88,7 @@ for (const purpose of ["initial", "recipient"] as const) {
       assertEquals(staged, true);
       assertStrictEquals(f.accounts.capture(), before);
       assertEquals(names(), [...new Set([".identity-scratch", ...files])]);
-      assertEquals([...Deno.readDirSync(`${f.root}/.identity-scratch`)], []);
+      assertEquals([...Deno.readDirSync(identityScratch(f.root))], []);
     }));
 }
 
@@ -95,7 +100,7 @@ Deno.test("offline recovery: closing the lock owner during storage validation pr
     let staged = false;
     Deno.readTextFileSync = (file) => {
       const value = read(file);
-      if (String(file).startsWith(`${f.root}/.identity-scratch/.config-`)) {
+      if (isIdentityCandidate(file, f.root)) {
         staged = true;
         owner.close();
       }
@@ -284,7 +289,7 @@ Deno.test("account preparation: a prepared handle cannot be claimed reentrantly 
       write(file, data, options);
       if (
         !entered &&
-        String(file).startsWith(`${f.root}/.identity-scratch/.config-`)
+        isIdentityCandidate(file, f.root)
       ) {
         entered = true;
         assertThrows(
@@ -680,7 +685,7 @@ for (
           Deno.writeTextFileSync = (file, data, options) => {
             write(file, data, options);
             if (
-              String(file).startsWith(`${f.root}/.identity-scratch/.config-`)
+              isIdentityCandidate(file, f.root)
             ) {
               staged = true;
               f.retire();
@@ -1019,7 +1024,7 @@ Deno.test("offline recovery: release at the staged write boundary prevents the a
     let staged = false;
     Deno.writeTextFileSync = (file, data, options) => {
       write(file, data, options);
-      if (String(file).startsWith(`${f.root}/.identity-scratch/.config-`)) {
+      if (isIdentityCandidate(file, f.root)) {
         staged = true;
         owner.close();
       }

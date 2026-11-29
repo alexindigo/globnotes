@@ -25,7 +25,14 @@ import {
   StoredConfigConflict,
 } from "../server/config/publication_outcome.ts";
 import { preparationFixture } from "./helpers/account_preparation.ts";
-import { storedState, UPDATE, VAULT_A, VAULT_B } from "./helpers/identity.ts";
+import {
+  identityScratch,
+  isIdentityCandidate,
+  storedState,
+  UPDATE,
+  VAULT_A,
+  VAULT_B,
+} from "./helpers/identity.ts";
 import { signIn } from "./helpers/session_delivery.ts";
 import { OwnershipError } from "../shared/ownership.js";
 import { heldOperation } from "./helpers/owned_operation.ts";
@@ -319,15 +326,16 @@ for (const action of ["standalone", "set"] as const) {
           ? [".identity-scratch", "sessions.json", "vault"]
           : [".identity-scratch", "sessions.json"],
       );
-      const scratch = `${f.root}/.identity-scratch`;
+      const scratch = identityScratch(f.root);
       assertEquals([...Deno.readDirSync(scratch)], []);
       const before = f.accounts.capture();
       const vaultFiles = () =>
         [...Deno.readDirSync(`${f.root}/vault`)].map((e) => e.name).sort();
-      const vaultScratch = `${f.root}/vault/.identity-scratch`;
       if (acl) {
         assertEquals(vaultFiles(), [".identity-scratch"]);
-        assertEquals([...Deno.readDirSync(vaultScratch)], []);
+        assertEquals([
+          ...Deno.readDirSync(identityScratch(`${f.root}/vault`, f.root)),
+        ], []);
       }
       const prepared = await f.accounts.credentials.prepareInitialAccount(
         f.authority("initial"),
@@ -357,7 +365,9 @@ for (const action of ["standalone", "set"] as const) {
           createPublicationSet(SET, parts, journalPath(f.root)).discard();
           assertStrictEquals(acl.capture(), aclBefore);
           assertEquals(vaultFiles(), [".identity-scratch"]);
-          assertEquals([...Deno.readDirSync(vaultScratch)], []);
+          assertEquals([
+            ...Deno.readDirSync(identityScratch(`${f.root}/vault`, f.root)),
+          ], []);
         }
         assertStrictEquals(f.accounts.capture(), before);
         f.signing.assertUnchanged(signingBefore);
@@ -1235,7 +1245,7 @@ Deno.test("offline create: retired ownership during native staging prevents publ
     const events: string[] = [];
     Deno.readTextFileSync = (path) => {
       const result = read(path);
-      if (String(path).startsWith(`${f.root}/.identity-scratch/.config-`)) {
+      if (isIdentityCandidate(path, f.root)) {
         events.push("candidate read");
         owner.close();
       }
@@ -1981,7 +1991,7 @@ Deno.test("setup enrollment: confirming request retirement after transfer reject
       acl.grants,
       [...Deno.readDirSync(f.root)].map((entry) => entry.name).sort(),
       [...Deno.readDirSync(`${f.root}/vault`)].map((e) => e.name),
-      [...Deno.readDirSync(`${f.root}/vault/.identity-scratch`)],
+      [...Deno.readDirSync(identityScratch(`${f.root}/vault`, f.root))],
     ], [[], {}, [".identity-scratch", "vault"], [".identity-scratch"], []]);
   }, setupOptions));
 
