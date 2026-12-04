@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assert, assertEquals, assertThrows } from "@std/assert";
 import { parse } from "@std/toml";
 import {
@@ -15,7 +16,7 @@ const initial = '[brand]\nname="original"\naccent="#aabbcc"\n';
 const changes = { brand: { name: "published" } };
 const store = (path: string) => new VaultConfigStore("globnotes", path);
 function residue(directory: string) {
-  return [...Deno.readDirSync(directory)].map(({ name }) => name).filter((
+  return directoryNames(directory).filter((
     name,
   ) => name.startsWith(".config-"));
 }

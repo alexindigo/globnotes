@@ -11,6 +11,7 @@ import {
   installedSettingsFingerprint,
 } from "../server/plugins/settings_environment.ts";
 import { assertFsCode, auxiliaryFixture } from "./helpers/auxiliary_fixture.ts";
+import { directoryNames } from "./helpers/directory_names.ts";
 import { LivenessClock } from "./helpers/worker_liveness.ts";
 import { ObservedClock } from "../server/observed_time.ts";
 import type { FsStat } from "../server/plugins/contracts.ts";
@@ -461,10 +462,11 @@ Deno.test("backup FS review: prepared temporary replacement cannot be published 
       expect: { kind: "absent" },
     });
     await entered.promise;
-    const name = [...Deno.readDirSync(b.vault)].find((entry) =>
-        entry.name.startsWith(".globnotes-staging-")
-      )!.name,
-      file = `${b.vault}/${name}`;
+    const staging = directoryNames(b.vault).filter((name) =>
+      name.startsWith(".globnotes-staging-")
+    );
+    assertEquals(staging.length, 1);
+    const file = `${b.vault}/${staging[0]}`;
     await Deno.remove(file);
     await Deno.writeTextFile(file, "alien replacement");
     release.resolve();
@@ -473,8 +475,7 @@ Deno.test("backup FS review: prepared temporary replacement cannot be published 
       effect: "none",
     });
     await assertRejects(
-      () =>
-        Deno.stat(`${b.vault}/safe.bin`),
+      () => Deno.stat(`${b.vault}/safe.bin`),
       Deno.errors.NotFound,
     );
     assertEquals(await Deno.readTextFile(file), "alien replacement");

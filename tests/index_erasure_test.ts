@@ -1,5 +1,6 @@
 import { testMetadata, testServices } from "./helpers/environment.ts";
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { publicScenario } from "./helpers/fixture_scenarios.ts";
 import { assert, assertEquals, assertThrows } from "@std/assert";
 import { fromFileUrl } from "@std/path";
@@ -110,10 +111,10 @@ function indexFileTraces(storage: string, markers: string[]) {
     tokenizer.close();
   }
   const traces = new Set<string>();
-  for (const entry of Deno.readDirSync(storage)) {
-    if (!entry.name.startsWith("index.sqlite")) continue;
+  for (const name of directoryNames(storage)) {
+    if (!name.startsWith("index.sqlite")) continue;
     const text = new TextDecoder().decode(
-      Deno.readFileSync(`${storage}/${entry.name}`),
+      Deno.readFileSync(`${storage}/${name}`),
     );
     for (const marker of [...markers, ...tokens]) {
       if (text.includes(marker)) traces.add(marker);
@@ -230,9 +231,7 @@ Deno.test("index erasure: old-format upgrade preserves old usable index until co
       [],
     );
     assertEquals(
-      [...Deno.readDirSync(f.storage)].filter((entry) =>
-        entry.name.includes("rebuild")
-      ),
+      directoryNames(f.storage).filter((name) => name.includes("rebuild")),
       [],
     );
     f.closeDatabases();
@@ -455,19 +454,18 @@ Deno.test("index erasure: a lost index deletion transaction is recovered from th
     // Restore an exact pre-delete file set after closing the old connection:
     // the folder delete survives while the derived index transaction is lost.
     const snapshot = new Map(
-      [...Deno.readDirSync(f.storage)].filter((entry) =>
-        entry.name.startsWith("index.sqlite")
-      ).map((
-        entry,
-      ) => [entry.name, Deno.readFileSync(`${f.storage}/${entry.name}`)]),
+      directoryNames(f.storage).filter((name) =>
+        name.startsWith("index.sqlite")
+      )
+        .map((name) => [name, Deno.readFileSync(`${f.storage}/${name}`)]),
     );
     Deno.removeSync(`${f.vault}/${name}.md`);
     index.deleteFromIndex(name);
     assertEquals(indexFileTraces(f.storage, [name, body]), []);
     f.closeDatabases();
-    for (const entry of Deno.readDirSync(f.storage)) {
-      if (entry.name.startsWith("index.sqlite")) {
-        Deno.removeSync(`${f.storage}/${entry.name}`);
+    for (const filename of directoryNames(f.storage)) {
+      if (filename.startsWith("index.sqlite")) {
+        Deno.removeSync(`${f.storage}/${filename}`);
       }
     }
     for (const [filename, bytes] of snapshot) {

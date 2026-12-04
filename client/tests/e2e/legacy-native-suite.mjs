@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { prefixAuthSelection } from "./prefix-auth-cases.mjs";
 import { reviewRepairSelection } from "./review-repair-cases.mjs";
 import { MATRIX_CASES, nativeMatrixSelection } from "./native-fixture-cases.mjs";
+import { directoryEntries } from "../helpers/directory-names.mjs";
 
 export const SELECTION = [
   ["tour-chain"], ["test-vault"], ["theme"], ["surfaces"], ["code-tokens"],
@@ -425,8 +426,7 @@ export async function executeChild(args, { artifacts, label, timeout = DEFAULT_C
 
 if (import.meta.main) {
   const shard = parseShardArguments(Deno.args);
-  const files = [];
-  for await (const entry of Deno.readDir(new URL(".", import.meta.url))) if (entry.isFile) files.push(entry.name);
+  const files = directoryEntries(new URL(".", import.meta.url)).filter(entry => entry.isFile).map(entry => entry.name);
   validateNativeInventory(files);
   const concurrency = concurrencyValue(Deno.env.get("GLOBNOTES_E2E_CONCURRENCY"));
   const selection = selectShard(selectCases(Deno.env.get("GLOBNOTES_E2E_CASES")), shard);

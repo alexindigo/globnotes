@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { parse } from "@std/toml";
 import { assert, assertEquals, assertFalse, assertThrows } from "@std/assert";
 import {
@@ -201,7 +202,7 @@ Deno.test("vault config: save clear and restart persist only saved leaves, not d
     assertEquals(restarted.settings.brand.name, "");
     assertEquals(restarted.settings.quickaccess.title, "Deployment");
     assertFalse(Deno.readTextFileSync(file).includes("Deployment"));
-    assertEquals([...Deno.readDirSync(root)].map((e) => e.name), ["state"]);
+    assertEquals(directoryNames(root), ["state"]);
   }));
 
 Deno.test("vault config: env-pinned same-value writes reject; unpinned sibling remains writable", () =>

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { createOwnedPublication as reservationFixtureOwner } from "../server/config/owned_publication.ts";
 import { StoredConfigConflict as ReservationConflict } from "../server/config/publication_outcome.ts";
 import { assertStrictEquals as assertRejectedIdentity } from "@std/assert";
@@ -399,7 +400,7 @@ Deno.test("publication participant: acquisition fences reads before set assembly
       PublicationSetUnavailable,
       unavailable,
     );
-    assertEquals([...Deno.readDirSync(identityScratch(root))], []);
+    assertEquals(directoryNames(identityScratch(root)), []);
   }));
 
 for (const writer of ["same owner", "alias owner"] as const) {
@@ -477,7 +478,7 @@ for (const writer of ["same owner", "alias owner"] as const) {
         ["reserved", "installed", "notified"],
       ]);
       assertEquals(
-        [...Deno.readDirSync(root)].map((e) => e.name).sort(),
+        directoryNames(root),
         writer === "same owner" ? ["one.json"] : ["alias.json", "one.json"],
       );
     }));
@@ -512,7 +513,7 @@ Deno.test("publication set: committed alias warning is separate and next ordinar
     assertEquals([
       one.capture().value,
       two.capture().value,
-      [...Deno.readDirSync(root)].map((e) => e.name).sort(),
+      directoryNames(root),
     ], [{ revision: 3 }, { revision: 4 }, [
       ".identity-scratch",
       "one.json",
@@ -607,9 +608,11 @@ for (const existing of [false, true]) {
         ]);
       }, (file) => file.startsWith(`${scratch}/`));
       next.release();
-      assertEquals([one.capture().value, two.capture().value, [
-        ...Deno.readDirSync(scratch),
-      ]], [
+      assertEquals([
+        one.capture().value,
+        two.capture().value,
+        directoryNames(scratch),
+      ], [
         { revision: 1 },
         { revision: 2 },
         [],
@@ -867,9 +870,11 @@ Deno.test("publication set: undecided cleanup attempts every member, rejects rea
     assertThrows(() => one.capture(), PublicationSetUnavailable, unavailable);
     assertThrows(() => set.decide(), PublicationSetUnavailable, unavailable);
     set.discard();
-    assertEquals([one.capture().value, two.capture().value, [
-      ...Deno.readDirSync(identityScratch(root)),
-    ]], [{ revision: 0 }, { revision: 0 }, []]);
+    assertEquals([
+      one.capture().value,
+      two.capture().value,
+      directoryNames(identityScratch(root)),
+    ], [{ revision: 0 }, { revision: 0 }, []]);
   }));
 
 for (const boundary of ["install", "retire-journal"] as const) {
@@ -1070,7 +1075,7 @@ for (
       }
       assertStrictEquals(one.capture(), before[0]);
       assertStrictEquals(two.capture(), before[1]);
-      assertEquals([...Deno.readDirSync(identityScratch(root))], []);
+      assertEquals(directoryNames(identityScratch(root)), []);
     }));
 }
 
@@ -1096,7 +1101,7 @@ Deno.test("publication set: a later participant authority cannot change an earli
     assertEquals([
       Deno.readTextFileSync(`${root}/one.json`),
       two.capture().value,
-      [...Deno.readDirSync(root)].map((e) => e.name),
+      directoryNames(root),
     ], ["foreign", { revision: 0 }, [".identity-scratch", "one.json"]]);
   }));
 
@@ -1343,11 +1348,11 @@ for (const phase of ["prepared", "decided", "half", "installed"] as const) {
         ], saved.records.map((r) => r.after));
       }
       assertEquals(
-        [...Deno.readDirSync(root)].map((e) => e.name).sort(),
+        directoryNames(root),
         saved.phase === "prepared"
           ? [".identity-scratch", "identity.lock"]
           : [".identity-scratch", "identity.lock", "one.json", "two.json"],
       );
-      assertEquals([...Deno.readDirSync(identityScratch(root))], []);
+      assertEquals(directoryNames(identityScratch(root)), []);
     }));
 }

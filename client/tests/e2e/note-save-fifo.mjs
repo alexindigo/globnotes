@@ -6,6 +6,7 @@ import { bootServer, parseArguments } from "./harness-helpers.mjs";
 import { done, pending, waitUntil } from "../../../tests/helpers/wait.ts";
 import { nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
 import { signInNative, openNativeSettings } from "./settings-access-native.mjs";
+import { directoryNames } from "../helpers/directory-names.mjs";
 
 let options;
 try { options = parseArguments(Deno.args); } catch (error) { console.error(error.message); Deno.exit(2); }
@@ -15,7 +16,7 @@ const artifacts = options.artifacts;
 try { await Deno.mkdir(artifacts, { mode: 0o700 }); }
 catch (error) {
   if (!(error instanceof Deno.errors.AlreadyExists)) throw error;
-  for await (const _ of Deno.readDir(artifacts)) throw new Error("Artifact destination is not empty");
+  if (directoryNames(artifacts).length) throw new Error("Artifact destination is not empty");
 }
 const owned = [];
 const outcomes = [];

@@ -3,6 +3,7 @@
 import ts from "typescript";
 import * as path from "@std/path";
 import { command, DENO } from "./process.ts";
+import { directoryEntries } from "./directory_names.ts";
 
 export interface SourceModule {
   file: string;
@@ -781,7 +782,7 @@ export class OwnershipSourceOwner {
     }
     const files: string[] = [], roots: Record<string, number> = {};
     const visit = async (directory: string) => {
-      for await (const entry of Deno.readDir(path.join(root, directory))) {
+      for (const entry of directoryEntries(path.join(root, directory))) {
         const file = path.join(directory, entry.name);
         if (entry.isDirectory) await visit(file);
         else if (entry.isFile && SOURCE_FILE.test(file)) files.push(file);

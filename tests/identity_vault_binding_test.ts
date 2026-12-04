@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assertEquals, assertThrows } from "@std/assert";
 import {
   openSingleVaultBinding,
@@ -42,13 +43,13 @@ Deno.test("single-vault binding: fresh identity persists without accounts or ACL
     assertEquals(Object.keys(binding).sort(), ["createdAt", "id", "version"]);
     assertEquals(Object.isFrozen(binding), true);
     assertEquals(
-      [...Deno.readDirSync(`${root}/instance`)].map((e) => e.name).sort(),
+      directoryNames(`${root}/instance`),
       [
         ".identity-scratch",
         "single-vault.json",
       ],
     );
-    assertEquals([...Deno.readDirSync(`${root}/vault`)], []);
+    assertEquals(directoryNames(`${root}/vault`), []);
     assertEquals(
       Deno.statSync(`${root}/instance/single-vault.json`).mode! & 0o777,
       0o600,
@@ -104,7 +105,7 @@ for (
         Deno.readTextFileSync(`${root}/instance/single-vault.json`),
         raw,
       );
-      assertEquals([...Deno.readDirSync(`${root}/vault`)], []);
+      assertEquals(directoryNames(`${root}/vault`), []);
     }));
 }
 for (
@@ -124,7 +125,7 @@ for (
         "Single-vault binding requires operator recovery",
       );
       assertEquals(Deno.readTextFileSync(`${root}/vault/access.json`), raw);
-      assertEquals([...Deno.readDirSync(`${root}/instance`)], []);
+      assertEquals(directoryNames(`${root}/instance`), []);
     }));
 }
 Deno.test("single-vault binding: mismatched ACL preserves both records", () =>
@@ -192,7 +193,7 @@ for (const kind of ["retired", "async", "thenable"] as const) {
         "Single-vault binding requires operator recovery",
       );
       assertEquals(entered, kind === "async" ? 0 : 1);
-      assertEquals([...Deno.readDirSync(`${root}/instance`)], []);
-      assertEquals([...Deno.readDirSync(`${root}/vault`)], []);
+      assertEquals(directoryNames(`${root}/instance`), []);
+      assertEquals(directoryNames(`${root}/vault`), []);
     }));
 }

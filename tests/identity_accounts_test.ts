@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { fixtureGate } from "./helpers/fixture_coordination.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import { AccountRepository } from "../server/auth/accounts.ts";
@@ -27,7 +28,7 @@ import {
 Deno.test("accounts: absent read is inert, create is durable and restricted, IDs are stable", () =>
   identityFixture((root) => {
     const repo = new AccountRepository(`${root}/state`);
-    assertEquals([...Deno.readDirSync(root)], []);
+    assertEquals(directoryNames(root), []);
     const alice = importFixtureAccount(repo, identityAccount());
     assertEquals(repo.initialized, true);
     assertEquals(repo.byLogin(" Alice "), alice);
@@ -76,7 +77,7 @@ for (const bad of ["guest", " GUEST ", "", "\n", "bad\0login"]) {
           ),
         IdentityStateError,
       );
-      assertEquals([...Deno.readDirSync(root)], []);
+      assertEquals(directoryNames(root), []);
     }));
 }
 
@@ -204,9 +205,7 @@ for (
           interference === "external" ? "external" : raw,
         );
         assertEquals(
-          [...Deno.readDirSync(root)].filter((e) =>
-            e.name.startsWith(".config-")
-          ),
+          directoryNames(root).filter((name) => name.startsWith(".config-")),
           [],
         );
       } finally {

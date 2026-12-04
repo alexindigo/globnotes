@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { currentBase } from "./helpers/storage.ts";
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { backupFixture } from "./helpers/backup_fixture.ts";
@@ -95,11 +96,10 @@ Deno.test("backup canonical root: adjacent relative absolute and symlink spellin
       await b.status();
     }
     await ring(b.fixture.vault, "nested/雪", ["D", "C", "B", "A"]);
-    const families = [
-      ...Deno.readDirSync(`${b.fixture.vault}/.globnotes-backup`),
-    ].filter((entry) => entry.name.startsWith("family-"));
     assertEquals(
-      families.length,
+      directoryNames(`${b.fixture.vault}/.globnotes-backup`).filter(
+        (name) => name.startsWith("family-"),
+      ).length,
       1,
       "equivalent aliases must not split metadata families",
     );
@@ -441,10 +441,12 @@ Deno.test("backup canonical root: external unseen alias after restart continues 
     await restarted.status();
     await ring(second, "nested/Same", ["C"]);
     await ring(first, "nested/Same", ["B", "A"]);
-    const metadata = [
-      ...Deno.readDirSync(`${b.fixture.vault}/.globnotes-backup`),
-    ].filter((row) => row.name.startsWith("family-"));
-    assertEquals(metadata.length, 2);
+    assertEquals(
+      directoryNames(`${b.fixture.vault}/.globnotes-backup`).filter(
+        (name) => name.startsWith("family-"),
+      ).length,
+      2,
+    );
   } finally {
     if (restarted) await restarted.close();
     else await b.close();
@@ -766,8 +768,8 @@ Deno.test("backup canonical root: two positively owned equal-byte roots remain d
     await ring(first, "Twin", ["B", "A"]);
     await ring(second, "Twin", ["A"]);
     assertEquals(
-      [...Deno.readDirSync(`${b.fixture.vault}/.globnotes-backup`)].filter(
-        (row) => row.name.startsWith("family-"),
+      directoryNames(`${b.fixture.vault}/.globnotes-backup`).filter(
+        (name) => name.startsWith("family-"),
       ).length,
       2,
     );
@@ -814,8 +816,8 @@ Deno.test("backup plugin: ENOSPC write fault preserves saved note and owned ring
     assertEquals(await Deno.readTextFile(`${b.fixture.vault}/Disk.md`), "C");
     await ring(b.fixture.vault, "Disk", ["A"]);
     assertEquals(
-      [...Deno.readDirSync(`${b.fixture.vault}/.globnotes-backup`)].filter(
-        (entry) => entry.name.startsWith(".globnotes-staging-"),
+      directoryNames(`${b.fixture.vault}/.globnotes-backup`).filter(
+        (name) => name.startsWith(".globnotes-staging-"),
       ).length,
       0,
     );

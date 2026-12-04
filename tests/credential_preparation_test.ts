@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { signIn } from "./helpers/session_delivery.ts";
 import { OwnershipError } from "../shared/ownership.js";
 import {
@@ -53,8 +54,7 @@ for (const purpose of ["initial", "recipient"] as const) {
     preparationFixture(async (f) => {
       if (purpose === "recipient") await f.createInitial();
       const before = f.accounts.capture();
-      const names = () =>
-        [...Deno.readDirSync(f.root)].map((entry) => entry.name).sort();
+      const names = () => directoryNames(f.root);
       const files = names();
       const prepared = purpose === "initial"
         ? await f.accounts.credentials.prepareInitialAccount(
@@ -88,7 +88,7 @@ for (const purpose of ["initial", "recipient"] as const) {
       assertEquals(staged, true);
       assertStrictEquals(f.accounts.capture(), before);
       assertEquals(names(), [...new Set([".identity-scratch", ...files])]);
-      assertEquals([...Deno.readDirSync(identityScratch(f.root))], []);
+      assertEquals(directoryNames(identityScratch(f.root)), []);
     }));
 }
 
@@ -366,7 +366,7 @@ Deno.test("account preparation: invalid hash output cannot become a prepared acc
         ),
       IdentityStateError,
     );
-    assertEquals([...Deno.readDirSync(f.root)], []);
+    assertEquals(directoryNames(f.root), []);
   }, { hash: () => Promise.resolve("invalid hash") }));
 
 Deno.test("account preparation: production password hashing reaches normal sign-in after restart", () =>
@@ -388,7 +388,7 @@ Deno.test("account preparation: initial password-only handle is inert, opaque an
       f.authority("initial"),
       f.request({ login: " Alice " }),
     );
-    assertEquals([...Deno.readDirSync(f.root)], []);
+    assertEquals(directoryNames(f.root), []);
     assert(Object.isFrozen(result));
     assert(Object.isFrozen(result.prepared));
     assert(Object.isFrozen(result.identity));
@@ -566,7 +566,7 @@ Deno.test("account preparation: credential fields and caller-supplied publicatio
           { ...f.request(), ...extra } as AccountPreparationRequest,
         ), IdentityStateError);
     }
-    assertEquals([...Deno.readDirSync(f.root)], []);
+    assertEquals(directoryNames(f.root), []);
     const typeContract = () => {
       f.accounts.credentials.prepareInitialAccount(f.authority("initial"), {
         ...f.request(),

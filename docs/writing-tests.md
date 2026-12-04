@@ -24,6 +24,15 @@ prove the requested result. Do not use `.every`, `.some` or `indexOf` as the
 proof: they can accept missing or empty outcomes.
 When the contract promises the same object, assert identity with `assertStrictEquals`, not deep equality.
 
+Filesystem enumeration is unordered. Tests, fixtures and their helpers use
+`directoryNames(path)` for names or `directoryEntries(path)` for names and
+file, directory or symlink flags. Both sort by name. For a recursive server
+fixture snapshot, use `directoryTreeFiles(path)`, sorted by full path. Import from
+`tests/helpers/directory_names.ts` in server tests or
+`client/tests/helpers/directory-names.mjs` in client tests (Deno or Node/Vitest).
+Only those modules may call raw directory listing APIs. Check that there is
+exactly one match when you need the only entry.
+
 ```ts
 assertEquals(events, ["admitted", "revoked", "persistence"]);
 assertEquals(page.results.map((row) => row.path), ["notes/a", "notes/b"]);

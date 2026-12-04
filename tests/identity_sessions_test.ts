@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { signIn } from "./helpers/session_delivery.ts";
 import { fixtureGate } from "./helpers/fixture_coordination.ts";
 import type { FixtureScope } from "./helpers/fixture_scope.ts";
@@ -285,7 +286,7 @@ Deno.test("identity sessions: credential changes during password proof cannot mi
 Deno.test("identity signing state: absent reads are inert, corrupt state is not regenerated", () =>
   identityFixture((root) => {
     const repo = new SessionRepository(root);
-    assertEquals([...Deno.readDirSync(root)], []);
+    assertEquals(directoryNames(root), []);
     assertThrows(() => repo.current(), AuthenticationError);
     Deno.writeTextFileSync(`${root}/sessions.json`, '{"fixture-secret":true}');
     assertThrows(() => repo.initialize());

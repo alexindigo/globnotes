@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import {
   assertEquals,
   assertRejects,
@@ -129,9 +130,7 @@ for (const everybody of ["none", "view", "edit"] as const) {
           UNAVAILABLE,
         );
         assertEquals(
-          [...Deno.readDirSync(f.root)].filter((e) =>
-            e.name === "accounts.json"
-          ),
+          directoryNames(f.root).filter((name) => name === "accounts.json"),
           [],
         );
         set = createPublicationSet(SET, parts, journalPath(f.root));
@@ -317,8 +316,7 @@ for (const action of ["standalone", "set"] as const) {
       // The shared scratch directory belongs to that instance, not to the set.
       f.signing.initialize();
       const signingBefore = f.signing.capture();
-      const names = () =>
-        [...Deno.readDirSync(f.root)].map((e) => e.name).sort();
+      const names = () => directoryNames(f.root);
       const filesBefore = names();
       assertEquals(
         filesBefore,
@@ -327,15 +325,15 @@ for (const action of ["standalone", "set"] as const) {
           : [".identity-scratch", "sessions.json"],
       );
       const scratch = identityScratch(f.root);
-      assertEquals([...Deno.readDirSync(scratch)], []);
+      assertEquals(directoryNames(scratch), []);
       const before = f.accounts.capture();
-      const vaultFiles = () =>
-        [...Deno.readDirSync(`${f.root}/vault`)].map((e) => e.name).sort();
+      const vaultFiles = () => directoryNames(`${f.root}/vault`);
       if (acl) {
         assertEquals(vaultFiles(), [".identity-scratch"]);
-        assertEquals([
-          ...Deno.readDirSync(identityScratch(`${f.root}/vault`, f.root)),
-        ], []);
+        assertEquals(
+          directoryNames(identityScratch(`${f.root}/vault`, f.root)),
+          [],
+        );
       }
       const prepared = await f.accounts.credentials.prepareInitialAccount(
         f.authority("initial"),
@@ -365,14 +363,15 @@ for (const action of ["standalone", "set"] as const) {
           createPublicationSet(SET, parts, journalPath(f.root)).discard();
           assertStrictEquals(acl.capture(), aclBefore);
           assertEquals(vaultFiles(), [".identity-scratch"]);
-          assertEquals([
-            ...Deno.readDirSync(identityScratch(`${f.root}/vault`, f.root)),
-          ], []);
+          assertEquals(
+            directoryNames(identityScratch(`${f.root}/vault`, f.root)),
+            [],
+          );
         }
         assertStrictEquals(f.accounts.capture(), before);
         f.signing.assertUnchanged(signingBefore);
         assertEquals(names(), filesBefore);
-        assertEquals([...Deno.readDirSync(scratch)], []);
+        assertEquals(directoryNames(scratch), []);
         assertThrows(
           () =>
             f.accounts.credentials.prepareAccountParticipant(
@@ -851,7 +850,7 @@ Deno.test("setup enrollment: an explicit undefined authenticator is rejected wit
     );
     assertEquals(hashes, 0);
     assertStrictEquals(f.accounts.capture(), before);
-    assertEquals([...Deno.readDirSync(f.root)], []);
+    assertEquals(directoryNames(f.root), []);
   }, {
     ...setupOptions,
     hash: (password) => {
@@ -963,7 +962,7 @@ for (const state of ["fresh", "ready", "interrupted first account"] as const) {
           ...(actor ? [[actor.id, "alice", false, null, null]] : []),
           [account.id, "operator", true, null, null],
         ], []]);
-        assertEquals([...Deno.readDirSync(f.root)].map((e) => e.name).sort(), [
+        assertEquals(directoryNames(f.root), [
           ".identity-scratch",
           "accounts.json",
           "identity.lock",
@@ -1039,7 +1038,7 @@ for (const state of ["fresh", "ready", "interrupted first account"] as const) {
           password: "private password",
         });
         assertEquals(privateSession.principal.passwordChangeRequired, false);
-        assertEquals([...Deno.readDirSync(f.root)].map((e) => e.name).sort(), [
+        assertEquals(directoryNames(f.root), [
           ".identity-scratch",
           "accounts.json",
           "identity.lock",
@@ -1268,7 +1267,7 @@ Deno.test("offline create: retired ownership during native staging prevents publ
     }
     assertEquals(events, ["candidate read"]);
     assertEquals(f.accounts.capture().value.accounts, []);
-    assertEquals([...Deno.readDirSync(f.root)].map((e) => e.name).sort(), [
+    assertEquals(directoryNames(f.root), [
       ".identity-scratch",
       "identity.lock",
     ]);
@@ -1989,9 +1988,9 @@ Deno.test("setup enrollment: confirming request retirement after transfer reject
     assertEquals([
       f.accounts.capture().value.accounts,
       acl.grants,
-      [...Deno.readDirSync(f.root)].map((entry) => entry.name).sort(),
-      [...Deno.readDirSync(`${f.root}/vault`)].map((e) => e.name),
-      [...Deno.readDirSync(identityScratch(`${f.root}/vault`, f.root))],
+      directoryNames(f.root),
+      directoryNames(`${f.root}/vault`),
+      directoryNames(identityScratch(`${f.root}/vault`, f.root)),
     ], [[], {}, [".identity-scratch", "vault"], [".identity-scratch"], []]);
   }, setupOptions));
 
@@ -2082,7 +2081,7 @@ for (
       );
       assertEquals(hashes, 0);
       assertStrictEquals(f.accounts.capture(), before);
-      assertEquals([...Deno.readDirSync(f.root)], []);
+      assertEquals(directoryNames(f.root), []);
     }, {
       ...setupOptions,
       hash: (password) => {
@@ -2259,9 +2258,10 @@ for (
             OwnershipError,
             "Owner is retired",
           );}
-        assertEquals([f.accounts.capture().value.accounts, [
-          ...Deno.readDirSync(f.root),
-        ]], [[], []]);
+        assertEquals([
+          f.accounts.capture().value.accounts,
+          directoryNames(f.root),
+        ], [[], []]);
       });
     }, {
       ...setupOptions,
@@ -2434,7 +2434,7 @@ for (const login of [" Alice ", "surrogate\ud800", "colon:name@example.home"]) {
         `qr:${bundle.uri}`,
       ]);
       assertStrictEquals(f.accounts.capture(), before);
-      assertEquals([...Deno.readDirSync(f.root)], []);
+      assertEquals(directoryNames(f.root), []);
       const code = await authenticatorCode(bundle.secret, SETUP_NOW);
       const prepared = await f.accounts.credentials.prepareInitialAccount(
         authority,

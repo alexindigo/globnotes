@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import {
   assertEquals,
   assertInstanceOf,
@@ -403,7 +404,7 @@ for (const phase of ["write", "rename", "link", "remove"] as const) {
       assertEquals(thenReads, 1);
       assertEquals(readRecord(file), { complete: true });
       assertEquals(
-        [...Deno.readDirSync(directory)].map((entry) => entry.name),
+        directoryNames(directory),
         [
           "record.json",
         ],
@@ -447,7 +448,7 @@ fixtureTest(
       await rejected;
       assertEquals(readRecord(file), { winner: true });
       assertEquals(
-        [...Deno.readDirSync(directory)].map((entry) => entry.name),
+        directoryNames(directory),
         ["record.json"],
       );
     });
@@ -656,7 +657,7 @@ Deno.test("process records: malformed final records reject and failed publicatio
       "injected partial write failure",
     );
     assertEquals(readRecord(`${directory}/failed.json`), null);
-    assertEquals([...Deno.readDirSync(directory)].map((entry) => entry.name), [
+    assertEquals(directoryNames(directory), [
       "invalid.json",
     ]);
   });

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import {
   assert,
   assertEquals,
@@ -30,7 +31,7 @@ Deno.test("config scopes: TOML and env declarations merge by name and leaf witho
       file,
       `[vaults.entries.my_notes]\npath="${root}/notes"\nadmin="alex"\n[vaults.entries.brand]\npath="${root}/brand"\n`,
     );
-    const before = [...Deno.readDirSync(root)].map((e) => e.name);
+    const before = directoryNames(root);
     const result = loadInstanceConfig({
       overlayPath: file,
       env: {
@@ -52,7 +53,7 @@ Deno.test("config scopes: TOML and env declarations merge by name and leaf witho
       result.provenance["vaults.entries.my_notes.admin"].source,
       "GLOBNOTES_MY__NOTES_ADMIN",
     );
-    assertEquals([...Deno.readDirSync(root)].map((e) => e.name), before);
+    assertEquals(directoryNames(root), before);
     assert(Object.isFrozen(result.config.vaults.entries));
   }));
 
@@ -176,7 +177,7 @@ Deno.test("config scopes: supplied names do not discover adjacent folders or gra
     });
     assertEquals(result.config.vaults.entries, {});
     assertEquals(result.vaults, {});
-    assertEquals([...Deno.readDirSync(root)].map((e) => e.name), ["arbitrary"]);
+    assertEquals(directoryNames(root), ["arbitrary"]);
   }));
 
 Deno.test("config scopes: invalid names declarations fields and obsolete aliases fail", () =>

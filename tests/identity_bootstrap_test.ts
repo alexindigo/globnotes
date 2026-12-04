@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import {
   assertEquals,
   assertRejects,
@@ -41,7 +42,7 @@ for (const everybody of ["edit", "view", "none"] as const) {
     identityFixture(async (root, scope) => {
       const f = bootstrapContext(root, scope);
       assertEquals(f.bootstrap.status(), { setupRequired: true });
-      assertEquals([...Deno.readDirSync(root)], []);
+      assertEquals(directoryNames(root), []);
       const issued = await f.bootstrap.setup(input(everybody));
       const body = await new Response(issued.body).json();
       assertEquals(Object.keys(body).sort(), [

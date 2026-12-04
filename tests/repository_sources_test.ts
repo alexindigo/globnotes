@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assertEquals, assertRejects } from "@std/assert";
 import { dirname, join } from "@std/path";
 import { copyRepositorySources } from "./helpers/repository_sources.ts";
@@ -27,10 +28,11 @@ async function withSourceFixture(
 
 async function readCopy(directory: string, prefix = ""): Promise<unknown[]> {
   const files = [];
-  for await (const entry of Deno.readDir(directory)) {
-    const path = join(directory, entry.name), name = prefix + entry.name;
-    if (entry.isDirectory) files.push(...await readCopy(path, `${name}/`));
-    else files.push([name, await Deno.readTextFile(path)]);
+  for (const entry of directoryNames(directory)) {
+    const path = join(directory, entry), name = prefix + entry;
+    if ((await Deno.lstat(path)).isDirectory) {
+      files.push(...await readCopy(path, `${name}/`));
+    } else files.push([name, await Deno.readTextFile(path)]);
   }
   return files.sort();
 }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import {
   assertEquals,
   assertRejects,
@@ -669,9 +670,7 @@ for (
       const preparationFailure = new Error("Account preparation refused.");
       const replaceCandidate = () => {
         const scratch = identityScratch(`${f.root}/vault`, f.root);
-        alias = [...Deno.readDirSync(scratch)].map((entry) =>
-          `${scratch}/${entry.name}`
-        )
+        alias = directoryNames(scratch).map((name) => `${scratch}/${name}`)
           .find((file) =>
             Object.hasOwn(JSON.parse(Deno.readTextFileSync(file)), "grants")
           )!;

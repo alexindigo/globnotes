@@ -4,6 +4,7 @@ import type { FixtureScope } from "./fixture_scope.ts";
 import { createFixtureScope, ownFixtureScope } from "./fixture_scope_engine.ts";
 import { captureOwnedCommand } from "./owned_child.ts";
 import { DENO } from "./process_values.ts";
+import { directoryNames } from "./directory_names.ts";
 
 const repository = path.fromFileUrl(new URL("../../", import.meta.url));
 declare const buildBrand: unique symbol;
@@ -43,15 +44,17 @@ export async function completeBuild(
     const files = new Map<string, Uint8Array>(),
       assets: { path: string; sha256: string }[] = [];
     const visit = async (directory: string, relative = "") => {
-      for await (const entry of Deno.readDir(directory)) {
+      for (const entry of directoryNames(directory)) {
         signal.throwIfAborted();
-        if (entry.isSymlink) {
+        const file = path.join(directory, entry);
+        const info = await Deno.lstat(file);
+        signal.throwIfAborted();
+        if (info.isSymlink) {
           throw new TypeError("Completed build cannot follow symlinks");
         }
-        const name = relative ? `${relative}/${entry.name}` : entry.name,
-          file = path.join(directory, entry.name);
-        if (entry.isDirectory) await visit(file, name);
-        else if (entry.isFile) {
+        const name = relative ? `${relative}/${entry}` : entry;
+        if (info.isDirectory) await visit(file, name);
+        else if (info.isFile) {
           const bytes = await Deno.readFile(file);
           signal.throwIfAborted();
           files.set(name, bytes);
@@ -59,7 +62,7 @@ export async function completeBuild(
         } else throw new TypeError("Completed build contains a non-file asset");
       }
     };
-    // Validate the root itself, not the target readDir would follow through a link.
+    // Reject a symlink root before listing it.
     const rootInfo = await Deno.lstat(output);
     signal.throwIfAborted();
     if (rootInfo.isSymlink || !rootInfo.isDirectory) {

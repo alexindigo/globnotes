@@ -1,5 +1,6 @@
 import { testMetadata, testServices } from "./helpers/environment.ts";
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { publicScenario } from "./helpers/fixture_scenarios.ts";
 
 /** Guarded-operation lifecycle tests: rejection precedes mutation, actual
@@ -131,9 +132,9 @@ for (
         assertEquals(result.ok, false);
         assertEquals(result.status, 409);
         assertEquals(result.code, "operation_conflict");
-        assertEquals([...Deno.readDirSync(`${b.fixture.vault}/b`)], []);
+        assertEquals(directoryNames(`${b.fixture.vault}/b`), []);
         if (change === "retarget") {
-          assertEquals([...Deno.readDirSync(`${b.fixture.vault}/a`)], []);
+          assertEquals(directoryNames(`${b.fixture.vault}/a`), []);
         }
         assertEquals(
           (await b.facts()).filter((entry) => entry.kind === "on-upload"),
@@ -716,10 +717,10 @@ Deno.test("lifecycle: causal chain beyond the limit is rejected visibly", async 
     await pluginSettled(b.runtime, "recorder");
     await b.operations.createNote({ path: "seed", content: "x" }, api());
     await new Promise((r) => setTimeout(r, 800));
-    const chainFiles = [...Deno.readDirSync(b.fixture.vault)]
-      .filter((e) => e.name.startsWith("chain-"));
+    const chainCount = directoryNames(b.fixture.vault)
+      .filter((name) => name.startsWith("chain-")).length;
     // The chain stopped: bounded number of files, then a visible error.
-    assert(chainFiles.length <= 4, `chain created ${chainFiles.length} files`);
+    assert(chainCount <= 4, `chain created ${chainCount} files`);
     const facts = await b.facts();
     assert(facts.filter((f) => f.kind === "on-create").length <= 5);
   } finally {

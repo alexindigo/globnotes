@@ -6,6 +6,7 @@ import { bootServer, nativeFixtureAdmin } from "./harness-helpers.mjs";
 import { executeChild } from "./legacy-native-suite.mjs";
 import { BACKUP_CASES } from "./native-fixture-cases.mjs";
 import { openBackupWork, recordBackupNegative, requireBackupNegative } from "../helpers/backup-controls.js";
+import { directoryNames } from "../helpers/directory-names.mjs";
 import { publishRecord, readRecord, waitForRecord } from "../../../tests/helpers/process_records.ts";
 import { copyRepositorySources } from "../../../tests/helpers/repository_sources.ts";
 import { repositoryBuild } from "../../../tests/helpers/completed_build.ts";
@@ -286,9 +287,9 @@ if (options.controls) {
         await save("Note", "B"); await Deno.symlink(current.vault, `${current.vault}/alias`);
         for (const [index, spelling] of [".", current.vault, "alias"].entries()) { await open(); await base(spelling); await closeSettings(); await save("Note", String.fromCharCode(67 + index)); }
         const observed = await ring(current.vault, "Note", ["D", "C", "B", "A"], kind);
-        const families = [...Deno.readDirSync(`${current.vault}/.globnotes-backup`)].filter(entry => entry.name.startsWith("family-"));
+        const families = directoryNames(`${current.vault}/.globnotes-backup`).filter(name => name.startsWith("family-"));
         equal(families.length, 1, "BACKUP_NATIVE_aliases: one canonical family");
-        await open(); await picture("canonical-location"); await finish(kind, { observed, families: families.map(row => row.name) });
+        await open(); await picture("canonical-location"); await finish(kind, { observed, families });
       } else if (kind === "location") {
         await fixture(kind); await open();
         if (!options.case) await base("dedicated");

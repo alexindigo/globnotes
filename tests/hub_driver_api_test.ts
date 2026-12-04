@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { publicScenario } from "./helpers/fixture_scenarios.ts";
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { bootServer } from "./helpers/boot.ts";
@@ -234,7 +235,7 @@ Deno.test("driver API: real HTTP CRUD and keys are write-only, revision-bound an
         if (!(error instanceof Deno.errors.NotFound)) throw error;
       }
     }
-    assertEquals([...Deno.readDirSync(f.vault)], []);
+    assertEquals(directoryNames(f.vault), []);
   }));
 
 Deno.test("driver API: changed held observations still reject the reviewed decision with 409", async () => {
@@ -268,7 +269,7 @@ Deno.test("driver API: changed held observations still reject the reviewed decis
     assertEquals(current.attention.held, reviewed.attention.held);
     assert(current.attention.revision > reviewed.attention.revision);
     assertEquals(remote.text("A.md"), "changed after review");
-    assertEquals([...Deno.readDirSync(f.vault)], []);
+    assertEquals(directoryNames(f.vault), []);
   } finally {
     await f.close();
     await remote.close();

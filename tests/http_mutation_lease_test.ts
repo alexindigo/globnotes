@@ -1,5 +1,6 @@
 import { testMetadata, testServices } from "./helpers/environment.ts";
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 
 /** Real handlers/storage/index consumers with test-local await barriers.
  * These cases import no proposed lease helper, so the preserved product can
@@ -216,7 +217,7 @@ async function fixture(owner: FixtureScope) {
         "original attachment",
       );
       assertEquals(
-        [...Deno.readDirSync(vault)].map((entry) => entry.name).sort(),
+        directoryNames(vault),
         ["old.png", "victim.md"],
       );
       assertEquals(indexer.search("original").map((result) => result.path), [

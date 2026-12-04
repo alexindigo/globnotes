@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryEntries } from "./helpers/directory_names.ts";
 
 /**
  * The writer registry (docs/hub.md "Write gate"): every globnotes writer of
@@ -95,7 +96,7 @@ async function endpointWriters(): Promise<string[]> {
   );
   const found: string[] = [];
   const walk = async (dir: string) => {
-    for await (const entry of Deno.readDir(dir)) {
+    for (const entry of directoryEntries(dir)) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory) await walk(full);
       else if (entry.name.endsWith(".ts")) {

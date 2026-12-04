@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assertEquals, assertRejects, assertThrows } from "@std/assert";
 import { HttpError } from "@pathfinder/pathfinder";
 import { brandBlock } from "../server/brand.ts";
@@ -374,8 +375,8 @@ Deno.test("identity composition: service eligibility reads no uninitialized inst
       false,
     ]);
     assertEquals(
-      [...Deno.readDirSync(root)].map((entry) => entry.name),
-      [],
+      directoryNames(root).length,
+      0,
     );
   }));
 

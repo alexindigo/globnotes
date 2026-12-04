@@ -206,15 +206,16 @@ Deno.test("server lifetime: failed cwd preparation releases its partial director
     )).value;
     const script = `${root}/check.ts`;
     const boot = new URL("./helpers/boot.ts", import.meta.url).href;
+    const listing =
+      new URL("./helpers/directory_names.ts", import.meta.url).href;
     await Deno.writeTextFile(
       script,
       `import {createServerWorkingDirectory} from ${JSON.stringify(boot)};
+import {directoryNames} from ${JSON.stringify(listing)};
 let rejected=false;
 try { await createServerWorkingDirectory(); } catch(error) { if(!(error instanceof Deno.errors.NotCapable)) throw error; rejected=true; }
 if(!rejected) throw Error("Expected donor access to reject");
-const entries=[...Deno.readDirSync(${
-        JSON.stringify(root)
-      })].map(entry=>entry.name).sort();
+const entries=directoryNames(${JSON.stringify(root)});
 if(JSON.stringify(entries)!=='["check.ts"]') throw Error("Unexpected root entries: "+JSON.stringify(entries));
 console.log("partial cwd released");`,
     );

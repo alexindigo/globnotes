@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import {
   assertEquals,
   assertRejects,
@@ -122,7 +123,7 @@ for (
   Deno.test(`identity transaction: ${change} cannot consume or discard another registered preparation`, () =>
     identityFixture(async (root, scope) => {
       const f = transactionContext(root, scope), staged = await f.stage();
-      const before = [...Deno.readDirSync(root)].map((e) => e.name).sort();
+      const before = directoryNames(root);
       const target = change === "foreign-owner"
         ? transactionContext(`${root}/other`, scope)
         : f;
@@ -147,7 +148,7 @@ for (
         "Invalid identity state; original bytes retained.",
       );
       assertEquals(
-        [...Deno.readDirSync(root)].map((e) => e.name).sort(),
+        directoryNames(root),
         before,
       );
       assertEquals(
@@ -204,13 +205,11 @@ Deno.test("identity transaction: an issued recovery lease cannot stage or consum
     const stage = await f.prepareStage();
     const lease = identityRecoveryLease(scope) as unknown as typeof f.lease;
     const modeError = "Sink requires an issued operation lease of its mode";
-    const names = (directory: string) =>
-      [...Deno.readDirSync(directory)].map((entry) => entry.name).sort();
     assertThrows(() => stage(lease), TypeError, modeError);
-    assertEquals(names(root), [".identity-scratch", "vault"]);
-    assertEquals(names(`${root}/vault`), [".identity-scratch"]);
-    assertEquals(names(transactionScratch(root)), []);
-    assertEquals(names(transactionScratch(`${root}/vault`, root)), []);
+    assertEquals(directoryNames(root), [".identity-scratch", "vault"]);
+    assertEquals(directoryNames(`${root}/vault`), [".identity-scratch"]);
+    assertEquals(directoryNames(transactionScratch(root)), []);
+    assertEquals(directoryNames(transactionScratch(`${root}/vault`, root)), []);
     const staged = stage();
     assertThrows(
       () => f.transaction.commit(staged.meta, staged.parts, lease),
@@ -299,7 +298,7 @@ Deno.test("identity transaction: exact account/marker and creator ACL settle bef
       (await f.sessions.validateToken(session.access_token)).accountId,
       staged.identity.id,
     );
-    assertEquals([...Deno.readDirSync(root)].map((e) => e.name).sort(), [
+    assertEquals(directoryNames(root), [
       ".identity-scratch",
       "accounts.json",
       "sessions.json",
@@ -325,16 +324,16 @@ Deno.test("identity transaction: prepared rejection discards both without public
     assertStrictEquals(f.accounts.capture(), staged.before);
     assertEquals(f.acl.capture().persistence.raw, null);
     f.transaction.assertReady();
-    assertEquals([...Deno.readDirSync(root)].map((e) => e.name).sort(), [
+    assertEquals(directoryNames(root), [
       ".identity-scratch",
       "vault",
     ]);
-    assertEquals([...Deno.readDirSync(transactionScratch(root))], []);
-    assertEquals([...Deno.readDirSync(`${root}/vault`)].map((e) => e.name), [
+    assertEquals(directoryNames(transactionScratch(root)), []);
+    assertEquals(directoryNames(`${root}/vault`), [
       ".identity-scratch",
     ]);
     assertEquals(
-      [...Deno.readDirSync(transactionScratch(`${root}/vault`, root))],
+      directoryNames(transactionScratch(`${root}/vault`, root)),
       [],
     );
   }));
@@ -404,27 +403,25 @@ for (
           undecided ? "prepared" : "decided",
         ],
       );
-      const names = (directory: string) =>
-        [...Deno.readDirSync(directory)].map((entry) => entry.name).sort();
       if (undecided) {
         assertEquals(error.includes(`identity crash: ${phase}`), true);
         const [access, accounts] =
           (saved.participants as { candidate: string }[])
             .map((participant) => participant.candidate);
-        assertEquals(names(root), [
+        assertEquals(directoryNames(root), [
           ".identity-scratch",
           "identity-transaction.json",
           "vault",
         ]);
         assertEquals(
-          names(transactionScratch(root)),
+          directoryNames(transactionScratch(root)),
           phase === "decision-attempt" || phase === "cleanup-accounts"
             ? [accounts]
             : [],
         );
-        assertEquals(names(`${root}/vault`), [".identity-scratch"]);
+        assertEquals(directoryNames(`${root}/vault`), [".identity-scratch"]);
         assertEquals(
-          names(transactionScratch(`${root}/vault`, root)),
+          directoryNames(transactionScratch(`${root}/vault`, root)),
           phase === "decision-attempt" || phase === "cleanup-access"
             ? [access]
             : [],
@@ -467,7 +464,7 @@ for (
       }
       f.transaction.recover(recovery.authority);
       assertEquals(
-        [...Deno.readDirSync(root)].map((e) => e.name).sort(),
+        directoryNames(root),
         undecided
           ? [".identity-scratch", "identity.lock", "sessions.json", "vault"]
           : [
@@ -478,10 +475,13 @@ for (
             "vault",
           ],
       );
-      assertEquals(names(transactionScratch(root)), []);
-      assertEquals(names(transactionScratch(`${root}/vault`, root)), []);
+      assertEquals(directoryNames(transactionScratch(root)), []);
+      assertEquals(
+        directoryNames(transactionScratch(`${root}/vault`, root)),
+        [],
+      );
       if (undecided) {
-        assertEquals(names(`${root}/vault`), [".identity-scratch"]);
+        assertEquals(directoryNames(`${root}/vault`), [".identity-scratch"]);
       }
     }));
 }

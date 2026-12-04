@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import { BoundFileStore } from "../server/config/file_store.ts";
 import { VaultConfigStore } from "../server/config/vault.ts";
@@ -77,7 +78,7 @@ for (const boot of [false, true]) {
       } finally {
         Deno.chmodSync(parent, 0o700);
       }
-      assertEquals([...Deno.readDirSync(parent)].length, 0);
+      assertEquals(directoryNames(parent).length, 0);
     }));
 }
 

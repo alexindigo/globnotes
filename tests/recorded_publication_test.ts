@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assertEquals, assertStrictEquals, assertThrows } from "@std/assert";
 import { BoundFileStore } from "../server/config/file_store.ts";
 import { StoredConfigConflict } from "../server/config/publication_outcome.ts";
@@ -72,7 +73,7 @@ Deno.test("recorded candidates: reentrant discard revokes the final native effec
     });
     armed = true;
     assertThrows(() => candidate.apply(), StoredConfigConflict, conflict);
-    assertEquals([store.capture().raw, [...Deno.readDirSync(root)]], [
+    assertEquals([store.capture().raw, directoryNames(root)], [
       null,
       [],
     ]);
@@ -159,7 +160,7 @@ Deno.test("recorded candidates: preparation leaves live bytes untouched; recover
       snapshot: candidate.record.after,
       warning: false,
     });
-    assertEquals([...Deno.readDirSync(root)].map((e) => e.name).sort(), [
+    assertEquals(directoryNames(root), [
       "identity.lock",
       "record.json",
     ]);
@@ -187,7 +188,7 @@ Deno.test("recorded candidates: undecided recovery discards only its alias and c
     replay.discard();
     replay.discard();
     assertEquals(store.capture().raw, null);
-    assertEquals([...Deno.readDirSync(root)].map((e) => e.name), [
+    assertEquals(directoryNames(root), [
       "identity.lock",
     ]);
   }));
@@ -223,7 +224,7 @@ Deno.test("recorded candidates: an absent undecided alias is discard-only, not d
     assertThrows(() => replay.apply(), StoredConfigConflict, conflict);
     replay.discard();
     assertEquals(store.capture().raw, null);
-    assertEquals([...Deno.readDirSync(root)].map((e) => e.name), [
+    assertEquals(directoryNames(root), [
       "identity.lock",
     ]);
   }));
@@ -401,7 +402,7 @@ Deno.test("recorded candidates: committed cleanup warning is separate, retry nev
     assertEquals(store.capture(), candidate.record.after);
     candidate.discard();
     assertEquals(store.capture().raw, raw);
-    assertEquals([...Deno.readDirSync(root)].map((e) => e.name), [
+    assertEquals(directoryNames(root), [
       "record.json",
     ]);
   }));

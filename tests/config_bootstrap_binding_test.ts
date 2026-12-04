@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assertEquals } from "@std/assert";
 import { bootServer } from "./helpers/boot.ts";
 import { createUuid } from "../shared/uuid.ts";
@@ -39,9 +40,7 @@ Deno.test("config bootstrap: first branding save after fresh setup retains valid
       brandStatus: response.status,
       body,
       brandConsumer: config.brand,
-      metadataEntries: [...Deno.readDirSync(`${vault}/.globnotes`)].map(
-        (entry) => entry.name,
-      ).sort(),
+      metadataEntries: directoryNames(`${vault}/.globnotes`),
     }));
     assertEquals(response.status, 200);
     assertEquals(config.brand.name, "First saved brand");

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { contentVersion, mergeText } from "../server/hub/merge.ts";
 import { NoteOperations } from "../server/notes/operations.ts";
@@ -158,7 +159,7 @@ Deno.test("hub saves: cancelled conflict-copy guard writes nothing and records n
     const error = await assertRejects(() => f.save("base", "mine"));
     assertEquals((error as { code: string }).code, "plugin_cancelled");
     assertEquals(f.notes.get("note").content, "theirs");
-    assertEquals([...Deno.readDirSync(f.vault)].map((e) => e.name), [
+    assertEquals(directoryNames(f.vault), [
       "note.md",
     ]);
     assertEquals(f.hub.conflicts(), []);

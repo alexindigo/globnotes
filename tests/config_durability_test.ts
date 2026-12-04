@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assert, assertEquals, assertThrows } from "@std/assert";
 import { dirname } from "@std/path";
 import { StateRootError } from "../server/config/state_root.ts";
@@ -195,9 +196,11 @@ for (const existing of [false, true]) {
             assert(
               events.some((e) => e.kind === "directory" && e.file === root),
             );
-            const [alias] = [...Deno.readDirSync(identityScratch(root))];
-            assert(alias?.isFile);
-            const file = `${identityScratch(root)}/${alias.name}`;
+            const scratch = identityScratch(root);
+            const aliases = directoryNames(scratch);
+            assertEquals(aliases.length, 1);
+            const file = `${scratch}/${aliases[0]}`;
+            assert(Deno.lstatSync(file).isFile);
             assertEquals(Deno.statSync(file).ino, Deno.statSync(target).ino);
             assertEquals(
               events.filter((e) => e.kind === "unlink" && e.file === file),
@@ -227,8 +230,9 @@ for (const existing of [false, true]) {
       );
       repo.assertUnchanged();
       const scratch = identityScratch(root);
-      const [retained] = [...Deno.readDirSync(scratch)];
-      const prior = `${scratch}/${retained.name}`;
+      const retained = directoryNames(scratch);
+      assertEquals(retained.length, 1);
+      const prior = `${scratch}/${retained[0]}`;
       observe((events) => {
         importFixtureAccount(
           repo,
@@ -253,7 +257,7 @@ for (const existing of [false, true]) {
           { kind: "directory", file: scratch },
         ]);
       }, (file) => file.startsWith(`${scratch}/`));
-      assertEquals([...Deno.readDirSync(identityScratch(root))], []);
+      assertEquals(directoryNames(identityScratch(root)), []);
       assertEquals(new AccountRepository(root).byId(ACCOUNT_B)?.login, "bob");
     }));
 }

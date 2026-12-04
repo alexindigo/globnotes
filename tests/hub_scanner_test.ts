@@ -5,6 +5,10 @@ import { VaultHub } from "../server/hub/hub.ts";
 import { contentVersion } from "../server/hub/merge.ts";
 import type { ChangeEntry } from "../server/hub/types.ts";
 import {
+  directoryNames,
+  observeDirectoryReads,
+} from "./helpers/directory_names.ts";
+import {
   type FixtureEnvironment,
   testEnvironment,
 } from "./helpers/environment.ts";
@@ -36,10 +40,9 @@ function fixture(env: FixtureEnvironment = testEnvironment()) {
  * or requiring the extra allow-sys permission that Deno.uid() needs. */
 function lockDirectory(directory: string): () => void {
   Deno.chmodSync(directory, 0);
-  const read = Deno.readDirSync;
   let privileged = false;
   try {
-    [...read(directory)];
+    directoryNames(directory);
     privileged = true;
   } catch (error) {
     if (!(error instanceof Deno.errors.PermissionDenied)) {
@@ -47,21 +50,22 @@ function lockDirectory(directory: string): () => void {
       throw error;
     }
   }
-  if (privileged) {
-    Deno.readDirSync = (name) => {
-      if (name === directory) {
-        throw new Deno.errors.PermissionDenied(
-          "scoped directory-read fault for privileged reader",
-        );
-      }
-      return read(name);
-    };
-  }
+  const restoreRead = privileged
+    ? observeDirectoryReads({
+      beforeRead(name) {
+        if (name === directory) {
+          throw new Deno.errors.PermissionDenied(
+            "scoped directory-read fault for privileged reader",
+          );
+        }
+      },
+    })
+    : undefined;
   let restored = false;
   return () => {
     if (restored) return;
     restored = true;
-    if (privileged) Deno.readDirSync = read;
+    restoreRead?.();
     Deno.chmodSync(directory, 0o700);
   };
 }

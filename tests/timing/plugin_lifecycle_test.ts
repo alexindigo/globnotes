@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "../helpers/directory_names.ts";
 
 import { currentBase } from "../helpers/storage.ts";
 import { assert, assertEquals } from "@std/assert";
@@ -333,10 +334,10 @@ for (
           {},
         ) as SyncCacheConsumer;
       const expected: Record<string, string> = {};
-      for (const entry of Deno.readDirSync(b.fixture.vault)) {
-        if (entry.name.endsWith(".md")) {
-          expected[entry.name.slice(0, -3)] = Deno.readTextFileSync(
-            `${b.fixture.vault}/${entry.name}`,
+      for (const name of directoryNames(b.fixture.vault)) {
+        if (name.endsWith(".md")) {
+          expected[name.slice(0, -3)] = Deno.readTextFileSync(
+            `${b.fixture.vault}/${name}`,
           );
         }
       }

@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import {
+  directoryEntries,
+  directoryNames,
+  directoryTreeFiles,
+} from "./helpers/directory_names.ts";
 import { assert, assertEquals } from "@std/assert";
 import { DriverWorker } from "../server/plugins/runtime.ts";
 import { readManifest } from "../server/plugins/manifest.ts";
@@ -6,7 +11,6 @@ import { pluginFixture } from "./helpers/plugin_fixture.ts";
 import { remotelySaveRemote } from "./helpers/remotely_save_remote.ts";
 import { createCodec } from "../plugins/globnotes-remotely-save/crypto.js";
 import { remotelySaveServerFixture } from "./helpers/remotely_save_fixture.ts";
-import { walkSync } from "@std/fs";
 import { hash } from "../plugins/globnotes-remotely-save/config.js";
 import { MAX_PLAINTEXT } from "../plugins/globnotes-remotely-save/crypto.js";
 import { done, pending, waitUntil } from "./helpers/wait.ts";
@@ -109,7 +113,7 @@ Deno.test("remotely-save: two production instances keep distinct keys, independe
     );
     await f.restart();
     assert(f.metadata("SELECT * FROM peer_files").length > 0);
-    for (const entry of walkSync(f.statePath, { includeDirs: false })) {
+    for (const entry of directoryTreeFiles(f.statePath)) {
       if (entry.name === "driver-secrets.sqlite") continue;
       const stored = decoder.decode(Deno.readFileSync(entry.path));
       for (const marker of [keyA, keyB, deletedPath]) {
@@ -201,7 +205,7 @@ for (const backend of ["s3", "webdav"] as const) {
       await f.configure(id, { enabled: true });
       assertEquals((await f.one(id)).status, "locked");
       assert(remote.objects.has(native));
-      assertEquals([...walkSync(f.vault, { includeDirs: false })], []);
+      assertEquals(directoryTreeFiles(f.vault), []);
       remote.fault(undefined);
       assertEquals((await f.sync(id)).status, "active");
       assertEquals(remote.objects.size, 0);
@@ -240,9 +244,7 @@ for (const backend of ["s3", "webdav"] as const) {
           await hash(exact),
         );
         assertEquals(
-          [...walkSync(f.vault, { includeDirs: false })].map((entry) =>
-            entry.name
-          ),
+          directoryTreeFiles(f.vault).map((entry) => entry.name),
           ["exact.bin"],
         );
         assert(
@@ -357,7 +359,7 @@ for (const backend of ["s3", "webdav"] as const) {
             );
           }
           const disk = new Map(
-            [...walkSync(f.vault, { includeDirs: false })].map((
+            directoryTreeFiles(f.vault).map((
               entry,
             ) => [
               entry.path.slice(f.vault.length + 1),
@@ -424,7 +426,7 @@ for (const backend of ["s3", "webdav"] as const) {
       const rows = f.metadata("SELECT * FROM peer_files"),
         count = mutations(remote).length;
       const disk = () =>
-        [...walkSync(f.vault, { includeDirs: false })].map((
+        directoryTreeFiles(f.vault).map((
           entry,
         ) => [entry.path, Deno.readFileSync(entry.path)]);
       const before = disk();
@@ -466,9 +468,7 @@ for (const backend of ["s3", "webdav"] as const) {
       assertEquals((await f.sync(id)).status, "active");
       assert(!Deno.statSync(`${f.vault}/folder/two.md`).isDirectory);
       assertEquals(
-        [...walkSync(f.vault, { includeDirs: false })].some((entry) =>
-          entry.name === "one.md"
-        ),
+        directoryTreeFiles(f.vault).some((entry) => entry.name === "one.md"),
         false,
       );
 
@@ -500,9 +500,7 @@ for (const backend of ["s3", "webdav"] as const) {
         ["three.md"],
       );
       assertEquals(
-        [...walkSync(f.vault, { includeDirs: false })].some((entry) =>
-          entry.name === "three.md"
-        ),
+        directoryTreeFiles(f.vault).some((entry) => entry.name === "three.md"),
         false,
       );
       await f.decide(id, "held_restore", ["three.md"]);
@@ -513,7 +511,7 @@ for (const backend of ["s3", "webdav"] as const) {
       remote.objects.clear();
       await f.sync(id);
       await f.decide(id, "remote_empty_delete");
-      assertEquals([...walkSync(f.vault, { includeDirs: false })], []);
+      assertEquals(directoryTreeFiles(f.vault), []);
       assertEquals(remote.objects.size, 0);
     } finally {
       await f.close();
@@ -530,7 +528,7 @@ for (const backend of ["s3", "webdav"] as const) {
       const remote = await remotelySaveRemote(backend);
       const codec = await createCodec(encryption, password);
       const files: Record<string, string> = {};
-      for (const entry of Deno.readDirSync(source)) {
+      for (const entry of directoryEntries(source)) {
         if (entry.isFile && entry.name.endsWith(".js")) {
           files[entry.name] = await Deno.readTextFile(
             new URL(entry.name, source),
@@ -640,7 +638,7 @@ for (const backend of ["s3", "webdav"] as const) {
         }]);
         assertEquals(deleted.state, "settled");
         assertEquals(remote.objects.size, 0);
-        assertEquals([...Deno.readDirSync(fixture.vault)], []);
+        assertEquals(directoryNames(fixture.vault), []);
       } finally {
         await worker.close();
         codec.close();
@@ -657,7 +655,7 @@ Deno.test("remotely-save: production plugin's needed optional keys lock in open 
   let worker: DriverWorker | undefined;
   try {
     const files: Record<string, string> = {};
-    for (const entry of Deno.readDirSync(source)) {
+    for (const entry of directoryEntries(source)) {
       if (entry.isFile && entry.name.endsWith(".js")) {
         files[entry.name] = await Deno.readTextFile(
           new URL(entry.name, source),

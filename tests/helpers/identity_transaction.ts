@@ -3,6 +3,7 @@ import { AclRepository } from "../../server/auth/acl.ts";
 import { IdentityTransaction } from "../../server/auth/transaction.ts";
 import { createOperationLease } from "../../server/operation_lease.ts";
 import { preparationContext } from "./account_preparation.ts";
+import { directoryNames } from "./directory_names.ts";
 import { identityScratch, UPDATE, VAULT_A } from "./identity.ts";
 import type { FixtureScope } from "./fixture_scope.ts";
 
@@ -13,8 +14,8 @@ export function stagedIdentityFile(
   owner = root,
 ): string {
   const scratch = transactionScratch(root, owner);
-  for (const entry of Deno.readDirSync(scratch)) {
-    const file = `${scratch}/${entry.name}`;
+  for (const name of directoryNames(scratch)) {
+    const file = `${scratch}/${name}`;
     if (Object.hasOwn(JSON.parse(Deno.readTextFileSync(file)), field)) {
       return file;
     }

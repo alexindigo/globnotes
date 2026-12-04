@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import {
   assert,
   assertEquals,
@@ -87,8 +88,7 @@ async function caught(body: () => unknown | Promise<unknown>) {
   }
   throw new Error("Expected rejection");
 }
-const entries = (directory: RecordDirectory) =>
-  [...Deno.readDirSync(directory.path)].map((entry) => entry.name).sort();
+const entries = (directory: RecordDirectory) => directoryNames(directory.path);
 
 for (const kind of ["raw", "channel"] as const) {
   fixtureTest(
@@ -1200,11 +1200,10 @@ for (const winner of [0, 1]) {
           ),
         );
         assertEquals(
-          Deno.readTextFileSync(
-            `${f.directory.path}/${entries(f.directory)[0]}`,
-          )
-            .startsWith('{"revision":'),
-          true,
+          entries(f.directory).map((name) =>
+            Deno.readTextFileSync(`${f.directory.path}/${name}`)
+          ).sort(),
+          ['{"revision":0}', '{"revision":1}'],
         );
         assertEquals(await producers[0].read(), null);
         gates[winner].resolve();

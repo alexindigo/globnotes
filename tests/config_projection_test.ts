@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assert, assertEquals, assertFalse, assertRejects } from "@std/assert";
 import {
   type Context,
@@ -167,9 +168,7 @@ Deno.test("config projection: pinned same-value writes fail before image effects
     const json = Deno.readTextFileSync(legacy),
       accountBytes = Deno.readTextFileSync(accounts),
       toml = Deno.readTextFileSync(`${root}/state/config.toml`);
-    const filesBefore = [...Deno.readDirSync(`${root}/state`)].map((entry) =>
-      entry.name
-    ).sort();
+    const filesBefore = directoryNames(`${root}/state`);
     const error = await assertRejects(
       () =>
         brandPost(
@@ -190,7 +189,7 @@ Deno.test("config projection: pinned same-value writes fail before image effects
     assertEquals(Deno.readTextFileSync(`${root}/state/config.toml`), toml);
     assertFalse(Deno.statSync(`${root}/state`).isFile);
     assertEquals(
-      [...Deno.readDirSync(`${root}/state`)].map((entry) => entry.name).sort(),
+      directoryNames(`${root}/state`),
       filesBefore,
     );
     const response = await brandPost(

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { stringify } from "@std/toml";
 import {
   assert,
@@ -326,9 +327,7 @@ for (const source of ["toml", "environment"] as const) {
           `${fixture.statePath}/plugins.json`,
           JSON.stringify({ disabled: ["inactive"] }),
         );
-        const before = [...Deno.readDirSync(fixture.statePath)].map((entry) =>
-          entry.name
-        ).sort();
+        const before = directoryNames(fixture.statePath);
         globalThis.Worker = new Proxy(WorkerConstructor, {
           construct(target, args) {
             starts++;
@@ -368,8 +367,7 @@ for (const source of ["toml", "environment"] as const) {
         }
         assertEquals(starts, 0);
         assertEquals(
-          [...Deno.readDirSync(fixture.statePath)].map((entry) => entry.name)
-            .sort(),
+          directoryNames(fixture.statePath),
           before,
         );
         assertFalse(

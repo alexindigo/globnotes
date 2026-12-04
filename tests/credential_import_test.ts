@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import { AccountRepository } from "../server/auth/accounts.ts";
 import * as accountExports from "../server/auth/accounts.ts";
@@ -161,8 +162,8 @@ Deno.test("credential import: release at staging rejects before the actual accou
       Deno.errors.NotFound,
     );
     assertEquals(
-      [...Deno.readDirSync(identityScratch(f.root))].filter((entry) =>
-        entry.name.startsWith(".config-")
+      directoryNames(identityScratch(f.root)).filter((name) =>
+        name.startsWith(".config-")
       ),
       [],
     );

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assertEquals, assertThrows } from "@std/assert";
 import {
   ConfigError,
@@ -36,7 +37,7 @@ Deno.test("metadata namespace: instance path uses the empty-slug prefix", () =>
       instanceMetadataPath("/notes", loaded.config.metadata.path),
       `${root}/state/_`,
     );
-    assertEquals([...Deno.readDirSync(root)], []);
+    assertEquals(directoryNames(root), []);
   }));
 
 Deno.test("metadata namespace: env can declare a metadata vault without relocating instance state", () =>
@@ -63,7 +64,7 @@ Deno.test("metadata namespace: env can declare a metadata vault without relocati
       ),
       `${root}/base/.globnotes`,
     );
-    assertEquals([...Deno.readDirSync(root)], []);
+    assertEquals(directoryNames(root), []);
   }));
 
 Deno.test("metadata namespace: TOML can declare a metadata vault without relocating instance state", () =>
@@ -80,7 +81,7 @@ Deno.test("metadata namespace: TOML can declare a metadata vault without relocat
       admin: "owner",
     });
     assertEquals(Object.keys(loaded.vaults), ["metadata"]);
-    assertEquals([...Deno.readDirSync(root)].map((entry) => entry.name), [
+    assertEquals(directoryNames(root), [
       "instance.toml",
     ]);
   }));
@@ -152,7 +153,7 @@ Deno.test("metadata namespace: old instance spelling fails loudly at the single-
       ConfigError,
       "only the sole globnotes vault is supported",
     );
-    assertEquals([...Deno.readDirSync(root)].map((entry) => entry.name), [
+    assertEquals(directoryNames(root), [
       "notes",
     ]);
   }));

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import {
   ACCESS_LEVELS,
@@ -39,7 +40,7 @@ Deno.test("identity ACL: all named levels override, rather than maximize, Everyb
     );
     const acl = new AclRepository(`${root}/vault`, VAULT_A, { accounts });
     assertEquals(acl.effectiveLevel(GUEST), "none");
-    assertEquals([...Deno.readDirSync(root)].map((e) => e.name).sort(), [
+    assertEquals(directoryNames(root), [
       ".identity-scratch",
       "accounts.json",
       "identity.lock",
@@ -89,7 +90,7 @@ Deno.test("identity ACL: guest Admin, malformed grants, unknown account IDs and 
         }), IdentityStateError);
     }
     assertEquals(acl.capture(), before);
-    assertEquals([...Deno.readDirSync(root)].map((e) => e.name).sort(), [
+    assertEquals(directoryNames(root), [
       ".identity-scratch",
       "accounts.json",
       "identity.lock",
@@ -103,7 +104,7 @@ Deno.test("identity ACL: creator/adopter preparation gives only that account Adm
     const acl = new AclRepository(`${root}/vault`, VAULT_A, { accounts });
     const prepared = prepareInitialAcl(VAULT_A, creator, "view");
     assertEquals(prepared.grants, { [creator.id]: "admin" });
-    assertEquals([...Deno.readDirSync(root)].map((e) => e.name).sort(), [
+    assertEquals(directoryNames(root), [
       ".identity-scratch",
       "accounts.json",
       "identity.lock",

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import {
   assertEquals,
   assertInstanceOf,
@@ -847,9 +848,7 @@ Deno.test("instance startup: recovery of an abandoned staged group releases cand
     const candidates = () =>
       [rootPath, config.statePath].flatMap((root) => {
         const scratch = transactionScratch(root, rootPath);
-        return [...Deno.readDirSync(scratch)].map((entry) =>
-          `${scratch}/${entry.name}`
-        );
+        return directoryNames(scratch).map((name) => `${scratch}/${name}`);
       });
     await assertRejects(
       () =>

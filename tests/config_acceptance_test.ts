@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { publicScenario } from "./helpers/fixture_scenarios.ts";
 import { assert, assertEquals, assertFalse } from "@std/assert";
 import { fromFileUrl } from "@std/path";
@@ -191,7 +192,7 @@ Deno.test("config acceptance: actual startup aggregates errors and missing defau
     assertEquals(stdout, "");
     assertFalse(stderr.includes(secret));
     assertFalse(await Deno.stat(metadata).then(() => true).catch(() => false));
-    assertEquals([...Deno.readDirSync(notes)].map((e) => e.name), [
+    assertEquals(directoryNames(notes), [
       "Retained.md",
     ]);
     assertEquals(

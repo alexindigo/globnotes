@@ -1,5 +1,6 @@
 import { testMetadata } from "./helpers/environment.ts";
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { publicScenario } from "./helpers/fixture_scenarios.ts";
 import { assert, assertEquals, assertThrows } from "@std/assert";
 import type { PathfinderRequest } from "@pathfinder/pathfinder";
@@ -273,8 +274,8 @@ Deno.test("conflict API: real HTTP choices reach disk, filtered inbox and ordina
       assertEquals((await json("conflicts")).total, 0);
       const copy = `${root}/vault/${saved.path}.md`;
       assertEquals(
-        [...Deno.readDirSync(`${root}/vault`)].some((e) =>
-          `${root}/vault/${e.name}` === copy
+        directoryNames(`${root}/vault`).some((name) =>
+          `${root}/vault/${name}` === copy
         ),
         action === "both",
       );

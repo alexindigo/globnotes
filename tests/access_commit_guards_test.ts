@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { HttpError, type PathfinderRequest } from "@pathfinder/pathfinder";
@@ -108,7 +109,7 @@ Deno.test("access commit: admitted Branding upload/removal cannot change files a
         originalIcon,
       );
       assertEquals(
-        [...Deno.readDirSync(directory)].map((entry) => entry.name).sort(),
+        directoryNames(directory),
         ["icon.svg", "logo.svg"],
       );
       assertEquals(lifecycle.epoch, epoch);
@@ -232,9 +233,7 @@ Deno.test("access commit: prepared operator approval and real pending-request de
           assertEquals(lifecycle.epoch, epoch);
           assert(lifecycle.writable());
           assertEquals(
-            [...Deno.readDirSync(`${config.statePath}/plugin-network`)].map(
-              (entry) => entry.name,
-            ),
+            directoryNames(`${config.statePath}/plugin-network`),
             ["guarded.json"],
           );
           assertEquals(

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { PluginHost } from "../server/plugins/host.ts";
@@ -169,8 +170,7 @@ Deno.test("review repairs: R09 private data cannot commit after real worker reti
       );
     }
     assertEquals(
-      [...Deno.readDirSync(`${fixture.statePath}/plugin-data/final-authority`)]
-        .map((entry) => entry.name),
+      directoryNames(`${fixture.statePath}/plugin-data/final-authority`),
       ["data.json"],
     );
   } finally {
@@ -259,14 +259,10 @@ Deno.test("review repairs: R09 final preparation followed by real deadline or cr
         assertEquals(reloaded.values, { private: "unchanged" });
         assertEquals(Deno.readTextFileSync(file), before);
         const residue = await waitUntil(() => {
-          const left = [
-            ...Deno.readDirSync(
-              `${fixture.statePath}/plugin-data/prepared-authority`,
-            ),
-          ].filter((entry) => entry.name.startsWith(".plugin-"));
-          return left.length
-            ? waitPending({ residue: left.map((entry) => entry.name) })
-            : done(left);
+          const left = directoryNames(
+            `${fixture.statePath}/plugin-data/prepared-authority`,
+          ).filter((name) => name.startsWith(".plugin-"));
+          return left.length ? waitPending({ residue: left }) : done(left);
         }, { label: "prepared-authority private residue removed" });
         assertEquals(residue, []);
         console.log(

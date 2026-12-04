@@ -20,7 +20,7 @@
     "capability": "module:node:fs",
     "line": 2,
     "source": "\"node:fs\"",
-    "context": "import { readdirSync, readFileSync } from \"node:fs\";",
+    "context": "import { readFileSync } from \"node:fs\";",
     "family": "legacy-record-import"
   },
   {
@@ -64,35 +64,11 @@
     "family": "legacy-record-import"
   },
   {
-    "file": "tests/hub_driver_acceptance_test.ts",
-    "capability": "module:jsr:@std/fs@^1.0.20",
-    "line": 4,
-    "source": "\"@std/fs\"",
-    "context": "import { walkSync } from \"@std/fs\";",
-    "family": "legacy-record-import"
-  },
-  {
-    "file": "tests/interop/remotely_save_real.ts",
-    "capability": "module:jsr:@std/fs@^1.0.20",
-    "line": 4,
-    "source": "\"@std/fs\"",
-    "context": "import { walkSync } from \"@std/fs\";",
-    "family": "legacy-record-import"
-  },
-  {
     "file": "tests/owned_child_test.ts",
     "capability": "module:tests/helpers/process_records.ts",
     "line": 15,
     "source": "\"./helpers/process_records.ts\"",
     "context": "import { publishRecord } from \"./helpers/process_records.ts\";",
-    "family": "legacy-record-import"
-  },
-  {
-    "file": "tests/remotely_save_acceptance_test.ts",
-    "capability": "module:jsr:@std/fs@^1.0.20",
-    "line": 9,
-    "source": "\"@std/fs\"",
-    "context": "import { walkSync } from \"@std/fs\";",
     "family": "legacy-record-import"
   },
   {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 // Deliberate targeted runner, not an optional/ignored deno test in the CI suite.
 import { assert, assertEquals } from "@std/assert";
-import { walkSync } from "@std/fs";
+import { directoryTreeFiles } from "../helpers/directory_names.ts";
 import { remotelySaveServerFixture } from "../helpers/remotely_save_fixture.ts";
 import { done, pending, waitUntil } from "../helpers/wait.ts";
 import { referenceCodecs, referenceStore } from "./remotely_save_reference.mjs";
@@ -259,7 +259,7 @@ for (const backend of ["s3", "webdav"]) {
             observations.push({ ...row, path, headers: [...actual.headers] });
           }
           const disk = new Map(
-            [...walkSync(f.vault, { includeDirs: false })].map((entry) => [
+            directoryTreeFiles(f.vault).map((entry) => [
               entry.path.slice(f.vault.length + 1),
               Deno.readFileSync(entry.path),
             ]),

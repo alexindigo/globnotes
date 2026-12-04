@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { assert, assertEquals } from "@std/assert";
 import { DatabaseSync } from "node:sqlite";
-import { walkSync } from "@std/fs";
+import { directoryTreeFiles } from "./helpers/directory_names.ts";
 import { storageServerFixture } from "./helpers/driver_fixture.ts";
 import { memoryRemote } from "./helpers/memory_remote.ts";
 import { done, pending, waitUntil } from "./helpers/wait.ts";
@@ -20,7 +20,7 @@ function sequence(statePath: string) {
 }
 function disk(vault: string) {
   return new Map(
-    [...walkSync(vault, { includeDirs: false })].map((
+    directoryTreeFiles(vault).map((
       entry,
     ) => [entry.path.slice(vault.length + 1), Deno.readFileSync(entry.path)]),
   );
@@ -410,7 +410,7 @@ Deno.test("driver acceptance: actual provider error strings are redacted across 
       ),
     );
     assert(!JSON.stringify(f.server().logs()).includes(marker));
-    for (const entry of walkSync(f.root, { includeDirs: false })) {
+    for (const entry of directoryTreeFiles(f.root)) {
       if (entry.path.endsWith("driver-secrets.sqlite")) continue;
       assert(
         !new TextDecoder().decode(Deno.readFileSync(entry.path)).includes(

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import {
   assert,
   assertEquals,
@@ -252,15 +253,18 @@ const phases = Object.keys(crashPhases) as Phase[];
 async function candidates(directory: string) {
   const matches: string[] = [];
   try {
-    for await (const entry of Deno.readDir(directory)) {
-      if (entry.isFile && /^\.config-[0-9a-f-]{36}$/.test(entry.name)) {
-        matches.push(join(directory, entry.name));
+    for (const name of directoryNames(directory)) {
+      const file = join(directory, name);
+      if (
+        /^\.config-[0-9a-f-]{36}$/.test(name) && (await Deno.lstat(file)).isFile
+      ) {
+        matches.push(file);
       }
     }
   } catch (error) {
     if (!(error instanceof Deno.errors.NotFound)) throw error;
   }
-  return matches.sort();
+  return matches;
 }
 
 /** Observe the files before SIGKILL or replay can make an early checkpoint

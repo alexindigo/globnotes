@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assertEquals, assertThrows } from "@std/assert";
 import {
   acquireIdentityOwnership,
@@ -84,7 +85,7 @@ Deno.test("identity ownership: initial contenders cannot replace the winner's lo
       unchanged.call(this, snapshot);
       if (
         !entered && snapshot.raw === null &&
-        [...Deno.readDirSync(root)].some((e) => e.name.startsWith(".config-"))
+        directoryNames(root).some((name) => name.startsWith(".config-"))
       ) {
         entered = true;
         winner = acquireIdentityOwnership(root);
@@ -109,18 +110,21 @@ Deno.test("identity ownership: initial publication contends with a held real chi
     const module = new URL("../server/auth/ownership.ts", import.meta.url).href;
     const storage =
       new URL("../server/config/file_store.ts", import.meta.url).href;
+    const listing =
+      new URL("./helpers/directory_names.ts", import.meta.url).href;
     const child = command(DENO, {
       args: [
         "eval",
         `import { acquireIdentityOwnership } from ${JSON.stringify(module)};
         import { BoundFileStore } from ${JSON.stringify(storage)};
+        import { directoryNames } from ${JSON.stringify(listing)};
         const root = ${
           JSON.stringify(root)
         }, unchanged = BoundFileStore.prototype.assertUnchanged;
         let entered = false;
         BoundFileStore.prototype.assertUnchanged = function(snapshot) {
           unchanged.call(this, snapshot);
-          if (entered || snapshot.raw !== null || ![...Deno.readDirSync(root)].some(e => e.name.startsWith('.config-'))) return;
+          if (entered || snapshot.raw !== null || !directoryNames(root).some(name => name.startsWith('.config-'))) return;
           entered = true;
           Deno.writeTextFileSync(root + '/ready', '');
           if (Deno.stdin.readSync(new Uint8Array(1)) !== 1) throw new Error('missing release');

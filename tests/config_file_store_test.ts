@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assert, assertEquals, assertThrows } from "@std/assert";
 import {
   BoundFileStore,
@@ -49,8 +50,8 @@ for (
         unchanged(snapshot);
         if (
           !held &&
-          [...Deno.readDirSync(`${root}/deployment`)].some((e) =>
-            e.name.startsWith(".config-")
+          directoryNames(`${root}/deployment`).some((name) =>
+            name.startsWith(".config-")
           )
         ) {
           held = true;
@@ -161,7 +162,7 @@ for (const { filename, after } of formats) {
   }
 }
 function residue(root: string): string[] {
-  return [...Deno.readDirSync(`${root}/deployment`)].map((e) => e.name).filter(
+  return directoryNames(`${root}/deployment`).filter(
     (name) => name.startsWith(".config-"),
   );
 }

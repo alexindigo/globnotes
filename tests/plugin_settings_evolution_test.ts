@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { fromFileUrl } from "@std/path";
 import type { RevisionedValues } from "../server/plugins/contracts.ts";
@@ -195,8 +196,8 @@ Deno.test("review repairs: R18 schema evolution keeps invalid current values and
   );
   assertEquals(await Deno.readTextFile(b.file), b.bytes);
   assertEquals(
-    [...Deno.readDirSync(`${b.fixture.statePath}/plugin-data/evolving`)].filter(
-      (entry) => entry.name.startsWith(".plugin-"),
+    directoryNames(`${b.fixture.statePath}/plugin-data/evolving`).filter(
+      (name) => name.startsWith(".plugin-"),
     ).length,
     0,
   );

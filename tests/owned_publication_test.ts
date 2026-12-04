@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import {
   assert,
   assertEquals,
@@ -40,8 +41,8 @@ function fixture(run: (root: string) => void) {
   });
 }
 const candidates = (root: string) =>
-  [...Deno.readDirSync(root)].filter((e) => e.name.startsWith(".config-")).map(
-    (e) => `${root}/${e.name}`,
+  directoryNames(root).filter((name) => name.startsWith(".config-")).map(
+    (name) => `${root}/${name}`,
   );
 function binding(
   root: string,
@@ -124,7 +125,7 @@ for (const kind of ["async", "thenable"] as const) {
       );
       assertEquals(entered, kind === "async" ? 0 : 1);
       assertStrictEquals(file.capture(), before);
-      assertEquals([...Deno.readDirSync(root)], []);
+      assertEquals(directoryNames(root), []);
     }));
 }
 
@@ -978,7 +979,7 @@ Deno.test("owned publication: async installer rejects before invocation or candi
         }) as unknown as (v: Value, s: StoredConfigSnapshot) => undefined,
       ), TypeError);
     assertEquals(entered, false);
-    assertEquals([...Deno.readDirSync(root)], []);
+    assertEquals(directoryNames(root), []);
   }));
 
 Deno.test("owned publication: untyped missing installer rejects before any allocation", () =>
@@ -999,7 +1000,7 @@ Deno.test("owned publication: untyped missing installer rejects before any alloc
         ),
       TypeError,
     );
-    assertEquals([...Deno.readDirSync(root)], []);
+    assertEquals(directoryNames(root), []);
   }));
 
 Deno.test("owned publication: notification sees installed exact state and cannot erase the committed result", () =>

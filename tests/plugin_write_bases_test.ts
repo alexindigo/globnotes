@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 
 /** Plugin contract 2 (docs/plugin-api.md "Contract version"): every plugin
  * write states its base through the same `base` parameter, renames included;
@@ -132,7 +133,7 @@ for (const operation of ["save", "remove"] as const) {
           assertEquals(result.path, "Shared");
           assertEquals(outer.read("Shared.md"), "outer update");
           assertEquals(
-            [...Deno.readDirSync(outer.vault)].map((entry) => entry.name),
+            directoryNames(outer.vault),
             ["Shared.md"],
           );
         } else {

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assertEquals, assertThrows } from "@std/assert";
 import {
   openSingleVaultBinding,
@@ -63,16 +64,15 @@ for (
             openSingleVaultBinding(instance, acl, () => {
               if (
                 entered ||
-                ![...Deno.readDirSync(instance)].some((e) =>
-                  e.name === ".identity-scratch"
-                )
+                !directoryNames(instance).includes(".identity-scratch")
               ) return;
               const scratch = identityScratch(instance);
-              const candidates = [...Deno.readDirSync(scratch)].filter((e) =>
-                e.name.startsWith(".config-")
+              const candidates = directoryNames(scratch).filter((name) =>
+                name.startsWith(".config-")
               );
               if (entered || candidates.length === 0) return;
-              candidate = `${scratch}/${candidates[0].name}`;
+              assertEquals(candidates.length, 1);
+              candidate = `${scratch}/${candidates[0]}`;
               if (failure === "publication") return;
               entered = true;
               if (failure === "ownership") throw Error("fixture owner retired");
@@ -103,13 +103,13 @@ for (
       }
       assertEquals(entered, true);
       assertEquals(
-        [...Deno.readDirSync(instance)].map((e) => e.name).sort(),
+        directoryNames(instance),
         failure === "competing"
           ? [".identity-scratch", "single-vault.json"]
           : [".identity-scratch"],
       );
       assertEquals(
-        [...Deno.readDirSync(identityScratch(instance))].map((e) => e.name),
+        directoryNames(identityScratch(instance)),
         failure === "foreign"
           ? [candidate.slice(identityScratch(instance).length + 1)]
           : [],
@@ -127,7 +127,7 @@ for (
         ], [winner, inode]);
       }
       assertEquals(
-        [...Deno.readDirSync(`${root}/vault`)].map((e) => e.name),
+        directoryNames(`${root}/vault`),
         failure === "acl" || failure === "acl-same-bytes"
           ? ["access.json"]
           : [],

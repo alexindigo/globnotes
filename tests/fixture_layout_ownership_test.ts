@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { publicScenario } from "./helpers/fixture_scenarios.ts";
 import {
   assert,
@@ -1093,7 +1094,7 @@ Deno.test("completed build: held production cannot supply a copyable input befor
         TypeError,
         "Boot requires an issued completed-build input",
       );
-      assertEquals([...Deno.readDirSync(cwd.value)], []);
+      assertEquals(directoryNames(cwd.value), []);
     } finally {
       release.resolve();
     }

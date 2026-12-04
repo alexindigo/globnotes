@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assert, assertEquals, assertThrows } from "@std/assert";
 import { DriverSecrets } from "../server/hub/drivers/secrets.ts";
 import { driverRedactor } from "../server/hub/drivers/redact.ts";
@@ -44,10 +45,10 @@ Deno.test("drivers: private mode-0600 keys, write-only status, instance isolatio
       false,
     );
     assertEquals(
-      [...Deno.readDirSync(fixture.statePath)].map((entry) => entry.name),
+      directoryNames(fixture.statePath),
       ["driver-secrets.sqlite"],
     );
-    assertEquals([...Deno.readDirSync(fixture.vault)], []);
+    assertEquals(directoryNames(fixture.vault), []);
   } finally {
     store?.close();
     await fixture.dispose();

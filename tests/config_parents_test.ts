@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assert, assertEquals, assertFalse, assertThrows } from "@std/assert";
 import {
   BoundFileStore,
@@ -21,7 +22,7 @@ Deno.test("config parents: preparation creates only absent parents, leaves confi
     store.prepareParents();
     assertEquals(store.settings, values);
     assert(Deno.statSync(`${root}/metadata/globnotes`).isDirectory);
-    assertFalse([...Deno.readDirSync(`${root}/metadata/globnotes`)].length > 0);
+    assertFalse(directoryNames(`${root}/metadata/globnotes`).length > 0);
     assertEquals(store.capture().persistence.raw, null);
     store.save({ brand: { name: "First" } });
     assertEquals(

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assertEquals } from "@std/assert";
 import { AclRepository } from "../server/auth/acl.ts";
 import { AccountRepository } from "../server/auth/accounts.ts";
@@ -40,11 +41,11 @@ Deno.test("identity declarations: missing login stays pending; the eventual acco
       pinned: true,
     });
     assertEquals(acl.effectiveLevel(GUEST), "none");
-    assertEquals([...Deno.readDirSync(root)], []);
+    assertEquals(directoryNames(root), []);
     importFixtureAccount(accounts, identityAccount());
     assertEquals(acl.declaredAdmin.pending, false);
     assertEquals(acl.effectiveLevel(principal(ACCOUNT_A)), "admin");
-    assertEquals([...Deno.readDirSync(root)].map((e) => e.name).sort(), [
+    assertEquals(directoryNames(root), [
       ".identity-scratch",
       "accounts.json",
       "identity.lock",

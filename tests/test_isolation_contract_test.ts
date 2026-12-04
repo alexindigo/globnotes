@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryEntries } from "./helpers/directory_names.ts";
 
 /**
  * Test-isolation contract (plans/test-isolation). `deno test --parallel`
@@ -448,8 +449,8 @@ const RULES: Rule[] = [
 
 const SOURCE = /\.(ts|js|mjs)$/;
 
-async function* sources(dir: string): AsyncGenerator<string> {
-  for await (const entry of Deno.readDir(dir)) {
+function* sources(dir: string): Generator<string> {
+  for (const entry of directoryEntries(dir)) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory) {
       if (entry.name === "node_modules" || entry.name === "client") continue;
@@ -489,7 +490,7 @@ async function scan(rule: Rule): Promise<string[]> {
   const violations: string[] = [];
   const used = new Set<number>();
   for (const scope of rule.scopes) {
-    for await (const file of sources(path.join(ROOT, scope))) {
+    for (const file of sources(path.join(ROOT, scope))) {
       const relative = path.relative(ROOT, file);
       if (file === SELF || rule.owners?.includes(relative)) continue;
       if (rule.exempt?.some((entry) => within(relative, entry.path))) continue;
@@ -638,7 +639,7 @@ Deno.test("isolation contract: filesystem paths use fromFileUrl, not URL pathnam
   );
   const violations: string[] = [];
   for (const scope of ["server", "tests", "client/tests", "scripts"]) {
-    for await (const file of sources(path.join(ROOT, scope))) {
+    for (const file of sources(path.join(ROOT, scope))) {
       if (file === SELF) continue;
       const relative = path.relative(ROOT, file);
       for (

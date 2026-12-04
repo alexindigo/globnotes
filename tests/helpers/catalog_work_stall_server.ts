@@ -5,6 +5,7 @@ import { PluginHost } from "../../server/plugins/host.ts";
 import { AuxiliaryFilesystem } from "../../server/plugins/auxiliary_fs.ts";
 import { processClock } from "../../server/observed_time.ts";
 import { auditInvocation } from "./catalog_work_audit.ts";
+import { directoryNames } from "./directory_names.ts";
 import { publishRecord, watchOwnerPipe } from "./process_records.ts";
 
 const clientOwner = watchOwnerPipe(Deno.stdin.readable, "native client");
@@ -29,9 +30,7 @@ PluginHost.prototype.invoke = function (handler, args, pre, timeout, options) {
         { length: 9 },
         (_, index) => Deno.readTextFileSync(`${vault}/Count9.md.${index}.bak`),
       );
-      const files = [...Deno.readDirSync(`${vault}/.globnotes-backup`)].map(
-        (item) => item.name,
-      );
+      const files = directoryNames(`${vault}/.globnotes-backup`);
       publishRecord(
         `${directory}/completed.json`,
         JSON.stringify({

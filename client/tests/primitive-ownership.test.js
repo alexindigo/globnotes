@@ -2,7 +2,8 @@
 // The source boundary is intentional: a mounted component cannot see a future
 // caller's scoped CSS or utility override. Native tests prove the painted result.
 import { describe, expect, it } from 'vitest';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { directoryEntries } from './helpers/directory-names.mjs';
 import { relative, join } from 'node:path';
 import { parse as parseSfc } from 'vue/compiler-sfc';
 import postcss from 'postcss';
@@ -11,8 +12,8 @@ const client = join(process.env.GLOBNOTES_PRIMITIVE_SOURCE_ROOT ?? process.cwd()
 const owners = new Set(['components/CustomButton.vue', 'components/TextInput.vue']);
 const primitives = new Set(['CustomButton', 'CtaButton', 'TextInput', 'SettingsButton', 'SettingsInput']);
 function files(directory) {
-  return readdirSync(directory, { withFileTypes: true }).flatMap(entry =>
-    entry.isDirectory() ? files(join(directory, entry.name)) : entry.name.endsWith('.vue') ? [join(directory, entry.name)] : []);
+  return directoryEntries(directory).flatMap(entry =>
+    entry.isDirectory ? files(join(directory, entry.name)) : entry.name.endsWith('.vue') ? [join(directory, entry.name)] : []);
 }
 const sources = ['components', 'views', 'partials'].flatMap(name => files(join(client, name)));
 const appearance = /^(?:!?)(?:(?:[\w-]+):)*(?:p[xytrblse]?-(?:\[|\d)|(?:min-)?h-(?:\[|\d)|bg-|text-(?!left$|right$|center$|justify$|nowrap$|wrap$|balance$|pretty$)|font-|leading-|opacity-|border(?:-|$)|rounded(?:-|$)|shadow(?:-|$)|ring(?:-|$)|outline(?:-|$)|\[-webkit-text-stroke|\[paint-order)/;

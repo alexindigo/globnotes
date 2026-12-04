@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import {
   assert,
   assertEquals,
@@ -297,7 +298,7 @@ Deno.test("fixture clock: native preload collision preserves existing bytes and 
       "File exists",
     );
     assertEquals(await Deno.readTextFile(preload), "existing preload\n");
-    assertEquals([...Deno.readDirSync(directory)].map((entry) => entry.name), [
+    assertEquals(directoryNames(directory), [
       "authenticator-time.mjs",
     ]);
   }));
@@ -416,7 +417,7 @@ Deno.test("fixture clock: failed driver composition has no escaped plugin root",
       "Invalid fixture clock time",
       "driver declaration failed",
     ]);
-    assertEquals([...Deno.readDirSync(scratch)], []);
+    assertEquals(directoryNames(scratch), []);
   }));
 
 Deno.test("fixture clock: native retirement fences held selection and queued advances before publication", () =>
@@ -471,7 +472,7 @@ Deno.test("fixture clock: native retirement fences held selection and queued adv
     await bounded(closing, "native selection retirement drain");
     await Promise.all([rejectedSelection, rejectedAdvance]);
     assertEquals([writes, clock.now()], [1, initial]);
-    assertEquals([...Deno.readDirSync(directory)].map((entry) => entry.name), [
+    assertEquals(directoryNames(directory), [
       "authenticator-time.mjs",
     ]);
   }));
@@ -556,7 +557,7 @@ for (const outcome of ["rejected", "completed"] as const) {
         expected,
       ]);
       assertEquals(
-        [...Deno.readDirSync(clock.directory)].map((entry) => entry.name),
+        directoryNames(clock.directory),
         ["time.json"],
       );
     }));
@@ -595,7 +596,7 @@ for (const boundary of ["write", "rename"] as const) {
       assertEquals(clock.now(), 100);
       assertEquals(read(), 100);
       assertEquals(
-        [...Deno.readDirSync(clock.directory)].map((entry) => entry.name),
+        directoryNames(clock.directory),
         ["time.json"],
       );
       failing = false;
@@ -839,7 +840,7 @@ Deno.test("fixture clock PR109: cancelled authentication retires queued advances
     await Promise.all([loginRejected, advanceRejected]);
     assertEquals(clock.now(), atAuthentication);
     assertEquals(
-      [...Deno.readDirSync(directory)].map((entry) => entry.name),
+      directoryNames(directory),
       ["authenticator-time.mjs"],
     );
   }));
@@ -1108,7 +1109,7 @@ Deno.test("fixture clock: invalid initial publication releases its owned root", 
       TypeError,
       "Invalid fixture clock time",
     );
-    assertEquals([...Deno.readDirSync(directory)], []);
+    assertEquals(directoryNames(directory), []);
   }));
 
 for (const boundary of ["write", "link"] as const) {
@@ -1133,7 +1134,7 @@ for (const boundary of ["write", "link"] as const) {
         ),
         cause,
       );
-      assertEquals([...Deno.readDirSync(directory)], []);
+      assertEquals(directoryNames(directory), []);
     }));
 }
 

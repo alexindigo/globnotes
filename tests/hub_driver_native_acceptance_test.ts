@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assert, assertEquals } from "@std/assert";
 import { hubDriverFixture } from "./helpers/driver_inprocess.ts";
 import { memoryRemote } from "./helpers/memory_remote.ts";
@@ -50,7 +51,7 @@ Deno.test("driver native acceptance: failed 13-file native group writes none, th
     const id = await f.add();
     assertEquals((await f.one(id)).status, "failed");
     assertEquals(f.hub.store.files(), []);
-    assertEquals([...Deno.readDirSync(f.vault)], []);
+    assertEquals(directoryNames(f.vault), []);
     assertEquals(f.supervisor.peers.sync(id).cursor, null);
     assertEquals((await f.run(id)).status, "active");
     assertEquals(f.hub.store.files().length, 13);
@@ -251,7 +252,7 @@ for (
       assertEquals((await f.one(id)).status, "failed");
       assertEquals((await f.one(id)).reason, "driver_contract_violation");
       assertEquals(f.hub.sequence(), 0);
-      assertEquals([...Deno.readDirSync(f.vault)], []);
+      assertEquals(directoryNames(f.vault), []);
       assertEquals(remote.batches, []);
     } finally {
       await f.close();

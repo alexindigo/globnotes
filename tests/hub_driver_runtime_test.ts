@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { DriverWorker, PluginRuntime } from "../server/plugins/runtime.ts";
 import { DriverContractError } from "../server/plugins/driver_contract.ts";
@@ -141,7 +142,7 @@ Deno.test("drivers: real Worker malformed pages fail closed and retire only that
     );
     assertEquals(worker.host.available, false);
     assertEquals(failures, ["driver_contract_violation"]);
-    assertEquals([...Deno.readDirSync(fixture.vault)], []);
+    assertEquals(directoryNames(fixture.vault), []);
   } finally {
     worker.stop();
     await fixture.dispose();

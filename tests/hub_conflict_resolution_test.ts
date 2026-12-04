@@ -1,5 +1,6 @@
 import { testMetadata } from "./helpers/environment.ts";
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assert, assertEquals } from "@std/assert";
 import { readConflict } from "../server/hub/conflicts.ts";
 import { hubOperationsFixture } from "./helpers/hub_fixture.ts";
@@ -76,7 +77,7 @@ Deno.test("conflict resolution: each explicit choice has only its exact fixed-pa
           : original,
       );
       assertEquals(
-        [...Deno.readDirSync(f.vault)].map((e) => e.name).sort(),
+        directoryNames(f.vault),
         action === "both" ? ["copy.md", "original.md"] : ["original.md"],
       );
       assertEquals(f.hub.conflict("pair")!.state, "resolved");
@@ -410,7 +411,7 @@ Deno.test("conflict resolution: partial failures journal actual effects, retain 
         stage === "reconcile";
       assertEquals(Deno.statSync(`${f.vault}/original.md`).isFile, true);
       assertEquals(
-        [...Deno.readDirSync(f.vault)].some((e) => e.name === "copy.md"),
+        directoryNames(f.vault).includes("copy.md"),
         !removed,
       );
       if (stage !== "record") {

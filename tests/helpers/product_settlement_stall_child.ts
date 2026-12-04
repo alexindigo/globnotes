@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./directory_names.ts";
 import { assert, assertEquals } from "@std/assert";
 import { PluginHost } from "../../server/plugins/host.ts";
 import { processClock } from "../../server/observed_time.ts";
@@ -121,9 +122,7 @@ try {
       assertEquals(host.status, "ready");
       assertEquals(host.degraded, false);
       assertEquals(host.generation, (before.host as typeof host).generation);
-      const files = [
-        ...Deno.readDirSync(`${b.fixture.vault}/.globnotes-backup`),
-      ].map((entry) => entry.name);
+      const files = directoryNames(`${b.fixture.vault}/.globnotes-backup`);
       assert(
         !files.includes("active.json") &&
           !files.some((name) => name.startsWith("stage-")),

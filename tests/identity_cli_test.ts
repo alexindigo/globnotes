@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assertEquals, assertRejects, assertThrows } from "@std/assert";
 import { fromFileUrl } from "@std/path";
 import { AccountRepository } from "../server/auth/accounts.ts";
@@ -147,7 +148,7 @@ Deno.test("identity CLI: fresh and ready creation is temporary, grants no vault,
       true,
     ]);
     assertEquals(
-      [...Deno.readDirSync(f.paths.instance)].map((e) => e.name).sort(),
+      directoryNames(f.paths.instance),
       [".identity-scratch", "accounts.json", "identity.lock", "sessions.json"],
     );
     assertEquals(
@@ -204,7 +205,7 @@ Deno.test("identity CLI: fresh and ready creation is temporary, grants no vault,
       [["alice", false], ["bob", true]],
     );
     assertEquals(
-      [...Deno.readDirSync(f.paths.instance)].map((e) => e.name).sort(),
+      directoryNames(f.paths.instance),
       [".identity-scratch", "accounts.json", "identity.lock", "sessions.json"],
     );
   }));
@@ -462,7 +463,7 @@ for (
 Deno.test("identity CLI: live ownership refuses immediately without queueing and permits only an explicit later retry", () =>
   identityFixture(async (root, scope) => {
     const f = context(root, scope), owner = recoveryForRoot(f.paths.instance);
-    const before = [...Deno.readDirSync(f.paths.instance)].map((e) => e.name);
+    const before = directoryNames(f.paths.instance);
     try {
       assertEquals(await f.cli(create, "temporary\n"), {
         code: 1,
@@ -474,7 +475,7 @@ Deno.test("identity CLI: live ownership refuses immediately without queueing and
       owner.close();
     }
     assertEquals(
-      [...Deno.readDirSync(f.paths.instance)].map((e) => e.name),
+      directoryNames(f.paths.instance),
       before,
     );
     assertEquals((await f.cli(create, "temporary\n")).code, 0);
@@ -531,7 +532,7 @@ Deno.test("identity CLI: actual stdin interruption releases ownership without cr
       refusal,
     ]);
     assertEquals(
-      [...Deno.readDirSync(f.paths.instance)].map((e) => e.name).sort(),
+      directoryNames(f.paths.instance),
       ["identity.lock"],
     );
     const owner = recoveryForRoot(f.paths.instance);
@@ -592,7 +593,7 @@ for (
       });
       assertEquals([
         await Deno.readTextFile(file),
-        [...Deno.readDirSync(f.paths.instance)].map((e) => e.name).sort(),
+        directoryNames(f.paths.instance),
       ], [
         bytes,
         dir === "meta/_" ? ["config.json", "identity.lock"] : ["identity.lock"],
@@ -683,11 +684,11 @@ Deno.test("identity CLI: recover the decided configured-root pair before admitti
       restored.capture().value.grants,
     ], [["alice", "bob"], "view", { [prepared.identity.id]: "admin" }]);
     assertEquals(
-      [...Deno.readDirSync(f.paths.instance)].map((e) => e.name).sort(),
+      directoryNames(f.paths.instance),
       [".identity-scratch", "accounts.json", "identity.lock", "sessions.json"],
     );
     assertEquals(
-      [...Deno.readDirSync(identityScratch(f.paths.instance))],
+      directoryNames(identityScratch(f.paths.instance)),
       [],
     );
   }));

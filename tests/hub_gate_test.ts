@@ -1,5 +1,6 @@
 import { testMetadata, testServices } from "./helpers/environment.ts";
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 
 /** The hub write gate (docs/hub.md "Write gate"): vault effects need a gate
  * pass, the gate records them with their origin, staging stays out of the
@@ -248,7 +249,7 @@ Deno.test("hub gate: plugin filesystem effects in the vault are recorded as the 
       [["data.bin", "created", "globnotes", "plugin:auxiliary"]],
     );
     assertEquals(
-      [...Deno.readDirSync(b.vault)].filter((e) => isStagingName(e.name)),
+      directoryNames(b.vault).filter(isStagingName),
       [],
     );
   } finally {

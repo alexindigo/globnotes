@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assertEquals, assertThrows } from "@std/assert";
 import { identityFixture, identityScratch } from "./helpers/identity.ts";
 import { transactionContext } from "./helpers/identity_transaction.ts";
@@ -20,20 +21,20 @@ for (const role of ["accounts", "access"] as const) {
       );
       assertEquals(Deno.readTextFileSync(file), "foreign winner");
       assertEquals(
-        [...Deno.readDirSync(root)].map((e) => e.name).sort(),
+        directoryNames(root),
         role === "accounts"
           ? [".identity-scratch", "accounts.json", "vault"]
           : [".identity-scratch", "vault"],
       );
-      assertEquals([...Deno.readDirSync(identityScratch(root))], []);
+      assertEquals(directoryNames(identityScratch(root)), []);
       assertEquals(
-        [...Deno.readDirSync(`${root}/vault`)].map((e) => e.name).sort(),
+        directoryNames(`${root}/vault`),
         role === "access"
           ? [".identity-scratch", "access.json"]
           : [".identity-scratch"],
       );
       assertEquals(
-        [...Deno.readDirSync(identityScratch(`${root}/vault`, root))],
+        directoryNames(identityScratch(`${root}/vault`, root)),
         [],
       );
     }));

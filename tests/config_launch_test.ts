@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { assert, assertEquals, assertFalse } from "@std/assert";
 import { parse, stringify } from "@std/toml";
 import { fromFileUrl } from "@std/path";
@@ -181,7 +182,7 @@ Deno.test("config launch: invalid launcher configuration stops before mkdir/chow
     assertFalse(
       await Deno.stat(`${root}/metadata`).then(() => true).catch(() => false),
     );
-    assertEquals([...Deno.readDirSync(`${root}/vault's ; $(unrequested)`)], []);
+    assertEquals(directoryNames(`${root}/vault's ; $(unrequested)`), []);
   }));
 
 Deno.test("config launch: recursive metadata ownership cannot include the mounted notes root", async () => {

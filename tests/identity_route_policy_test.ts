@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryEntries } from "./helpers/directory_names.ts";
 import {
   assert,
   assertEquals,
@@ -137,7 +138,7 @@ Deno.test("identity route policy: all discovered endpoints declare operations an
   );
   const operations: Record<string, string> = {};
   const visit = (directory: string) => {
-    for (const entry of Deno.readDirSync(`${root}${directory}`)) {
+    for (const entry of directoryEntries(`${root}${directory}`)) {
       const file = `${directory}${entry.name}`;
       if (entry.isDirectory) visit(`${file}/`);
       else if (file.endsWith(".ts") && file !== "_/00-auth.ts") {

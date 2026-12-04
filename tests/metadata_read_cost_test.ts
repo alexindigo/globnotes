@@ -12,6 +12,7 @@ import { LivenessClock } from "./helpers/worker_liveness.ts";
 import { hubOperationsFixture } from "./helpers/hub_fixture.ts";
 import { queryMetadata } from "../server/metadata/query.ts";
 import { metadataQuery } from "../server/metadata/contracts.ts";
+import { observeDirectoryReads } from "./helpers/directory_names.ts";
 
 Deno.test("metadata read cost: warm get and bounded queries do not rescan the vault or every directory", async () => {
   const count = Number(Deno.env.get("GLOBNOTES_METADATA_COST_NOTES") ?? 128);
@@ -44,8 +45,7 @@ Deno.test("metadata read cost: warm get and bounded queries do not rescan the va
   const p = new MetadataProjection(f.hub, {
     clock: new ObservedClock(scheduler),
   });
-  const nativeDir = Deno.readDirSync,
-    nativeReal = Deno.realPathSync,
+  const nativeReal = Deno.realPathSync,
     nativeStat = Deno.lstatSync,
     files = f.hub.store.files.bind(f.hub.store);
   let io = {
@@ -55,19 +55,19 @@ Deno.test("metadata read cost: warm get and bounded queries do not rescan the va
     stats: 0,
     inventories: 0,
   };
+  let restoreDirectoryReads: (() => void) | undefined;
   try {
     const warmStart = performance.now();
     p.records();
     const warmMs = performance.now() - warmStart;
-    Deno.readDirSync = (path) => {
-      io.directories++;
-      return (function* () {
-        for (const entry of nativeDir(path)) {
-          io.entries++;
-          yield entry;
-        }
-      })();
-    };
+    restoreDirectoryReads = observeDirectoryReads({
+      beforeRead: () => {
+        io.directories++;
+      },
+      onEntry: () => {
+        io.entries++;
+      },
+    });
     Deno.realPathSync = (path) => {
       io.realpaths++;
       return nativeReal(path);
@@ -136,7 +136,7 @@ Deno.test("metadata read cost: warm get and bounded queries do not rescan the va
       );
     }
   } finally {
-    Deno.readDirSync = nativeDir;
+    restoreDirectoryReads?.();
     Deno.realPathSync = nativeReal;
     Deno.lstatSync = nativeStat;
     f.hub.store.files = files;

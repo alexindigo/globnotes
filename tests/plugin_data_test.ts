@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import { publicScenario } from "./helpers/fixture_scenarios.ts";
 
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
@@ -335,9 +336,9 @@ Deno.test("review repairs: R02 publication failure reports persisted revision, f
         await runtime.close();
       }
       assertEquals(
-        [...Deno.readDirSync(`${b.fixture.statePath}/plugin-network`)].filter((
-          entry,
-        ) => entry.name.startsWith(".permission-")).length,
+        directoryNames(`${b.fixture.statePath}/plugin-network`).filter((name) =>
+          name.startsWith(".permission-")
+        ).length,
         0,
       );
     } finally {
@@ -755,7 +756,7 @@ Deno.test("plugin persistence: relocated owner, defaults, CAS and restart read-b
         ).page(page)).values.message,
         "operator",
       );
-      assertEquals([...Deno.readDirSync(fixture.vault)].length, 0);
+      assertEquals(directoryNames(fixture.vault).length, 0);
     });
     await t.step(
       "private data is a distinct revisioned namespace",
@@ -914,9 +915,8 @@ Deno.test("plugin persistence: corruption, schema mismatch, symlinks and denied 
       );
       assertEquals(await Deno.readTextFile(dataFile), raw);
       assertEquals(
-        [...Deno.readDirSync(dir)].filter((entry) =>
-          entry.name.startsWith(".plugin-")
-        ).length,
+        directoryNames(dir).filter((name) => name.startsWith(".plugin-"))
+          .length,
         0,
       );
     });

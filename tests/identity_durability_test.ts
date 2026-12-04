@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { directoryNames } from "./helpers/directory_names.ts";
 import {
   assert,
   assertEquals,
@@ -78,9 +79,11 @@ for (const lane of ["live", "offline", "startup", "cli"] as const) {
           }
           const aliases = [identityScratch(vault, root), identityScratch(root)]
             .map((dir) => {
-              const [entry] = [...Deno.readDirSync(dir)];
-              assert(entry?.isFile);
-              return `${dir}/${entry.name}`;
+              const names = directoryNames(dir);
+              assertEquals(names.length, 1);
+              const file = `${dir}/${names[0]}`;
+              assert(Deno.lstatSync(file).isFile);
+              return file;
             });
           const observe = (file: string) =>
             file === journal || aliases.includes(file);
@@ -503,9 +506,7 @@ function observePair(
       f.acl.capture().value.grants,
       f.acl.capture().value.everybody,
       Deno.statSync(root).isDirectory &&
-      [...Deno.readDirSync(root)].some((entry) =>
-        entry.name === "identity-transaction.json"
-      ),
+      directoryNames(root).includes("identity-transaction.json"),
     ]);
     return undefined;
   };

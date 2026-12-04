@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { directoryNames } from "../helpers/directory-names.mjs";
 import { caseName, CASE_DURATION_MS, concurrencyValue, FILE_CASES, nativeChildArguments, NATIVE_HELPERS, NATIVE_SHARDS, parseShardArguments, partitionCases, runChildren, SELECTION, selectCases, selectShard, SERIAL_CASES, validateNativeInventory } from "./legacy-native-suite.mjs";
 import { PREFIX_AUTH_CASES, parsePrefixAuthArguments, prefixAuthSelection } from "./prefix-auth-cases.mjs";
 import { REVIEW_REPAIR_CASES, parseReviewRepairArguments, reviewRepairSelection } from "./review-repair-cases.mjs";
@@ -20,7 +21,7 @@ describe("native suite child result ownership", () => {
     expect(FILE_CASES["client/tests/e2e/layered-config-native.mjs"]).toEqual(["layered-config-native"]);
   });
   const directory = process.cwd() + "/client/tests/e2e";
-  const inventory = readdirSync(directory);
+  const inventory = directoryNames(directory);
   it("partitions the complete measured inventory exactly once, including variants and shared controls", () => {
     const shards = partitionCases();
     expect(shards).toEqual(partitionCases());

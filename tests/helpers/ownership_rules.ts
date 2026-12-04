@@ -659,9 +659,9 @@ export const SYNC_CONTROL = "tests/helpers/sync_status_control.ts";
 export const SYNC_NATIVE = "client/tests/e2e/sync-status-native.mjs";
 export const SYNC_PRELOAD = "tests/helpers/sync_status_preload.ts";
 export const RECORD_MODULE_RULES = {
-  "node:fs": [],
+  "node:fs": ["client/tests/helpers/directory-names.mjs"],
   "node:fs/promises": [],
-  "jsr:@std/fs@^1.0.20": [],
+  "jsr:@std/fs@^1.0.20": ["tests/helpers/directory_names.ts"],
   "jsr:/@std/fs@^1.0.20/copy": [],
   [RECORD_CHANNEL]: [
     "tests/helpers/identity_crash_child.ts",
