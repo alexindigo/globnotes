@@ -1,5 +1,15 @@
 # Changelog
 
+## v3.0.1 (2026-12-03)
+
+### Docs
+
+- The README describes the released v3: it starts from the published images
+  (`alexindigo/globnotes:3`), always keeps application state on its own mount
+  so accounts survive container replacement, covers rootless Podman and both
+  ways to create the first account, and lists the current features. The
+  out-of-date "v3 is not released" and build-from-source instructions are gone.
+
 ## v3.0.0 (2026-12-03)
 
 globnotes v3 replaces the single login with instance accounts and per-vault
