@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## v3.0.0 (2026-12-03)
+
+globnotes v3 replaces the single login with instance accounts and per-vault
+access. Existing v2 installs that have a login or a saved public access choice
+stop at startup with a migration-required message and their files stay
+untouched; a migration tool will follow in a later release. Until then, v2
+users should stay on v2.6.x (Docker: pin the `v2` tag instead of `latest`).
+See [MIGRATION.md](MIGRATION.md).
 
 ### Breaking
 
@@ -81,6 +88,100 @@
   plus signs correctly and avoids downloading unchanged files with strong validators.
 - Background tabs free their live connections and catch up on return. Brief
   server stalls no longer count as time spent running a plugin.
+
+## v2.6.1 (2026-11-10)
+
+### Fixed
+
+Markup inside a note can no longer run in the browser. Search shows titles and
+matches as text while keeping their highlights. Saved notes and previews keep
+safe HTML formatting but drop scripts and event handlers, and a configured logo
+accent color can no longer inject SVG attributes.
+
+A vault path written with `..` or repeated slashes now works the same everywhere:
+storage, indexing and file serving all use one normalized path. The first index
+of a vault counts only notes that were actually indexed as done, and reports
+failed ones separately.
+
+A busy search database is no longer reported as missing FTS5 support. Opening an
+existing index no longer takes an unneeded write lock, other SQLite errors keep
+their original message, and a failed start closes its database connection.
+
+Existing attachments whose names contain `?`, `:`, `*` or `%` can be downloaded
+and follow their notes when moved. Links rewritten by a move escape parentheses
+in file names, so the Markdown link stays intact.
+
+## v2.6.0 (2026-11-04)
+
+### Added
+
+AI agents can work with the vault over the Model Context Protocol (MCP). The
+globnotes server now serves an MCP endpoint at `<prefix>/_/mcp` with seven tools:
+search notes, read a note, list a folder, list tags, and create, update (or
+rename) and delete a note. It uses the same login token, write path and plugin
+guards as the web app; in `read_only` mode it offers only the read tools. Update
+and delete can take the `last_modified` the agent read, and then refuse to
+overwrite a note changed since. It works over plain HTTP and is on by default;
+`GLOBNOTES_MCP_ENABLED=false` turns it off.
+
+MCP search, folder and tag pages stay within 25,000 characters; oversized fields
+are shortened and marked. Large notes can be read in parts. Text results include
+the full JSON for clients that read only text, and tool errors don't expose
+server paths. Server instructions explain how to browse, read and edit notes.
+`docs/mcp.md` has setup guides for Claude Code, Codex CLI, Gemini CLI, opencode,
+Cursor, VS Code, Zed and `mcp-remote`.
+
+`GLOBNOTES_MCP_RATE_LIMIT` sets the MCP tool calls allowed per minute per client
+(default 600; `0` turns it off). Over the limit, clients get `429` with
+`Retry-After`.
+
+The optional `GLOBNOTES_ALLOWED_HOSTS` setting lists the host names or IP addresses
+the server answers. When set, other `Host` values get `421 Misdirected Request`
+on every route (web app, API, files and MCP), stopping DNS rebinding.
+
+In `none` or `read_only` mode without `GLOBNOTES_ALLOWED_HOSTS`, globnotes warns
+about DNS rebinding at startup and when setup or access settings switch to such
+a mode.
+
+### Fixed
+
+Search and the tag list stay fast in large vaults. Each search first checks the
+vault for changed notes, and that check took time proportional to the square of
+the number of notes: about 17 seconds per search at 10,000 notes, during which
+the server answered nothing else. It now takes milliseconds. The first index of
+a vault also builds much faster (10,000 notes in seconds rather than minutes),
+because index writes are saved in batches instead of one disk sync per statement.
+
+Deep search pages, including folder-filtered searches, no longer fetch every
+earlier result. The search API accepts `offset` alongside `limit`. Large vaults
+and folders no longer fail to list notes or return searches with tens of thousands
+of matches. Invalid search page parameters return 422 instead of being silently
+accepted or causing an internal server error.
+
+Plugins keep working when the server is briefly not scheduled, such as on a busy
+NAS, in a paused VM or during a large index sync. Plugin time limits count only
+time in which globnotes was actually running, and a plugin worker counts as stuck
+after 3 seconds without a heartbeat instead of 0.75 seconds. Such pauses are
+logged as warnings.
+
+Existing folders whose names contain `?`, `:` or `*` can now be listed and used
+as a search folder filter, in both the web app and MCP.
+
+One unreadable note no longer stops an index pass or makes every search fail.
+The other notes continue to be indexed, deleted notes leave the results, and
+the unreadable note keeps its previous index entry until it can be read again.
+Its failure is logged without repeating the same error on every search.
+
+Plugins receive outside-change notifications only after a note's index update
+succeeds. A failed update no longer announces a change that was rolled back or
+mistakes globnotes' own write for an outside edit when it retries.
+
+Listing a folder that links outside the vault now returns 400, and listing a
+file as a folder returns 404, instead of an internal server error (500).
+
+The note viewer tells assistive technology it is busy until diagrams and fonts
+have finished laying out. Only the latest render request ends that busy period,
+including when rendering fails or the viewer closes.
 
 ## v2.5.0 (2026-10-21)
 
