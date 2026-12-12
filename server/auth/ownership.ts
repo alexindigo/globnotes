@@ -44,8 +44,22 @@ export function acquireIdentityOwnership(root: string): {
       held = winner;
     }
   }
+  // Deno opens files close-on-exec on POSIX. Keep this handle private and
+  // never pass it through child stdio.
   const handle = Deno.openSync(held.binding.target, { read: true });
+  let locked = false;
   let closed = false;
+  function close() {
+    if (closed) return;
+    closed = true;
+    try {
+      // flock is attached to the open file description. Even a close-on-exec
+      // copy held briefly between fork and exec can keep it locked after close.
+      if (locked) handle.unlockSync();
+    } finally {
+      handle.close();
+    }
+  }
   try {
     const stat = handle.statSync();
     const node = held.binding.nodes.find((n) =>
@@ -56,22 +70,23 @@ export function acquireIdentityOwnership(root: string): {
       node.identity.dev !== stat.dev
     ) throw new StoredConfigConflict();
     store.assertUnchanged(held);
-    if (!handle.tryLockSync(true)) throw new IdentityOwnershipError();
+    locked = handle.tryLockSync(true);
+    if (!locked) throw new IdentityOwnershipError();
     const assertCurrent = () => {
       if (closed) throw new IdentityOwnershipError();
       store.assertUnchanged(held);
     };
     assertCurrent();
-    return Object.freeze({
-      assertCurrent,
-      close() {
-        if (closed) return;
-        closed = true;
-        handle.close();
-      },
-    });
+    return Object.freeze({ assertCurrent, close });
   } catch (error) {
-    handle.close();
+    try {
+      close();
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        "Failed to acquire and release identity ownership.",
+      );
+    }
     throw error;
   }
 }

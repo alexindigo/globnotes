@@ -3,9 +3,11 @@ import { type FixtureScope, fixtureScope } from "./fixture_scope.ts";
 import type { OwnedResource } from "../../shared/ownership.js";
 import {
   type ChildOptions,
+  holdInheritedDescriptor,
   spawnCommand,
   spawnCommandGroup,
 } from "./process.ts";
+import { bounded } from "./worker_liveness.ts";
 
 /** Low-level scheduling port for contract controls, never a whole-driver clock. */
 export interface ChildSignalClock {
@@ -29,6 +31,27 @@ export interface OwnedChild {
   signalAfter(milliseconds: number, signal: Deno.Signal): () => void;
   terminate(graceMs: number): Promise<Deno.CommandStatus>;
   reap(): Promise<Deno.CommandStatus>;
+}
+
+/** Keep an explicitly duplicated lock descriptor until the test scope closes. */
+export function holdOwnedDescriptor(scope: FixtureScope, fd: number): number {
+  const custody: { witness?: ReturnType<typeof holdInheritedDescriptor> } = {};
+  scope.defer(async () => {
+    const { witness } = custody;
+    if (!witness) return;
+    const [code, signal] = await bounded(
+      witness.release(),
+      "reap inherited descriptor witness",
+    );
+    if (code !== 0 || signal !== null) {
+      throw new Error(`Descriptor witness exited with ${code}, ${signal}`);
+    }
+  });
+  const witness = custody.witness = holdInheritedDescriptor(fd);
+  if (witness.pid === undefined) {
+    throw new Error("Descriptor witness did not spawn");
+  }
+  return witness.pid;
 }
 
 /** Own a finite command and its output together. Exit of the direct child

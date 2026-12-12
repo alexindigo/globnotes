@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+
 /**
  * The one launcher for child processes started by server tests.
  *
@@ -57,6 +60,24 @@ export function command(
     clearEnv: true,
     env: childEnvironment(options.env),
   });
+}
+
+/** Lock regression only: explicitly pass a duplicate as fd 3 so the child
+ * retains the parent's open file description beyond exec. The child never
+ * opens or locks the file itself. */
+export function holdInheritedDescriptor(fd: number) {
+  const child = spawn("/bin/sh", ["-c", "IFS= read -r release || :"], {
+    env: childEnvironment(),
+    stdio: ["pipe", "ignore", "inherit", fd],
+  });
+  const exited = once(child, "close");
+  return {
+    pid: child.pid,
+    release() {
+      child.stdin?.end();
+      return exited;
+    },
+  };
 }
 
 /** Fence scoped launches after command construction, which can run getters. */

@@ -11,6 +11,7 @@ import {
 } from "../server/config/file_store.ts";
 import { identityFixture } from "./helpers/identity.ts";
 import { command, DENO } from "./helpers/process.ts";
+import { holdOwnedDescriptor } from "./helpers/owned_child.ts";
 import { done, pending, waitUntil, watchChild } from "./helpers/wait.ts";
 
 Deno.test("identity ownership: stable inode, nonblocking contention and release", () =>
@@ -60,6 +61,123 @@ Deno.test("identity ownership: a real child cannot queue recovery behind the ser
     }
     assertEquals((await run()).code, 0);
   }));
+
+function inspectLockDescriptors(
+  path: string,
+  pid: number | "self",
+): { fd: number; locks: string[] }[] {
+  // Deno requires full permissions for /proc. Keep that observation in a
+  // short-lived fixture subprocess, not in the test or server permissions.
+  const listing = new URL("./helpers/directory_names.ts", import.meta.url);
+  const result = command(DENO, {
+    args: [
+      "eval",
+      String.raw`import { directoryNames } from ${JSON.stringify(listing.href)};
+      const [path, pid] = Deno.args;
+      const proc = '/proc/' + pid;
+      const descriptors = directoryNames(proc + '/fd').flatMap(fd => {
+        try {
+          if (Deno.readLinkSync(proc + '/fd/' + fd) !== path) return [];
+        } catch (error) {
+          if (error instanceof Deno.errors.NotFound) return [];
+          throw error;
+        }
+        const locks = Deno.readTextFileSync(proc + '/fdinfo/' + fd)
+          .split('\n').filter(line => line.startsWith('lock:'));
+        return [{fd: Number(fd), locks}];
+      });
+      console.log(JSON.stringify(descriptors));`,
+      path,
+      String(pid),
+    ],
+  }).outputSync();
+  assertEquals(result.code, 0, new TextDecoder().decode(result.stderr));
+  return JSON.parse(new TextDecoder().decode(result.stdout));
+}
+
+Deno.test({
+  name:
+    "identity ownership: ordinary exec does not inherit the lock descriptor",
+  ignore: Deno.build.os !== "linux",
+  fn: () =>
+    identityFixture((root, scope) => {
+      const owner = acquireIdentityOwnership(root);
+      scope.defer(owner.close);
+      assertEquals(
+        inspectLockDescriptors(
+          `${Deno.realPathSync(root)}/identity.lock`,
+          "self",
+        ),
+        [],
+      );
+      owner.assertCurrent();
+    }),
+});
+
+for (const handoff of ["close", "failed final validation"] as const) {
+  Deno.test({
+    name:
+      `identity ownership: ${handoff} releases the lock while a child retains its descriptor`,
+    ignore: Deno.build.os !== "linux",
+    fn: () =>
+      identityFixture((root, scope) => {
+        const file = `${Deno.realPathSync(root)}/identity.lock`;
+        let witnessPid: number | undefined;
+        function duplicateHeldLock(fd: number, locks: string[]) {
+          assertEquals(locks.length, 1);
+          witnessPid = holdOwnedDescriptor(scope, fd);
+          assertEquals(inspectLockDescriptors(file, witnessPid), [{
+            fd: 3,
+            locks,
+          }]);
+        }
+        if (handoff === "close") {
+          const owner = acquireIdentityOwnership(root);
+          scope.defer(owner.close);
+          const descriptors = inspectLockDescriptors(file, Deno.pid);
+          assertEquals(descriptors.length, 1);
+          const [{ fd, locks }] = descriptors;
+          duplicateHeldLock(fd, locks);
+          owner.close();
+        } else {
+          const unchanged = BoundFileStore.prototype.assertUnchanged;
+          // Change the bytes on the same inode at the first validation after
+          // lock acquisition. The real store check must reject that snapshot.
+          BoundFileStore.prototype.assertUnchanged = function (snapshot) {
+            if (snapshot.binding.target === file) {
+              const [descriptor] = inspectLockDescriptors(file, Deno.pid);
+              if (descriptor?.locks.length) {
+                duplicateHeldLock(descriptor.fd, descriptor.locks);
+                Deno.writeTextFileSync(file, "external edit");
+              }
+            }
+            unchanged.call(this, snapshot);
+          };
+          try {
+            assertThrows(
+              () => acquireIdentityOwnership(root),
+              StoredConfigConflict,
+            );
+          } finally {
+            BoundFileStore.prototype.assertUnchanged = unchanged;
+          }
+        }
+        // The fresh owner must acquire before cleanup releases the duplicate.
+        // Checking fd 3 afterward proves the witness was still live and held
+        // the same file, but no longer shared the previous owner's lock.
+        const next = acquireIdentityOwnership(root);
+        scope.defer(next.close);
+        next.assertCurrent();
+        if (witnessPid === undefined) {
+          throw new Error("Missing descriptor witness");
+        }
+        assertEquals(inspectLockDescriptors(file, witnessPid), [{
+          fd: 3,
+          locks: [],
+        }]);
+      }),
+  });
+}
 
 Deno.test("identity ownership: replacement and retarget retire the owner without deleting evidence", () =>
   identityFixture((root) => {
