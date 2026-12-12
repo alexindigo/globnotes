@@ -26,6 +26,11 @@ import {
 } from "../operation_lease.ts";
 import { PluginActions } from "../plugins/actions.ts";
 import { AuxiliaryFilesystem } from "../plugins/auxiliary_fs.ts";
+import {
+  openPluginCatalog,
+  type PluginCatalogReader,
+  type PluginSourceProducer,
+} from "../plugins/catalog.ts";
 import { PluginDataStore } from "../plugins/data.ts";
 import { PluginEndpoints } from "../plugins/endpoints.ts";
 import { AsyncLock, type PluginLifecycle } from "../plugins/lifecycle.ts";
@@ -38,6 +43,7 @@ import type { VaultRegistry } from "./registry.ts";
 export function prepareVaultServices(config: GlobalConfig, options: {
   reservedRoots?: ReservedRoots;
   protectedRoots?: () => readonly string[];
+  catalog?: PluginCatalogReader;
   pathPrefix?: () => string;
   index?: Partial<IndexerAdapters>;
 } = {}) {
@@ -81,6 +87,7 @@ export function prepareVaultServices(config: GlobalConfig, options: {
     {
       reservedRoots,
       admitted: () => phase === "active",
+      catalog: options.catalog,
       renderWritable: () => phase === "active" && !!lifecycle?.writable(),
       persistence: { commit },
       settings: pluginSettings(
@@ -226,6 +233,7 @@ export function prepareVaultServices(config: GlobalConfig, options: {
         drivers.start();
         plugins.configureDrivers(drivers);
         phase = "active";
+        plugins.followCatalog();
         if (policy.operational()) {
           reconcileOwners().catch(() =>
             logger.error("plugin owner reconciliation failed")
@@ -347,6 +355,7 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
   setupStatus(): { setupRequired: boolean };
   pathPrefix?(vault: string): string;
   readonly index?: Partial<IndexerAdapters>;
+  readonly pluginSources?: ReadonlyMap<string, PluginSourceProducer>;
 }) {
   const {
     config,
@@ -364,6 +373,13 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
   if (runtimeOwners.has(registry)) {
     throw new Error("Registry already owns vault services");
   }
+  const pluginCatalog = openPluginCatalog({
+    instancePath,
+    lifetime,
+    sessions,
+    allowedSources: () => config.plugins.allowedsources,
+    producers: options.pluginSources,
+  });
   runtimeOwners.add(registry);
   const bundles = new Map<string, OwnedVaultServices>();
   const failures = new Map<
@@ -433,6 +449,7 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
         const prepared = prepareVaultServices(resolved, {
           reservedRoots: registry.reservedRoots(),
           protectedRoots: () => registry.protectedRoots(id),
+          catalog: pluginCatalog.reader,
           index,
           pathPrefix: pathPrefix && (() => pathPrefix(record.name)),
         });
@@ -517,6 +534,11 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
 
   return Object.freeze({
     preflight: registry.preflight,
+    pluginCatalog: Object.freeze({
+      reader: pluginCatalog.reader,
+      snapshot: pluginCatalog.snapshot,
+      installOrUpdate: pluginCatalog.installOrUpdate,
+    }),
     open,
     async activate(id: string) {
       const bundle = bundles.get(id)?.bundle;
@@ -549,7 +571,7 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
     closeVault,
     close() {
       return closing ??= Promise.resolve().then(async () => {
-        const results = await Promise.allSettled(
+        const consumersClosed = Promise.allSettled(
           [
             ...new Set([
               ...bundles.keys(),
@@ -557,13 +579,18 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
               ...retiring.keys(),
             ]),
           ].map(closeVault),
-        );
-        const errors = results.flatMap((result) =>
-          result.status === "rejected" ? [result.reason] : []
-        );
-        if (errors.length) {
-          throw new AggregateError(errors, "Registry service shutdown failed");
-        }
+        ).then((results) => {
+          const errors = results.flatMap((result) =>
+            result.status === "rejected" ? [result.reason] : []
+          );
+          if (errors.length) {
+            throw new AggregateError(
+              errors,
+              "Registry service shutdown failed",
+            );
+          }
+        });
+        await pluginCatalog.close(consumersClosed);
         runtimeOwners.delete(registry);
       });
     },

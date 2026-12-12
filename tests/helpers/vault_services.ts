@@ -21,6 +21,9 @@ export function vaultServicesFixture(
   scope: FixtureScope,
   index?: Parameters<typeof createVaultServiceRegistry>[1]["index"],
   overrides: Record<string, string> = {},
+  pluginSources?: Parameters<
+    typeof createVaultServiceRegistry
+  >[1]["pluginSources"],
 ) {
   const env = {
     GLOBNOTES__VAULTS_BASEPATH: root,
@@ -62,7 +65,15 @@ export function vaultServicesFixture(
     setupStatus: () => ({ setupRequired: false }),
     pathPrefix: (name) => `/${name}`,
     index,
+    pluginSources,
   });
   scope.defer(services.close);
-  return { registry, services, instancePath };
+  return {
+    registry,
+    services,
+    instancePath,
+    sessions,
+    signing,
+    lifetime: life.lease,
+  };
 }

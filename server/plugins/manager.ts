@@ -16,6 +16,7 @@ import {
 } from "./host.ts";
 import { pluginCodePath, type PluginManifest } from "./manifest.ts";
 import { type InstalledPlugin, InstalledPluginInventory } from "./inventory.ts";
+import { BUNDLED_PLUGIN_ROOT, type PluginCatalogReader } from "./catalog.ts";
 import { type PluginReads, renderPluginRpc } from "./rpc.ts";
 import { PluginRuntime, type RuntimeAdapters } from "./runtime.ts";
 import { CHANGES_API_VERSION } from "./change_contract.ts";
@@ -51,10 +52,6 @@ import { permissionFingerprint } from "./network_permissions.ts";
 import { PluginSettingsEnvironment } from "./settings_environment.ts";
 import type { ViewerAuthority } from "../auth/authority.ts";
 
-const INTERNAL_PLUGINS_DIR = path.resolve(
-  path.dirname(path.fromFileUrl(import.meta.url)),
-  "../../plugins",
-);
 interface RenderOwner {
   id: string;
   epoch: number;
@@ -96,6 +93,7 @@ export interface PluginManagerOptions {
   settings?: PluginSettings;
   settingsEnvironment?: PluginSettingsEnvironment;
   internalRoot?: string;
+  catalog?: PluginCatalogReader;
   persistence?: PersistenceAdapters;
   reservedRoots?: RuntimeAdapters["reservedRoots"];
   /** Evaluated at pool start/respawn: all worker roles get write:false
@@ -108,7 +106,7 @@ export class PluginManager {
   readonly policy: PluginPolicyStore;
   readonly network: PluginNetworkRequests;
   readonly settingsEnvironment: PluginSettingsEnvironment;
-  readonly installed: InstalledPluginInventory;
+  readonly installed: PluginCatalogReader["installed"];
   private readonly vaultPath: string;
   private readonly statePath: string;
   private readonly workerCount: number;
@@ -117,7 +115,6 @@ export class PluginManager {
   private readonly renderStarts = new Set<Promise<RenderStartOutcome>>();
   private closing?: Promise<void>;
   private closed = false;
-  private readonly internalRoot: string;
   private readonly options: PluginManagerOptions;
   private startPromise: Promise<void> | null = null;
   private serviceRuntime: PluginRuntime | null = null;
@@ -131,6 +128,8 @@ export class PluginManager {
   private inventoryChanged: (domain: PluginInvalidationDomain) => void =
     () => {};
   private readonly retirements = new Set<Promise<void>>();
+  private releaseCatalog?: () => void;
+  private sourceReconciliation?: Promise<void>;
 
   constructor(
     vaultPath: string,
@@ -150,26 +149,18 @@ export class PluginManager {
       reservedRoots: options.reservedRoots,
     });
     this.workerCount = workerCount ?? settings.renderWorkers;
-    this.internalRoot = options.internalRoot ?? INTERNAL_PLUGINS_DIR;
     this.options = options;
     this.settingsEnvironment = options.settingsEnvironment ??
       new PluginSettingsEnvironment(
         settings.addressed.raw,
         settings.addressed.source,
       );
-    this.installed = new InstalledPluginInventory(
-      [this.internalRoot, path.join(this.statePath, "plugins")],
-      (entries) => {
-        this.settingsEnvironment.validateInventory(
-          entries.map((entry) => entry.id),
-        );
-        for (const entry of entries) {
-          this.settingsEnvironment.pages(
-            entry.id,
-            entry.manifest?.settings ?? [],
-          );
-        }
-      },
+    this.installed = options.catalog?.installed ?? new InstalledPluginInventory(
+      [
+        options.internalRoot ?? BUNDLED_PLUGIN_ROOT,
+        path.join(this.statePath, "plugins"),
+      ],
+      (entries) => this.validatePins(entries),
     );
     this.networkCommit = (effect) =>
       options.persistence?.commit(effect) ??
@@ -196,6 +187,7 @@ export class PluginManager {
     );
     this.network = new PluginNetworkRequests(this.statePath, {
       settingsEnvironment: this.settingsEnvironment,
+      codeBoundConsent: !!options.catalog,
       commit: (effect) => this.networkCommit(effect),
       plugins: () => this.networkPlugins(),
       plugin: (id) => {
@@ -263,7 +255,43 @@ export class PluginManager {
   }
   /** Startup preflight seam; no workers, approvals or saved settings are created. */
   validateConfiguration(): void {
-    this.inventory(this.policy.selection().policy);
+    const entries = this.inventory(this.policy.selection().policy);
+    if (this.options.catalog) this.validatePins(entries);
+  }
+  private validatePins(entries: readonly InstalledPlugin[]): void {
+    this.settingsEnvironment.validateInventory(
+      entries.map((entry) => entry.id),
+    );
+    for (const entry of entries) {
+      this.settingsEnvironment.pages(entry.id, entry.manifest?.settings ?? []);
+    }
+  }
+  followCatalog(): void {
+    if (this.closed || this.releaseCatalog) return;
+    this.releaseCatalog = this.options.catalog?.subscribe((ids) =>
+      this.sourceChanged(ids)
+    );
+  }
+  private sourceChanged(ids: readonly string[]): void {
+    if (!this.admitted()) return;
+    for (const id of ids) {
+      this.advance(id);
+      this.retireRender(id);
+      this.driverOwners?.retireOwner(id);
+      if (this.serviceRuntime) {
+        this.track(this.serviceRuntime.retireOwner(id, undefined, true));
+      }
+    }
+    const job = (this.sourceReconciliation ?? Promise.resolve()).then(
+      async () => {
+        if (!this.admitted()) return;
+        await this.reconcileOwners();
+      },
+    ).catch((error) =>
+      logger.error(`Installed source reconciliation failed: ${error}`)
+    );
+    this.sourceReconciliation = job;
+    this.inventoryChanged("catalog");
   }
   private enabled(id: string): boolean {
     const { policy, automatic } = this.policy.selection();
@@ -278,9 +306,12 @@ export class PluginManager {
     this.startPromise = null;
   }
   private current(owner: RenderOwner): boolean {
-    return this.renderOwners.get(owner.id) === owner &&
+    const owns = () =>
+      this.renderOwners.get(owner.id) === owner &&
       owner.epoch === this.epoch(owner.id) &&
-      ["starting", "ready"].includes(owner.state) && this.enabled(owner.id);
+      ["starting", "ready"].includes(owner.state);
+    // Resolving enablement can observe a changed source and retire this owner.
+    return owns() && this.enabled(owner.id) && owns();
   }
   private track(retirement: Promise<void>): Promise<void> {
     this.retirements.add(retirement);
@@ -344,7 +375,14 @@ export class PluginManager {
       plugins: await Promise.all(
         plugins.map(
           async (
-            { id, manifest, enabled, diagnostic, hooks: declaredHooks },
+            {
+              id,
+              manifest,
+              fingerprint,
+              enabled,
+              diagnostic,
+              hooks: declaredHooks,
+            },
           ) => {
             let permissions: PermissionView | null = null;
             let permissionDiagnostic: PluginDiagnostic | undefined;
@@ -385,6 +423,7 @@ export class PluginManager {
                 ? runtime.status
                 : status,
               client: manifest?.hasClient ?? false,
+              ...this.browserSource(manifest ? fingerprint : undefined),
               runsInBrowser: !!manifest?.hasClient ||
                 !!manifest?.runtime.client,
               browserComponents: [
@@ -459,7 +498,9 @@ export class PluginManager {
       contractVersion: PLUGIN_CONTRACT_VERSION,
       changesApiVersion: CHANGES_API_VERSION,
       policy: { revision: metadata.revision },
-      plugins: this.enabledDescriptors(plugins).map((manifest) => ({
+      plugins: this.enabledSources(plugins).map((
+        { manifest, fingerprint },
+      ) => ({
         id: manifest.id,
         name: manifest.name,
         version: manifest.version,
@@ -467,6 +508,7 @@ export class PluginManager {
         client: manifest.hasClient,
         runtime: { client: !!manifest.runtime.client },
         rendering: !!manifest.entry,
+        ...this.browserSource(fingerprint),
         commands:
           this.serviceRuntime?.commands().filter((command) =>
             command.pluginId === manifest.id
@@ -481,6 +523,14 @@ export class PluginManager {
           })) ?? [],
       })),
     };
+  }
+
+  private browserSource(fingerprint: string | undefined): {
+    sourceGeneration?: string;
+  } {
+    return this.options.catalog && fingerprint
+      ? { sourceGeneration: fingerprint }
+      : {};
   }
 
   /** Existing enabled-only API shape is retained for legacy editor loaders. */
@@ -581,6 +631,7 @@ export class PluginManager {
       statePath: this.statePath,
       reads,
       reservedRoots: this.options.reservedRoots,
+      mediatedRender: !!this.options.catalog,
     });
   }
   configureDrivers(owners: DriverOwners): void {
@@ -593,22 +644,24 @@ export class PluginManager {
   driverOwner(
     id: string,
   ): { epoch: number; enabled: boolean; manifest?: PluginManifest } {
+    const enabled = this.enabled(id);
     return {
       epoch: this.epoch(id),
-      enabled: this.enabled(id),
+      enabled,
       manifest: this.installed.current(id)?.manifest,
     };
   }
   private orderedManifests(): PluginManifest[] {
-    return this.enabledDescriptors(
+    return this.enabledSources(
       this.policyInventory(this.policy.selection()),
-    );
+    ).map(({ manifest }) => manifest);
   }
-  private enabledDescriptors(
+  private enabledSources(
     plugins: readonly (InstalledPlugin & { enabled: boolean })[],
-  ): PluginManifest[] {
-    return plugins.flatMap(({ enabled, manifest }) =>
-      enabled && manifest ? [manifest] : []
+  ) {
+    return plugins.filter(
+      (entry): entry is typeof entry & { manifest: PluginManifest } =>
+        entry.enabled && entry.manifest !== undefined,
     );
   }
   ensureStarted(): Promise<void> {
@@ -721,6 +774,7 @@ export class PluginManager {
         },
         this.workerCount,
         {
+          mediatedRender: !!this.options.catalog,
           writable: this.options.renderWritable?.() ?? true,
           effective: policy.effective,
           source: policy.source,
@@ -1107,9 +1161,15 @@ export class PluginManager {
   close(): Promise<void> {
     if (this.closing) return this.closing;
     this.closed = true;
+    this.releaseCatalog?.();
     this.serviceRuntime?.suspend();
     this.stop();
-    const work = [this.syncBoundary, ...this.renderStarts, ...this.retirements];
+    const work = [
+      this.syncBoundary,
+      this.sourceReconciliation,
+      ...this.renderStarts,
+      ...this.retirements,
+    ];
     this.closing = Promise.allSettled([this.serviceRuntime?.close(), ...work])
       .then((results) => {
         const errors = results.flatMap((result) =>

@@ -61,6 +61,19 @@ arbitrary TOML plugin tables. Installed plugin schemas still own address/field
 validation before workers start. Account credentials and saved access lists are
 not vault TOML leaves.
 
+## Plugin installation source policy
+
+`plugins.allowedsources` is an instance-only list of stable source IDs. Its
+shipped value is `["official"]`. Override it with `[plugins]` in the operator
+TOML or with `GLOBNOTES__PLUGINS_ALLOWEDSOURCES` (comma-separated; an empty
+value allows no sources). Vault settings cannot change it. A configured ID
+does not register a producer, pick a URL, or grant runtime permissions.
+Configuration changes use the normal restart semantics.
+
+The shared-catalog installation boundary is preparatory. There is no
+downloader, installation endpoint, or button. No source is contacted during
+startup or plugin listing; the active server still uses single-vault discovery.
+
 ## First-account configuration
 
 To create the first account before serving requests, use both

@@ -162,6 +162,7 @@ export interface HostOptions {
    * scheduler). Call, receipt and disposal deadlines use the process clock. */
   liveness?: MonotonicScheduler;
   role?: "render" | "service" | "driver";
+  mediatedRender?: boolean;
   /** Host-bound instance data, never secrets. Only used by the driver role. */
   instance?: DriverInstanceSnapshot;
   writable?: boolean;
@@ -695,6 +696,7 @@ export class PluginHost {
       : undefined;
     const permissions = workerPermissions(this.manifest, this.vaultPath, {
       role: this.role,
+      mediatedRender: this.options.mediatedRender,
       writable: admission ? admission.writable : this.options.writable,
       effective: admission ? admission.effective : this.options.effective,
     });

@@ -260,7 +260,9 @@ export async function renderBuffer(markdown, disabled = []) {
 
 export async function getPlugins() {
   const { plugins } = await getPluginHostCatalog();
-  return plugins.filter(plugin => plugin.enabled).map(({ id, name, version, client }) => ({ id, name, version, client }));
+  return plugins.filter(plugin => plugin.enabled).map(({ id, name, version, client, sourceGeneration }) => ({
+    id, name, version, client, ...(sourceGeneration === undefined ? {} : { sourceGeneration }),
+  }));
 }
 
 /** `baseContent`: the text this update is based on (required by the server);

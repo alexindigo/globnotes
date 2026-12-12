@@ -30,6 +30,17 @@ export interface InstalledPluginLease {
   entry: InstalledPlugin;
   assertCurrent(): void;
 }
+export interface InstalledLocation {
+  dir: string;
+  expectedFingerprint?: string;
+  ignoreRootEntry?: string;
+  assertLocation?(): void;
+}
+export interface InstalledSelection {
+  all(): ReadonlyMap<string, InstalledLocation>;
+  one(id: string): InstalledLocation | undefined;
+  changed?(ids: readonly string[]): void;
+}
 function freeze<T>(value: T): T {
   if (value && typeof value === "object") {
     for (const child of Object.values(value)) freeze(child);
@@ -62,6 +73,7 @@ export class InstalledPluginInventory {
     private readonly roots: readonly string[],
     private readonly validate: (entries: readonly InstalledPlugin[]) => void =
       () => {},
+    private readonly selection?: InstalledSelection,
   ) {}
   get revision(): number {
     return this.#revision;
@@ -81,18 +93,35 @@ export class InstalledPluginInventory {
     this.snapshot();
     return this.#entries.get(id);
   }
-  private read(id: string, dir: string): InstalledPlugin {
+  private read(id: string, location: InstalledLocation): InstalledPlugin {
+    const { dir, expectedFingerprint, ignoreRootEntry } = location;
     const previous = this.#entries.get(id);
+    let bound = false;
     let source;
     try {
-      source = installedSource(dir);
+      location.assertLocation?.();
+      bound = true;
+      source = installedSource(dir, {
+        ignoreRootEntry,
+        rejectLinks: expectedFingerprint !== undefined,
+      });
+      if (
+        expectedFingerprint !== undefined &&
+        source.fingerprint !== expectedFingerprint
+      ) {
+        throw new Error(
+          "Installed code does not match its catalog fingerprint",
+        );
+      }
     } catch (error) {
       // Invalid code still owns its ID and its declared protection. It cannot
       // select an older implementation or obtain a source lease.
       let text: string | undefined;
-      try {
-        text = Deno.readTextFileSync(pluginCodePath(dir, "manifest.json"));
-      } catch { /* unavailable */ }
+      if (bound) {
+        try {
+          text = Deno.readTextFileSync(pluginCodePath(dir, "manifest.json"));
+        } catch { /* unavailable */ }
+      }
       const detail = error instanceof Error
         ? error.message
         : "invalid plugin source";
@@ -136,6 +165,11 @@ export class InstalledPluginInventory {
     }
   }
   private publish(entries: Map<string, InstalledPlugin>) {
+    const changedIds = this.selection?.changed
+      ? [...new Set([...this.#entries.keys(), ...entries.keys()])].filter(
+        (id) => this.#entries.get(id) !== entries.get(id),
+      )
+      : undefined;
     const changed = !this.#initialized || entries.size !== this.#entries.size ||
       [...entries].some(([id, entry]) => this.#entries.get(id) !== entry);
     const next = [...entries.values()];
@@ -159,31 +193,32 @@ export class InstalledPluginInventory {
       }
     }
     this.assertValid();
+    if (changedIds?.length) this.selection?.changed?.(changedIds);
   }
   refresh(): readonly InstalledPlugin[] {
-    const selected = new Map<string, string>();
-    for (const root of this.roots) {
-      for (const dir of discoverPluginDirs(root)) {
-        selected.set(path.basename(dir), dir);
-      }
-    }
+    const selected = this.selection?.all() ?? this.legacySelection();
     const entries = new Map<string, InstalledPlugin>();
-    for (const [id, dir] of selected) entries.set(id, this.read(id, dir));
+    for (const [id, location] of selected) {
+      entries.set(id, this.read(id, location));
+    }
     this.publish(entries);
     return this.#snapshot;
+  }
+  private legacySelection(): ReadonlyMap<string, InstalledLocation> {
+    const selected = new Map<string, InstalledLocation>();
+    for (const root of this.roots) {
+      for (const dir of discoverPluginDirs(root)) {
+        selected.set(path.basename(dir), { dir });
+      }
+    }
+    return selected;
   }
   current(id: string): InstalledPlugin | undefined {
     pluginId(id);
     this.ensure();
-    let selected: string | undefined;
-    for (const root of this.roots) {
-      const dir = path.join(root, id);
-      try {
-        if (Deno.lstatSync(dir).isDirectory) selected = dir;
-      } catch (error) {
-        if (!(error instanceof Deno.errors.NotFound)) throw error;
-      }
-    }
+    const selected = this.selection
+      ? this.selection.one(id)
+      : this.legacyOne(id);
     const entry = selected ? this.read(id, selected) : undefined;
     if (entry !== this.#entries.get(id)) {
       const entries = new Map(this.#entries);
@@ -193,6 +228,18 @@ export class InstalledPluginInventory {
     }
     this.assertValid();
     return entry;
+  }
+  private legacyOne(id: string): InstalledLocation | undefined {
+    let selected: InstalledLocation | undefined;
+    for (const root of this.roots) {
+      const dir = path.join(root, id);
+      try {
+        if (Deno.lstatSync(dir).isDirectory) selected = { dir };
+      } catch (error) {
+        if (!(error instanceof Deno.errors.NotFound)) throw error;
+      }
+    }
+    return selected;
   }
   lease(id: string): InstalledPluginLease {
     const entry = this.current(id);

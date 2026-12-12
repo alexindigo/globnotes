@@ -3,6 +3,7 @@
 /** ctx back-channel: plugin RPCs resolved against a concrete vault. Runs in
  * the HOST process; values cross to the worker via structured clone. */
 
+import { isAbsolute } from "@std/path";
 import type { Indexer } from "../state.ts";
 import type { FileSystemNotes } from "../notes/file_system.ts";
 import type { FileServing } from "../files/file_serving.ts";
@@ -100,6 +101,7 @@ interface ReadRpcDeps {
   statePath: string;
   reservedRoots?: ReservedRoots;
   reads?: PluginReads;
+  mediatedRender?: boolean;
 }
 const readMethods = new Set([
   "search",
@@ -148,7 +150,10 @@ function projectedRead(
     case "readFile":
     case "files.read": {
       check(args[0] as string);
-      if (role === "service") {
+      if (
+        role === "service" ||
+        (deps.mediatedRender && isAbsolute(args[0] as string))
+      ) {
         return readManagedFile(
           resolveGrantedPath(
             deps.vaultPath,

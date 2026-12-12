@@ -292,10 +292,11 @@ export class PluginRuntime implements Versioning {
     entry.activation = activation;
     entry.recoveryAdmission = recovery;
     const epoch = this.adapters.ownerEpoch?.(manifest.id);
-    const currentActivation = () =>
+    const owns = () =>
       entry.activation === activation && entry.source.enabled && !this.closed &&
-      this.adapters.ownerEpoch?.(manifest.id) === epoch &&
-      this.adapters.ownerEnabled?.(manifest.id) !== false;
+      this.adapters.ownerEpoch?.(manifest.id) === epoch;
+    const currentActivation = () =>
+      owns() && this.adapters.ownerEnabled?.(manifest.id) !== false && owns();
     let candidate: PluginHost | null = null;
     const reportedJobFailures = new Set<string>();
     const starting = Promise.resolve().then(async () => {

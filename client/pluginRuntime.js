@@ -71,7 +71,7 @@ export function createPluginRuntime({
   }
 
   async function activatePlugin(plugin, scope) {
-    const generation = createUuid(), entry = { generation, disposers: new Set(), ready: false, activated: false, retired: false };
+    const generation = createUuid(), entry = { generation, sourceGeneration: plugin.sourceGeneration, disposers: new Set(), ready: false, activated: false, retired: false };
     generations.set(plugin.id, entry);
     const sdk = createSdk({ pluginId: plugin.id, snapshot: {
       pluginId: plugin.id, version: plugin.version, contractVersion: catalog.value?.contractVersion ?? 1,
@@ -113,7 +113,9 @@ export function createPluginRuntime({
     const wanted = new Map(accepted.plugins.filter(plugin => plugin.enabled && plugin.runtime?.client).map(plugin => [plugin.id, plugin]));
     for (const id of [...generations.keys()]) {
       if (!publicationCurrent(scope)) return;
-      if (!wanted.has(id)) disposeEntry(id, generations.get(id));
+      const entry = generations.get(id), plugin = wanted.get(id);
+      // The server's code token stays comparable across reconnects and restarts.
+      if (!plugin || plugin.sourceGeneration !== entry.sourceGeneration) disposeEntry(id, entry);
     }
     for (const plugin of wanted.values()) {
       if (!publicationCurrent(scope)) return;

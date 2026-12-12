@@ -33,6 +33,13 @@ export interface NetworkRecord {
   allowNetwork: boolean;
   approvedNetwork: Scope[];
   approvedImports: Scope[];
+  /** Absent on the single-vault adapter's unbound approvals. */
+  consentCodeFingerprint?: string;
+  priorConsent?: {
+    codeFingerprint: string | null;
+    network: Scope[];
+    imports: Scope[];
+  }[];
   source: Source | null;
   contributors: Partial<Record<"service" | "render", PermissionDeclaration>>;
   requests: PermissionRequest[];
@@ -64,6 +71,7 @@ export interface NetworkStoreAdapters extends PersistenceAdapters {
   committed?(owner: NetworkOwner, current: NetworkRecord): void;
   /** A legacy read-only manager can observe metadata without admitting writes. */
   sourceDurable?(): boolean;
+  codeBoundConsent?: boolean;
 }
 const writers = new Map<string, Promise<unknown>>();
 async function serialize<T>(key: string, task: () => Promise<T>): Promise<T> {
@@ -148,6 +156,8 @@ function validated(value: unknown, id: string): NetworkRecord {
           "allowNetwork",
           "approvedNetwork",
           "approvedImports",
+          "consentCodeFingerprint",
+          "priorConsent",
           "source",
           "contributors",
           "requests",
@@ -186,12 +196,40 @@ function validated(value: unknown, id: string): NetworkRecord {
     if (
       new Set(requests.map((request) => request.id)).size !== requests.length
     ) throw new Error("duplicate request identity");
+    const fingerprint = raw.consentCodeFingerprint;
+    if (fingerprint !== undefined && !isFingerprint(fingerprint)) {
+      throw new Error("invalid consent fingerprint");
+    }
+    const history = raw.priorConsent;
+    if (history !== undefined && !Array.isArray(history)) {
+      throw new Error("invalid consent history");
+    }
     return {
       schemaVersion: 1,
       revision: permissionRevision(raw.revision),
       allowNetwork: raw.allowNetwork,
       approvedNetwork: canonicalScopes(raw.approvedNetwork),
       approvedImports: canonicalScopes(raw.approvedImports),
+      ...(fingerprint === undefined
+        ? {}
+        : { consentCodeFingerprint: fingerprint }),
+      ...(history === undefined ? {} : {
+        priorConsent: history.map((input) => {
+          const entry = record(input, "prior plugin consent");
+          if (
+            Object.keys(entry).length !== 3 ||
+            !Object.hasOwn(entry, "network") ||
+            !Object.hasOwn(entry, "imports") ||
+            (entry.codeFingerprint !== null &&
+              !isFingerprint(entry.codeFingerprint))
+          ) throw new Error("invalid prior consent");
+          return {
+            codeFingerprint: entry.codeFingerprint,
+            network: canonicalScopes(entry.network),
+            imports: canonicalScopes(entry.imports),
+          };
+        }),
+      }),
       source: raw.source === null ? null : permissionSource(raw.source),
       contributors: Object.fromEntries(
         Object.entries(contributors).map((
@@ -232,8 +270,19 @@ export function requestedScopes(
     ),
   };
 }
-function retiredRecord(before: NetworkRecord, source: Source): NetworkRecord {
-  return {
+function isFingerprint(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+}
+function obsoleteConsent(before: NetworkRecord, source: Source): boolean {
+  return !!(before.approvedNetwork.length || before.approvedImports.length) &&
+    before.consentCodeFingerprint !== source.codeFingerprint;
+}
+function retiredRecord(
+  before: NetworkRecord,
+  source: Source,
+  codeBound = false,
+): NetworkRecord {
+  const next: NetworkRecord = {
     ...structuredClone(before),
     revision: permissionRevision(before.revision + 1),
     source,
@@ -243,6 +292,17 @@ function retiredRecord(before: NetworkRecord, source: Source): NetworkRecord {
       state: "obsolete" as const,
     })),
   };
+  if (codeBound && obsoleteConsent(before, source)) {
+    (next.priorConsent ??= []).push({
+      codeFingerprint: next.consentCodeFingerprint ?? null,
+      network: next.approvedNetwork,
+      imports: next.approvedImports,
+    });
+    next.approvedNetwork = [];
+    next.approvedImports = [];
+    delete next.consentCodeFingerprint;
+  }
+  return next;
 }
 
 export class PluginNetworkStore {
@@ -325,7 +385,11 @@ export class PluginNetworkStore {
       before,
       identity,
       source,
-      next: retiredRecord(before.record, source),
+      next: retiredRecord(
+        before.record,
+        source,
+        this.adapters.codeBoundConsent,
+      ),
     };
   }
   /** Pure synchronous namespace/byte validation under the shared host gate. */
@@ -462,7 +526,11 @@ export class PluginNetworkStore {
         previous.codeFingerprint === identity.codeFingerprint &&
         previous.settingsRevision === identity.settingsRevision
       ) {
-        if (before.record.source || this.adapters.sourceDurable?.() === false) {
+        if (
+          (!this.adapters.codeBoundConsent ||
+            !obsoleteConsent(before.record, previous)) &&
+          (before.record.source || this.adapters.sourceDurable?.() === false)
+        ) {
           return { ...before, source: previous };
         }
       }
@@ -476,7 +544,11 @@ export class PluginNetworkStore {
       if (!before.record.source && this.adapters.sourceDurable?.() === false) {
         return { ...before, source };
       }
-      const next = retiredRecord(before.record, source);
+      const next = retiredRecord(
+        before.record,
+        source,
+        this.adapters.codeBoundConsent,
+      );
       await this.replace(owner, before, next, identity, () => true);
       return { ...await this.read(owner.id), source };
     });
@@ -714,6 +786,9 @@ export class PluginNetworkStore {
       next.allowNetwork = controls.allowNetwork;
       next.approvedNetwork = controls.approvedNetwork;
       next.approvedImports = controls.approvedImports;
+      if (this.adapters.codeBoundConsent) {
+        next.consentCodeFingerprint = source.codeFingerprint;
+      }
       for (const request of next.requests) {
         if (
           !equalSource(request.source, source) || request.state === "obsolete"

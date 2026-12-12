@@ -474,12 +474,13 @@ export function workerPermissions(
     role?: "render" | "service" | "driver";
     writable?: boolean;
     effective?: PermissionDeclaration;
+    mediatedRender?: boolean;
   } = {},
 ): Deno.PermissionOptions {
   const resolvePaths = (values: string[]) =>
     values.map((p) => p === "vault" ? vaultPath : path.resolve(vaultPath, p));
   const service = options.role === "service" || options.role === "driver";
-  const shared = service
+  const shared = service || options.mediatedRender
     ? existingSharedDir(
       path.resolve(
         path.dirname(path.fromFileUrl(import.meta.url)),
@@ -499,7 +500,9 @@ export function workerPermissions(
     read: [
       ...new Set([
         manifest.dir,
-        ...(service ? [] : resolvePaths(manifest.capabilities.read)),
+        ...(service || options.mediatedRender
+          ? []
+          : resolvePaths(manifest.capabilities.read)),
         ...(shared ? [shared] : []),
       ]),
     ],

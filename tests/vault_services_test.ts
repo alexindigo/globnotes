@@ -286,20 +286,21 @@ Deno.test("vault close retires viewers and waits for a held action and FTS pass 
       pace = fixtureGate(scope),
       action = fixtureGate(scope),
       retired = fixtureGate(scope);
-    Deno.mkdirSync(`${root}/alpha/.globnotes/plugins/queue-test`, {
+    Deno.mkdirSync(`${root}/.globnotes/plugins/queue-test`, {
       recursive: true,
     });
     Deno.writeTextFileSync(
-      `${root}/alpha/.globnotes/plugins/queue-test/manifest.json`,
+      `${root}/.globnotes/plugins/queue-test/manifest.json`,
       JSON.stringify({
         id: "queue-test",
         capabilities: { read: ["vault"], write: ["vault"] },
       }),
     );
     Deno.writeTextFileSync(
-      `${root}/alpha/.globnotes/plugins/queue-test/main.js`,
+      `${root}/.globnotes/plugins/queue-test/main.js`,
       "export const getSelectors = () => [];",
     );
+    Deno.mkdirSync(`${root}/alpha/.globnotes`, { recursive: true });
     Deno.writeTextFileSync(
       `${root}/alpha/.globnotes/access.json`,
       JSON.stringify({

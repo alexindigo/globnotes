@@ -19,12 +19,7 @@ import { done, pending, waitUntil } from "./helpers/wait.ts";
 const plugin = "same-plugin";
 const hiddenPlugin = "hidden-plugin";
 
-function install(
-  root: string,
-  instancePath: string,
-  name: string,
-  other: string,
-) {
+function seedVault(root: string, name: string) {
   const folder = `${root}/${name}`;
   const metadata = `${root}/metadata`;
   const hidden = `${folder}/.obsidian/plugins/${hiddenPlugin}`;
@@ -43,9 +38,14 @@ function install(
     `${hidden}/main.js`,
     "throw new Error('Obsidian files must not be loaded');",
   );
-  const installed = `${metadata}/${name}/plugins/${plugin}`;
-  Deno.mkdirSync(installed, { recursive: true });
+  Deno.mkdirSync(`${metadata}/${name}`, { recursive: true });
   Deno.writeTextFileSync(`${metadata}/${name}/canary.txt`, `${name} metadata`);
+}
+
+function install(root: string, instancePath: string) {
+  const metadata = `${root}/metadata`;
+  const installed = `${instancePath}/plugins/${plugin}`;
+  Deno.mkdirSync(installed, { recursive: true });
   Deno.writeTextFileSync(
     `${installed}/manifest.json`,
     JSON.stringify({
@@ -61,8 +61,10 @@ function install(
         filesystem: {
           read: [
             "vault",
-            `../${other}/.globnotes`,
-            `${metadata}/${other}`,
+            "../alpha/.globnotes",
+            "../beta/.globnotes",
+            `${metadata}/alpha`,
+            `${metadata}/beta`,
             instancePath,
           ],
           write: [],
@@ -86,19 +88,17 @@ function install(
     `
     export function activate(ctx) {
       const command = (id, run) => ctx.commands.register({id,label:id,target:'server'},run);
-      command('inspect', async () => {
+      command('inspect', async (other) => {
         const read = async path => {
           try { return new TextDecoder().decode(await ctx.fs.readFile(path)); }
           catch (error) { return error.code; }
         };
-        const denied = await Promise.all(${
-      JSON.stringify([
-        `../${other}/.obsidian/private.md`,
-        `../${other}/.globnotes/canary.txt`,
-        `${metadata}/${other}/canary.txt`,
-        `${instancePath}/canary.txt`,
-      ])
-    }.map(read));
+        const denied = await Promise.all([
+          '../' + other + '/.obsidian/private.md',
+          '../' + other + '/.globnotes/canary.txt',
+          ${JSON.stringify(metadata)} + '/' + other + '/canary.txt',
+          ${JSON.stringify(`${instancePath}/canary.txt`)},
+        ].map(read));
         return { content: (await ctx.readNote('same')).content,
           hidden: new TextDecoder().decode(await ctx.fs.readFile('.obsidian/private.md')),
           denied, paths: (await ctx.listPaths()).filter(path => !path.startsWith('.')).sort(),
@@ -155,8 +155,9 @@ Deno.test("two real bundle Workers keep same-name reads, queued writes, receipts
       { GLOBNOTES__METADATA_PATH: `${root}/metadata` },
     );
     Deno.writeTextFileSync(`${instancePath}/canary.txt`, "instance metadata");
-    install(root, instancePath, "alpha", "beta");
-    install(root, instancePath, "beta", "alpha");
+    seedVault(root, "alpha");
+    seedVault(root, "beta");
+    install(root, instancePath);
     registry.register(
       { id: VAULT_A, name: "alpha", origin: "adopted" },
       createUuid(),
@@ -204,8 +205,12 @@ Deno.test("two real bundle Workers keep same-name reads, queued writes, receipts
       file: `${name} asset`,
     });
     const serviceReads = await Promise.all(
-      bundles.map((bundle) =>
-        bundle.plugins.runtime!.invokeCommand(plugin, "inspect", {}) as Promise<
+      bundles.map((bundle, index) =>
+        bundle.plugins.runtime!.invokeCommand(
+          plugin,
+          "inspect",
+          index === 0 ? "beta" : "alpha",
+        ) as Promise<
           {
             content: string;
             prefix: string;

@@ -31,7 +31,7 @@ watch(pluginCatalog, (catalog) => {
   if (!catalog) return;
   const next = JSON.stringify(catalog.plugins
     .filter(plugin => plugin.client && plugin.enabled)
-    .map(plugin => plugin.id).sort());
+    .map(plugin => [plugin.id, plugin.sourceGeneration]).sort());
   if (participation !== null && participation !== next) clientPluginEpoch.value++;
   participation = next;
 }, { immediate: true });
@@ -53,7 +53,8 @@ export async function loadClientPlugins() {
   const lists = await Promise.all(
     enabled.map(async (p) => {
       try {
-        const url = `${pathPrefix}/_/plugins/${encodeURIComponent(p.id)}/client.js`;
+        const source = p.sourceGeneration === undefined ? "" : `?v=${encodeURIComponent(p.sourceGeneration)}`;
+        const url = `${pathPrefix}/_/plugins/${encodeURIComponent(p.id)}/client.js${source}`;
         const mod = await import(/* @vite-ignore */ url);
         return Array.isArray(mod.default) ? mod.default : [];
       } catch (e) {

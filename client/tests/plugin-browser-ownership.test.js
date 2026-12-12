@@ -14,6 +14,39 @@ let owner;
 afterEach(() => { owner?.stop(); owner = null; removeCommandOwner("owned-browser"); removeCommandOwner("later-browser"); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("review repairs: R15 exact browser activation ownership", () => {
+  it("keeps the same code after reconnect and replaces only the plugin whose fingerprint changed", async () => {
+    const initial = catalogue(1);
+    initial.plugins[0].sourceGeneration = "a".repeat(64);
+    initial.plugins.push({ ...initial.plugins[0], id: "later-browser" });
+    const restarted = structuredClone(initial);
+    const replacement = structuredClone(restarted);
+    replacement.plugins[0].sourceGeneration = "b".repeat(64);
+    const read = vi.fn().mockResolvedValueOnce(initial).mockResolvedValueOnce(restarted)
+      .mockResolvedValueOnce(replacement);
+    const oldDisposed = vi.fn();
+    const activateA = ctx => {
+      ctx.commands.register({ id: "live", label: "A" }, () => "old code");
+      ctx.register(oldDisposed);
+    };
+    const activateB = ctx => ctx.commands.register({ id: "live", label: "B" }, () => "replacement code");
+    const imports = vi.fn().mockResolvedValueOnce({ activate: activateA })
+      .mockResolvedValueOnce({ activate: () => {} }).mockResolvedValueOnce({ activate: activateB });
+    owner = createPluginRuntime({ readCatalog: read, openEvents: async () => () => {}, importModule: imports, getSession: () => "owned-session" });
+    await owner.start();
+    const first = new Map(owner.browserGenerations.value);
+    expect(await runCommand("plugin:owned-browser:live")).toEqual({ result: "old code" });
+    await owner.refresh();
+    expect(owner.browserGenerations.value).toEqual(first);
+    expect(oldDisposed).not.toHaveBeenCalled();
+    expect(imports).toHaveBeenCalledTimes(2);
+    await owner.refresh();
+    expect(await runCommand("plugin:owned-browser:live")).toEqual({ result: "replacement code" });
+    expect(oldDisposed).toHaveBeenCalledTimes(1);
+    expect(owner.browserGenerations.value.get("owned-browser").generation).not.toBe(first.get("owned-browser").generation);
+    expect(owner.browserGenerations.value.get("later-browser")).toEqual(first.get("later-browser"));
+    expect(imports).toHaveBeenCalledTimes(3);
+  });
+
   it("late A activation failure cannot dispose B's real command or bus subscription", async () => {
     const release = deferred(), reached = deferred(), received = [];
     const read = vi.fn().mockResolvedValueOnce(catalogue(1)).mockResolvedValueOnce(catalogue(2, false)).mockResolvedValueOnce(catalogue(3));

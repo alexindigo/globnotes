@@ -38,6 +38,8 @@ scaninterval = 60
 [plugins]
 # Render workers per vault pool; total scales with vault count; GLOBNOTES__PLUGINS_RENDERWORKERS.
 renderworkers = 2
+# Source IDs permitted for shared code installation (no fetching); GLOBNOTES__PLUGINS_ALLOWEDSOURCES.
+allowedsources = ["official"]
 
 [sessions]
 # Login lifetime in days; GLOBNOTES__SESSIONS_EXPIRYDAYS.

@@ -32,7 +32,9 @@ metadata projection, note operations, plugin manager, actions, private data,
 auxiliary filesystem, endpoints, network approvals, the driver supervisor, and
 the index and external-fact subscriptions. The single-vault adapter still owns
 bootstrap, provisioning, and their identity transaction. Version, instance
-credentials, and static app assets remain instance-wide.
+credentials, static app assets, and the
+[installed code catalog](plugin-api.md#shared-installed-code-preparatory)
+remain instance-wide.
 
 1. `preflight` checks the folder, layout, metadata location, and ACL without
    writing anything. Permission checks do not guarantee a later writable open.

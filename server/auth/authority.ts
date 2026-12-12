@@ -81,6 +81,24 @@ export interface VaultAuthorityLease
   readonly principal: Principal;
   readonly viewer: ViewerAuthority;
 }
+const issuedVaultAuthorities = new WeakMap<
+  VaultAuthorityLease,
+  InstanceSessions
+>();
+/** Host-only consumers must not attach vault claims to an unrelated live lease. */
+export function assertVaultAuthorityOperation(
+  authority: VaultAuthorityLease,
+  operation: VaultOperation,
+  sessions: InstanceSessions,
+): void {
+  if (
+    issuedVaultAuthorities.get(authority) !== sessions ||
+    authority.operation !== operation
+  ) {
+    forbidden();
+  }
+  assertOperationLease(authority.lease, "live");
+}
 function unauthorized(): never {
   throw new AdmissionRefusal("credentials_refused");
 }
@@ -421,7 +439,7 @@ export class InstanceAuthority {
       const viewer = this.#bindViewer(principal, vault, admission);
       const assertCurrent = lease.assertCurrent;
       assertCurrent();
-      return Object.freeze({
+      const authority = Object.freeze({
         ...createAuthorityDisclosure(lease, "live"),
         lease,
         vaultId: vault.id,
@@ -432,6 +450,8 @@ export class InstanceAuthority {
         epoch,
         assertCurrent,
       });
+      issuedVaultAuthorities.set(authority, this.sessions);
+      return authority;
     };
   }
 }

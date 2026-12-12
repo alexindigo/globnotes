@@ -14,7 +14,11 @@ export interface InstalledSource extends ManifestSource {
   identity: string;
 }
 
-export function installedSource(dir: string): InstalledSource {
+export function installedSource(dir: string, options: {
+  ignoreRootEntry?: string;
+  file?(name: string, bytes: Uint8Array): void;
+  rejectLinks?: boolean;
+} = {}): InstalledSource {
   const root = Deno.realPathSync(dir);
   const rows: { path: string; hash: string; target?: string }[] = [];
   const files = new Set<string>(), directories = new Set<string>();
@@ -36,6 +40,10 @@ export function installedSource(dir: string): InstalledSource {
         a.name.localeCompare(b.name)
       )
     ) {
+      if (!relative && entry.name === options.ignoreRootEntry) continue;
+      if (entry.isSymlink && options.rejectLinks) {
+        throw new Error("Staged plugin code must not contain symbolic links");
+      }
       const name = relative ? `${relative}/${entry.name}` : entry.name;
       const file = pluginCodePath(root, name), info = Deno.statSync(file);
       if (info.isDirectory) {
@@ -49,6 +57,7 @@ export function installedSource(dir: string): InstalledSource {
         visit(name);
       } else if (info.isFile) {
         const bytes = Deno.readFileSync(file);
+        options.file?.(name, bytes);
         files.add(name);
         if (name === "manifest.json") {
           manifestText = new TextDecoder().decode(bytes);

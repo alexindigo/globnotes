@@ -14,6 +14,8 @@ export interface Schema {
 }
 const positiveInteger: Leaf = { type: "integer", valid: (v) => Number(v) > 0 };
 const nonnegative: Leaf = { type: "number", valid: (v) => Number(v) >= 0 };
+export const isPluginSourceId = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-z0-9][a-z0-9_-]*$/.test(value);
 
 /** Types and constraints only. Every baseline value belongs to shipped TOML. */
 export const INSTANCE_SCHEMA: Schema = {
@@ -54,7 +56,16 @@ export const INSTANCE_SCHEMA: Schema = {
     scancachettl: nonnegative,
   },
   hub: { scaninterval: { type: "number", valid: (v) => Number(v) > 0 } },
-  plugins: { renderworkers: positiveInteger },
+  plugins: {
+    renderworkers: positiveInteger,
+    allowedsources: {
+      type: "list",
+      valid: (v) => {
+        const ids = Array.from(v as string[]);
+        return ids.every(isPluginSourceId) && new Set(ids).size === ids.length;
+      },
+    },
+  },
   sessions: { expirydays: positiveInteger },
   accounts: {
     first: { login: { type: "string" }, password: { type: "string" } },
@@ -86,7 +97,7 @@ export interface InstanceConfig {
   metadata: { path: string };
   index: { batchsize: number; batchdelay: number; scancachettl: number };
   hub: { scaninterval: number };
-  plugins: { renderworkers: number };
+  plugins: { renderworkers: number; allowedsources: string[] };
   sessions: { expirydays: number };
   accounts: { first: { login: string; password: string } };
   log: { level: string };

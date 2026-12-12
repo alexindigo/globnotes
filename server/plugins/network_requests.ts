@@ -73,6 +73,7 @@ export interface NetworkAdapters extends PersistenceAdapters {
   revokeReduced(id: string, effective: PermissionDeclaration): void;
   reload(id: string, policy: NetworkPolicy): Promise<void>;
   sourceDurable?(): boolean;
+  codeBoundConsent?: boolean;
   activeSources?(id: string): Source[];
   captureSettingsRecovery?(
     id: string,
@@ -118,7 +119,15 @@ function staticRequests(plugin: NetworkPlugin): PermissionDeclaration {
 function effective(
   current: NetworkRecord,
   requested: PermissionDeclaration,
+  codeBound = false,
 ): PermissionDeclaration {
+  if (
+    codeBound &&
+    (!current.source ||
+      current.consentCodeFingerprint !== current.source.codeFingerprint)
+  ) {
+    return { network: [], imports: [] };
+  }
   return {
     network: effectiveScopes(
       "network",
@@ -171,6 +180,7 @@ export class PluginNetworkRequests {
         const policy = effective(
           current,
           requestedScopes(owner.staticRequests(), current),
+          this.adapters.codeBoundConsent,
         );
         const recovery = this.settingsRecoveries.get(owner.id);
         if (
@@ -351,6 +361,7 @@ export class PluginNetworkRequests {
     const rights = effective(
       prepared.next,
       requestedScopes(owner.staticRequests(), prepared.next),
+      this.adapters.codeBoundConsent,
     );
     const policy = {
       source: prepared.source,
@@ -424,6 +435,7 @@ export class PluginNetworkRequests {
       const rights = effective(
         prepared.next,
         requestedScopes(owner.staticRequests(), prepared.next),
+        this.adapters.codeBoundConsent,
       );
       retiredFingerprint = permissionFingerprint(
         rights.network,
@@ -444,7 +456,7 @@ export class PluginNetworkRequests {
     }
     const current = snapshot.record,
       requested = requestedScopes(owner.staticRequests(), current),
-      policy = effective(current, requested);
+      policy = effective(current, requested, this.adapters.codeBoundConsent);
     if (retirement) {
       retirement.recovery.fence();
       await this.admitRecovery(id, retirement, retiredFingerprint);

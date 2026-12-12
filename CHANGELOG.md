@@ -16,6 +16,8 @@
   single-vault routing.
 - Use one filesystem reader for tracked vault paths. Browser change notices
   no longer report a deletion when a rename target cannot be inspected.
+- Prepare shared installed plugin code and per-vault consent, without adding a
+  downloader or changing single-vault plugin discovery.
 
 ## v3.0.1 (2026-12-03)
 
