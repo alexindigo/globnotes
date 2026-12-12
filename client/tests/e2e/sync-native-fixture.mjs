@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { memoryRemote } from "../../../tests/helpers/memory_remote.ts";
 import { applicationServer, bindAddress, httpOrigin } from "./http-origin.mjs";
 import { nativeSession } from "./native-cdp-session.mjs";
+import { withNativeMutationReceipt } from "./native-mutation-receipt.mjs";
 import { assert } from "./test-outcomes.mjs";
 import { done, pending, waitUntil } from "../../../tests/helpers/wait.ts";
 import { waitForDriverExport } from "./driver-export-owner.mjs";
@@ -80,7 +81,14 @@ export async function syncCase(name, run) {
       async controlsReady() {await session.poll("!!document.querySelector('.driver-instance__header [role=switch]') && ['', 'Saved.'].includes(document.querySelector('[data-settings-status]')?.textContent)");},
       async key(value) {await f.fill('#driver-key-home-token',value);await session.button("Save key",".driver-instance");await session.poll("document.querySelector('#driver-key-home-token')?.value===''");await f.controlsReady();},
       async one(){return (await api("drivers")).instances.find(row=>row.id==="home");},
-      async sync(){await session.button("Sync now",".driver-instance");await f.controlsReady();},
+      async driverAction(route, text, scope) {
+        const receipt = await withNativeMutationReceipt(session,
+          { method: "POST", url: f.url(`/_/api/drivers/home/${route}`) },
+          () => session.button(text, scope));
+        await f.controlsReady();
+        return receipt;
+      },
+      async sync(){await f.driverAction("sync", "Sync now", ".driver-instance");},
       async active(){await session.poll("document.querySelector('.driver-instance__state')?.textContent==='Active'");},
        async add(key=token) {
          await session.button("Add","[data-sync-settings]");await f.fill("#sync-label","Home");

@@ -149,18 +149,19 @@ await syncCase("sync-settings-native",async f=>{
   await s.click('.driver-instance__header [role="switch"]');await s.poll("document.querySelector('.driver-instance__state')?.textContent==='Off'");
   for(const path of ["Restore","Delete"]){const note=await f.api(`notes/${path}`);await f.api(`notes/${path}?base_version=${note.version}`,"DELETE");f.remote.put(`${path}.md`,`${path} edited remotely\n`);}
   await s.click('.driver-instance__header [role="switch"]');await f.active();await s.poll("document.querySelector('[aria-label=\"Deleted here\"]')?.textContent.includes('2 files deleted here')");await f.capture("attention");
-  const restore='[aria-label="Deleted here"] li:first-child';
-   const first=await s.read(restore, `document.querySelector(${JSON.stringify(restore)}).textContent`);
-  // Both explicit per-file outcomes reach the folder and the remote.
-  if(first.includes("Restore.md")){await s.button("Restore here",restore);await s.button("Delete on Home",'[aria-label="Deleted here"]');}
-  else{await s.button("Delete on Home",restore);await s.button("Restore here",'[aria-label="Deleted here"]');}
-  await until(async()=>!await f.absent("Restore.md")&&!f.remote.objects.has("Delete.md"),"held choices at disk and remote");
-  assert(await Deno.readTextFile(`${f.vault}/Restore.md`)==="Restore edited remotely\n","Restore did not use remote bytes");
-  f.remote.clear();await f.sync();await s.poll("!!document.querySelector('[aria-label=\"Remote looks empty\"]')");await s.button("Upload them again",".driver-instance");
-  await until(()=>f.remote.objects.has("Welcome.md")&&f.remote.objects.has("Restore.md"),"remote-empty upload outcome");
-  f.remote.clear();await f.sync();await s.poll("!!document.querySelector('[aria-label=\"Remote looks empty\"]')");await s.button("Delete these 2 files here too",".driver-instance");
-  await until(async()=>await f.absent("Welcome.md")&&await f.absent("Restore.md"),"remote-empty deletion outcome");
-  await f.api("notes","POST",{path:"Survivor",content:"keep on both sides\n"});await until(()=>f.remote.text("Survivor.md")==="keep on both sides\n","survivor export");
+   // Check effects only after the specific choice has returned its receipt.
+   await f.driverAction("decisions","Delete on Home",'[aria-label="Deleted here"] li:has([title="Delete.md"])');
+   assert(!f.remote.objects.has("Delete.md"),"Delete did not remove the remote file");
+   await f.driverAction("decisions","Restore here",'[aria-label="Deleted here"] li:has([title="Restore.md"])');
+   assert(await Deno.readTextFile(`${f.vault}/Restore.md`)==="Restore edited remotely\n","Restore did not use remote bytes");
+   f.remote.clear();await f.sync();await s.poll("!!document.querySelector('[aria-label=\"Remote looks empty\"]')");
+   await f.driverAction("decisions","Upload them again",".driver-instance");
+   assert(f.remote.text("Welcome.md")==="remote welcome\n"&&f.remote.text("Restore.md")==="Restore edited remotely\n","Remote-empty upload did not restore both files");
+   f.remote.clear();await f.sync();await s.poll("!!document.querySelector('[aria-label=\"Remote looks empty\"]')");
+   await f.driverAction("decisions","Delete these 2 files here too",".driver-instance");
+   assert(await f.absent("Welcome.md")&&await f.absent("Restore.md"),"Remote-empty deletion left local files");
+   await f.api("notes","POST",{path:"Survivor",content:"keep on both sides\n"});
+   await f.waitForExport("Survivor.md","keep on both sides\n");
   await s.button("Remove",".driver-instance");await s.poll("document.querySelector('[data-modal-top=true]')?.textContent.includes('Files in this vault and on Home stay as they are.')");await s.button("Remove","[data-modal-top=true]");
    await s.poll("document.querySelector('[data-sync-settings]')?.textContent.includes('No sync set up.')");assert(await Deno.readTextFile(`${f.vault}/Survivor.md`)==="keep on both sides\n"&&f.remote.text("Survivor.md")==="keep on both sides\n","Removal deleted user files");
   assert((await f.api("drivers")).instances.length===0,"Removed instance remains readable");const keyBytes=await Deno.readFile(`${f.state}/driver-secrets.sqlite`);assert(!new TextDecoder().decode(keyBytes).includes(f.token),"Removal left secret bytes in SQLite");

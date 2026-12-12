@@ -47,6 +47,7 @@ export const NATIVE_HELPERS = {
   "legacy-native-suite.mjs": "suite orchestrator, not a recursive child",
   "native-actions.mjs": "native input adapter",
   "native-case-finalization.mjs": "case finalization helper",
+  "native-mutation-receipt.mjs": "native mutation completion observer",
   "native-response-gate.mjs": "owned native note response barriers",
   "native-totp-fixture.mjs": "owned authenticator clock and token request barrier",
   "native-matrix-cases.mjs": "shared matrix argument and leaf selection owner",
