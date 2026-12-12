@@ -2,6 +2,7 @@ import { createUuid } from "../shared/uuid.ts";
 import { serializeFragment } from "./fragment.js";
 import { appRelativePath, notePath } from "./notePath.js";
 import { navigationCommitted, stageRouteCommitCheck } from "./routeCommitChecks.js";
+import { publishNoteRoute } from "./routeSettlement.js";
 
 /** State-to-URL owner. Readers preserve the live state at each write/timer fire;
  * router path strings retain literal slashes and router history bookkeeping.
@@ -12,6 +13,9 @@ export function createNoteUrlSync({
   getState,
   getPath,
   getLocation = () => window.location,
+  getVaultId = () => undefined,
+  getSessionId,
+  resourceUrl = notePath,
 }) {
   let caretSyncTimer = null;
   let acknowledgementTransition = null;
@@ -27,11 +31,16 @@ export function createNoteUrlSync({
     const token = { ownerId, fullPath, nonce: createUuid(), guardConsumed: false, changesMode: !!effect, ...acknowledgement };
     acknowledgementTransition = token;
     if (acknowledgement) resourceAcknowledgement = token;
-    const ownsPublication = () => !retired && acknowledgementTransition === token && current();
+    let ownsOrigin = () => true;
+    const ownsPublication = () => !retired && acknowledgementTransition === token && current() && ownsOrigin();
+    function bindOrigin(check) {
+      ownsOrigin = check;
+      return ownsPublication();
+    }
     validators.set(token, ownsPublication);
     let applied = false;
     try {
-      const settled = push ? router.push(fullPath) : router.replace(fullPath);
+      const settled = publishNoteRoute(router, fullPath, push, acknowledgement ? bindOrigin : undefined);
       // Real router calls settle asynchronously, after history publication.
       const failure = settled === undefined ? undefined : await settled;
       applied = router.currentRoute.value.fullPath === fullPath;
@@ -149,7 +158,7 @@ export function createNoteUrlSync({
 
   function consumeAcknowledgedResource(path, sessionId) {
     const receipt = resourceAcknowledgement;
-    if (receipt?.guardConsumed && path === receipt.path && sessionId === receipt.sessionId) {
+    if (receipt?.guardConsumed && path === receipt.path && sessionId === receipt.sessionId && getVaultId() === receipt.vaultId) {
       if (acknowledgementTransition === receipt) acknowledgementTransition = null;
       resourceAcknowledgement = null;
       return true;
@@ -158,11 +167,13 @@ export function createNoteUrlSync({
   }
 
   async function canonicalSaveRoute(snapshot, path, current = () => true) {
-    const resource = notePath(path);
+    const authoritative = () => current() && snapshot.vaultId === getVaultId() && (!getSessionId || snapshot.sessionId === getSessionId());
+    if (!authoritative() || retired) return false;
+    const resource = resourceUrl(path);
+    if (!resource) return false;
     const route = router.currentRoute.value;
     // A save acknowledges the resource, not its caret or query. When the
     // resource is unchanged, let the editor's own fragment publication finish.
-    if (!current() || retired) return false;
     if ((route.path ?? route.fullPath.split(/[?#]/, 1)[0]) === resource) return true;
     // A rename/create owns the URL until that resource has been published.
     clearCaretSyncTimer();
@@ -172,14 +183,15 @@ export function createNoteUrlSync({
     canonicalPublication = publication;
     let applied = false;
     try {
-      applied = await writeRoute(resource + hash, false, { sessionId: snapshot.sessionId, submissionId: snapshot.submissionId, path }, undefined, current);
+      applied = await writeRoute(resource + hash, false, { sessionId: snapshot.sessionId, submissionId: snapshot.submissionId, path,
+        ...(snapshot.vaultId === undefined ? {} : { vaultId: snapshot.vaultId }) }, undefined, authoritative);
       return applied;
     } finally {
       const owns = canonicalPublication === publication;
       if (owns) canonicalPublication = null;
       const intent = publication.fragment;
       if (intent) {
-        if (!owns || retired || !applied || !current() || !intent.current() || router.currentRoute.value.fullPath !== resource + hash) intent.resolve(false);
+        if (!owns || retired || !applied || !authoritative() || !intent.current() || router.currentRoute.value.fullPath !== resource + hash) intent.resolve(false);
         else {
           const target = resource + serializeFragment(intent.fragment);
           if (target === resource + hash) { intent.effect(); intent.resolve(true); }

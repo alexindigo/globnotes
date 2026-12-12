@@ -69,6 +69,27 @@ function fixture(overrides = {}, useDefaults = false) {
 }
 
 describe("save owner submission and acknowledgement", () => {
+  it("reads the admitted path for route departure before and after a rename", async () => {
+    const f = fixture();
+    expect(f.owner.admittedPath()).toBeUndefined();
+    f.owner.start();
+    expect(f.owner.admittedPath()).toBe("P");
+    f.edit("old", "Q");
+    expect(f.owner.admittedPath()).toBe("P");
+    expect(f.owner.rename()).toBe(true);
+    expect(f.owner.admittedPath()).toBe("Q");
+    await flush();
+    await f.ack(0, "Q");
+    expect(f.owner.admittedPath()).toBe("Q");
+  });
+
+  it("has no admitted path for a new note before its first submission", () => {
+    const f = fixture();
+    f.current.isNewNote = true;
+    f.owner.start();
+    expect(f.owner.admittedPath()).toBeUndefined();
+  });
+
   it("a bare preview 401 is known unsent and retries the original rename after cancelled sign-in is reopened", async () => {
     const cancelled = deferred(), accepted = deferred();
     const requestAuthentication = vi.fn().mockReturnValueOnce(cancelled.promise).mockReturnValueOnce(accepted.promise);

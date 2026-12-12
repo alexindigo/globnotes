@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // The tree entry carries a resolved display title — the sidebar must
 // ignore it and show the filename (Obsidian's file explorer rule).
-vi.mock("../api.js", () => ({
+vi.mock("../api.js", async original => ({
+  ...await original(),
+  getConfig: vi.fn().mockResolvedValue({ capabilities: { canRead: true } }),
   getTree: vi.fn().mockResolvedValue({
     folders: [],
     notes: [{ path: "untitled-thing", title: "A Fancy H1 Title" }],

@@ -207,7 +207,7 @@ export function createNoteSaveQueue(adapters) {
   return {
     submit(values) {
       if (disposed) throw new Error("Save owner disposed");
-      const snapshot = immutable({ ...values, sessionId, submissionId: ++serial });
+      const snapshot = immutable({ ...values, sessionId, ...(adapters.vaultId === undefined ? {} : { vaultId: adapters.vaultId }), submissionId: ++serial });
       if (typeof snapshot.content !== "string" || typeof snapshot.requestedPath !== "string" || !Number.isSafeInteger(snapshot.pathRevision)) throw new Error("Invalid Save snapshot");
       let resolve;
       const completion = new Promise(yes => { resolve = yes; });

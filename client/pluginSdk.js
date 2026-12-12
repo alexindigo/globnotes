@@ -20,7 +20,7 @@ import { createUuid } from "../shared/uuid.ts";
  * @param {(fn: Function) => Function} deps.own registers a disposer with
  *   the owning generation; returns the managed release function
  */
-export function createPluginSdk({ pluginId, snapshot, own, assertActive = () => {} }) {
+export function createPluginSdk({ pluginId, snapshot, own, assertActive = () => {}, vault }) {
   const frozenSnapshot = Object.freeze(structuredClone(snapshot ?? {}));
 
   /** Check before effect creation and roll back rejected/reentrant adoption once. */
@@ -102,7 +102,9 @@ export function createPluginSdk({ pluginId, snapshot, own, assertActive = () => 
     settings: {
       async read(page) {
         assertActive();
-        return await getPluginSettings(pluginId, page);
+        const values = vault ? await vault.read(`plugin-host/${encodeURIComponent(pluginId)}/settings/${encodeURIComponent(page)}`) : await getPluginSettings(pluginId, page);
+        assertActive();
+        return values;
       },
     },
     register: disposer => managed(() => disposer),

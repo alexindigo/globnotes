@@ -14,6 +14,8 @@ import { createSessionContext } from "./sessionContext.js";
  * Recovery reads belong to the credential attempt, not its retired stream key. */
 export function createIdentityAppSession({ config, setConfig, tokens = createIdentityTokenStorage(),
   transport, http, resolve = resolveParticipants, startRuntime = () => {}, stopRuntime = stopPluginRuntime,
+  readConfig: readProjection = (io, options) => io.getConfig(options),
+  captureVault, latestVault,
   setChangesSession = () => {}, setBrowseSession = () => {}, clearBrowseData = () => {}, refreshNotes = () => {},
   applyBrand = applyBrandToDocument, navigate = () => {}, failed = () => {},
   reloadPage = () => window.location.reload(),
@@ -47,7 +49,7 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
   const io = transport ?? createIdentityApi({ http, context, onAuthorityFailure: authorityChanged });
   const attempt = createOperationOwner({ owner: Object.freeze({}),
       dispatch: intent => intent === "logout" ? resolve("logout") : intent === "login" ? resolve("login") :
-        intent?.kind === "accepted-sign-in" ? intent.accepted : io.getConfig(intent?.options),
+        intent?.kind === "accepted-sign-in" ? intent.accepted : readProjection(io, intent?.options),
       cancel: cancelSignIn,
       channels: {
         config: { deliver: value => { value.accepted = adopt(value.fresh, value.onTransition); } },
@@ -235,7 +237,7 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
     if (unavailable()) return null;
     const current = context.captureTransition(), requestRecovery = credentialRecovery;
     try {
-      const fresh = await io.getConfig();
+      const fresh = await readProjection(io);
       return current() ? { config: fresh, current } : null;
     } catch (error) {
       if (!current()) return null;
@@ -246,7 +248,7 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
       if (recovering && guest()) requestRecovery();
       if (!guest()) return null;
       try {
-        const fresh = await io.getConfig();
+        const fresh = await readProjection(io);
         // A guest response cannot reopen a route over an editor retained for
         // recovery. Its owner stays retired until sign-in restores authority.
         if (!guest() || recovering || !adopt(fresh)) return null;
@@ -347,7 +349,7 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
   function reload() { if (reloadRequired.value) reloadPage(); }
   return Object.freeze({ state: readonly(reactive({ ready, valid, reloadRequired })), key, capture, captureCredential,
     load, routeStatus, refresh, refreshLive: () => key() == null ? Promise.resolve(false) : refresh(), adopt, invalidate: () => !unavailable() && retire({ withdraw: true }), beforeSignIn, acceptToken, signIn, logout, transport: io, tokens,
-    authorityChanged, beginCredentialHandoff,
+    authorityChanged, beginCredentialHandoff, captureVault, latestVault,
     requestReauthentication, captureReauthentication,
     isDisposed: () => context.disposed,
     hasWork: () => attempt.hasWork(), settle: () => attempt.settle(),

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-import { ref } from "vue";
-import { apiErrorHandler, getNotes } from "./api.js";
+import { ref, watch } from "vue";
+import { apiErrorHandler, captureVaultResult, getNotes } from "./api.js";
+import { identitySessionKey } from "./appSessionPolicy.js";
+import { vaultPageTarget } from "./notePath.js";
 import { params, searchSortOptions } from "./constants.js";
 import { subscribeVaultNotes } from "./vaultNoteInvalidation.js";
 
@@ -17,15 +19,15 @@ export function quickAccessQuery(config) {
 }
 
 export function quickAccessTarget(config) {
-  return { name: "search", query: {
+  return vaultPageTarget({ name: "search", query: {
     [params.searchTerm]: config.quickAccessTerm,
     [params.sortBy]: searchSortOptions[config.quickAccessSort],
-  } };
+  } });
 }
 
 export function homeSearchTarget(input) {
   const term = input.trim();
-  return term ? { name: "search", query: { [params.searchTerm]: term } } : null;
+  return term ? vaultPageTarget({ name: "search", query: { [params.searchTerm]: term } }) : null;
 }
 
 export function createQuickAccess({ config, toast, loadNotes = getNotes, reportError = apiErrorHandler } = {}) {
@@ -39,14 +41,15 @@ export function createQuickAccess({ config, toast, loadNotes = getNotes, reportE
     const own = ++ticket;
     const query = quickAccessQuery(config());
     if (!query) return;
+    const current = captureVaultResult();
     try {
       const rows = await loadNotes(...query);
-      if (disposed || own !== ticket) return;
+      if (disposed || own !== ticket || !current()) return;
       notes.value = rows;
       loaded.value = true;
       load.value = { status: "loaded" };
     } catch (error) {
-      if (disposed || own !== ticket) return;
+      if (disposed || own !== ticket || !current()) return;
       loaded.value = true;
       load.value = { status: "failed" };
       reportError(error, toast);
@@ -58,5 +61,9 @@ export function createQuickAccess({ config, toast, loadNotes = getNotes, reportE
   }
 
   const release = subscribeVaultNotes(init);
-  return { snapshot, init, dispose() { disposed = true; ticket++; release(); } };
+  const stop = watch(() => identitySessionKey(config()), () => {
+    ticket++; notes.value = []; loaded.value = false; load.value = { status: "loading" };
+    void init();
+  }, { flush: "sync" });
+  return { snapshot, init, dispose() { disposed = true; ticket++; release(); stop(); } };
 }

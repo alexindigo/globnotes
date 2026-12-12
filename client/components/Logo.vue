@@ -45,8 +45,7 @@
 <script setup>
 import { computed } from "vue";
 
-import { brandVersion, tintBrandSvg } from "../brand.js";
-import { readPathPrefix } from "../pathPrefix.js";
+import { liveBrandUrl as brandUrl, tintBrandSvg } from "../brand.js";
 import iconSvg from "../assets/brand/icon.svg?raw";
 import logoSvg from "../assets/brand/logo.svg?raw";
 import { useGlobalStore } from "../globalStore.js";
@@ -59,7 +58,6 @@ const props = defineProps({
 });
 
 const globalStore = useGlobalStore();
-const pathPrefix = readPathPrefix();
 
 const brand = computed(() => globalStore.config.brand ?? {});
 const brandFiles = computed(() => brand.value.files ?? []);
@@ -77,8 +75,4 @@ const brandName = computed(() => brand.value.name ?? "");
 const logoSvgTinted = computed(() => tintBrandSvg(logoSvg, brand.value.accent));
 const iconSvgTinted = computed(() => tintBrandSvg(iconSvg, brand.value.accent));
 
-function brandUrl(file) {
-  // Cache-buster: a just-uploaded file must replace the old one on screen.
-  return `${pathPrefix}/_/brand/${file}?v=${brandVersion.value}`;
-}
 </script>

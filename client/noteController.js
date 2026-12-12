@@ -40,6 +40,7 @@ export function createIdentityNoteController({ session, prefix = readPathPrefix(
   const drafts = Object.fromEntries(["save", "load", "base", "clear", "clearClean", "clearAcknowledged", "captureAcknowledgement", "release"].map(name => [name, (...args) => store[name](...args)]));
   const canRead = () => session.key() != null && session.snapshot().capabilities?.canRead === true;
   return createNoteController({ ...adapters, drafts, sessionKey: session.key, captureSession: session.capture, canRead,
+    captureVault: session.captureVault, latestVault: session.latestVault,
     requestAuthentication: session.requestReauthentication, captureAuthentication: session.captureReauthentication,
     reloadRequired: () => session.state?.reloadRequired, ownerScope: () => identityOwnerKey(session.snapshot()),
     ownerCurrent: () => identityOwnerKey(session.snapshot()) === owner,
@@ -75,7 +76,7 @@ export function createNoteController({
   ownerId = createUuid(),
   sessionKey = legacySessionKey,
   canRead = () => true,
-  captureSession,
+  captureSession, captureVault, latestVault,
   requestAuthentication, captureAuthentication,
   reloadRequired = () => false,
   ownerCurrent, rebindReader = () => false,
@@ -202,11 +203,16 @@ export function createNoteController({
   }
   const urlSync = createNoteUrlSync({
     router, ownerId, getLocation, getPath: () => getContext().path,
+    ...(captureVault && { getVaultId: () => captureVault()?.target.id, getSessionId: () => saveOwner.queueState()?.sessionId,
+      resourceUrl: path => {
+        const target = latestVault?.();
+        return target?.id === captureVault()?.target.id && target ? notePath(path, target) : null;
+      } }),
     getState: () => ({ isNewNote: isNewNote.value, editMode: editMode.value,
       editorMode: editorMode.value, editorLine: editorLine.value, viewLine: viewLine.value }),
   });
   const saveOwner = saveOwnerFactory({
-    ownerId,
+    ownerId, captureVault,
     requestAuthentication, captureAuthentication,
     capture: captureSessionLifetime,
     waitForAuthority: waitForSaveAuthority,
@@ -362,18 +368,21 @@ export function createNoteController({
     const note = captureNote().bind(() => editMode.value, () => editorMode.value, () => saveOwner.queueState()?.sessionId);
     return bindContext(() => note() && canModify.value);
   }
+  function navigationDecision(to) {
+    const saveState = saveOwner.queueState();
+    return decideNavigation({ ...urlSync.state(), ownerId,
+      sessionId: saveState?.sessionId, activeSubmissionId: saveState?.active?.submissionId,
+      resourceIdentity: resourceIdentity.value, editMode: editMode.value, editorMode: editorMode.value,
+      canModify: canModify.value, queue: queueState.value, dirty: isDirty() }, to);
+  }
   async function gateNavigation(to) {
     if (editorReadOnly.value) return false;
-    const saveState = saveOwner.queueState();
+    const decide = () => navigationDecision(to);
     if (admittedDeparture?.fullPath === to.fullPath) {
       const { current } = admittedDeparture;
       admittedDeparture = null;
       return urlSync.stageRouteEffect(to, exitEditState, current);
     }
-    const decide = () => decideNavigation({ ...urlSync.state(), ownerId,
-      sessionId: saveState?.sessionId, activeSubmissionId: saveState?.active?.submissionId,
-      resourceIdentity: resourceIdentity.value, editMode: editMode.value, editorMode: editorMode.value,
-      canModify: canModify.value, queue: queueState.value, dirty: isDirty() }, to);
     let action = decide();
     if (action.type === "acknowledge") return urlSync.consumeAcknowledgementGuard(to);
     if (action.type === "allow") return true;
@@ -421,6 +430,10 @@ export function createNoteController({
   function resolveOwnedWork() { return applyRename() ? saveOwner.resolve() : Promise.resolve(false); }
   const disposeSessionParticipant = registerParticipant("note", {
     hasUnsavedChanges: isDirty, settlePending: settlePendingWrites, requestDecision: requestNoteDecision,
+    needsRouteSettlement(to) {
+      const action = navigationDecision(to).type;
+      return ["prompt", "settle", "block"].includes(action) || action === "exit-edit" && newPath.value !== saveOwner.admittedPath();
+    },
     retainForAuthentication: contentChangedHandler,
     save: saveForNavigation,
     discard: () => { if (!discardOwnedWork()) return false; exitEditState(); return true; },

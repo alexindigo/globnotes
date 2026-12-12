@@ -6,6 +6,7 @@ import { ref } from "vue";
 
 import { publish, TOPICS } from "./bus/index.js";
 import { useGlobalStore } from "./globalStore.js";
+import { readVaultPreference, writeVaultPreference } from "./vaultPreferenceScope.js";
 
 const AUTO_KEY = "autoEnablePlugins";
 const SWITCHES_KEY = "pluginSwitches";
@@ -28,7 +29,7 @@ export function saveViewLineNumbers(value) {
 }
 
 export function loadAutoEnable() {
-  const raw = localStorage.getItem(AUTO_KEY);
+  const raw = readVaultPreference(AUTO_KEY);
   if (raw !== null) {
     return raw === "true";
   }
@@ -37,7 +38,7 @@ export function loadAutoEnable() {
 }
 
 export function saveAutoEnable(value) {
-  localStorage.setItem(AUTO_KEY, String(value));
+  writeVaultPreference(AUTO_KEY, String(value));
   publish(TOPICS.PLUGIN_AUTO_ENABLE, { enabled: value });
 }
 
@@ -45,7 +46,7 @@ export function saveAutoEnable(value) {
  * auto-enable default. */
 export function loadSwitches() {
   try {
-    return JSON.parse(localStorage.getItem(SWITCHES_KEY) ?? "{}");
+    return JSON.parse(readVaultPreference(SWITCHES_KEY) ?? "{}");
   } catch {
     return {};
   }
@@ -54,7 +55,7 @@ export function loadSwitches() {
 export function saveSwitch(id, value) {
   const switches = loadSwitches();
   switches[id] = value;
-  localStorage.setItem(SWITCHES_KEY, JSON.stringify(switches));
+  writeVaultPreference(SWITCHES_KEY, JSON.stringify(switches));
   publish(TOPICS.PLUGIN_TOGGLE, { id, enabled: value });
 }
 

@@ -85,6 +85,21 @@ function fixture(overrides = {}, contextValues = {}) {
 }
 
 describe("note workflow ownership", () => {
+  it.each([
+    ["Back to note view", { name: "note", fullPath: "/folder/P", hash: "", params: { path: "folder/P" }, query: {} }],
+    ["sign-in after session settlement", { name: "login", fullPath: "/_/login", hash: "", params: {}, query: {} }],
+  ])("admits clean editor departure for %s without another settlement", async (_label, target) => {
+    const f = fixture();
+    await f.controller.mount();
+    f.enter();
+
+    expect(f.participant().needsRouteSettlement(target)).toBe(false);
+    expect(await f.controller.gateNavigation(target)).toBe(true);
+    expect(f.controller.state.editMode).toBe(true);
+    f.commitRoute(target);
+    expect(f.controller.state.editMode).toBe(false);
+  });
+
   const projection = (accountId = "alice", vaultId = "vault", sessionGeneration = "first") => ({
     principal: { kind: "account" }, accountId, vaultId, sessionGeneration, capabilities: { canEdit: true },
   });

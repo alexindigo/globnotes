@@ -5,8 +5,8 @@ import {
   createTagCompletion, searchTermChanged, wordOnCursor, wordOnCursorPosition,
 } from "../tagCompletion.js";
 
-vi.mock("../api.js", () => ({ getTags: vi.fn(), apiErrorHandler: vi.fn() }));
-vi.mock("../bus/index.js", () => ({ publish: vi.fn(), TOPICS: { SEARCH_CHANGE: "search:change" } }));
+vi.mock("../api.js", async original => ({ ...await original(), getTags: vi.fn(), apiErrorHandler: vi.fn() }));
+vi.mock("../bus/index.js", async original => ({ ...await original(), publish: vi.fn() }));
 
 beforeEach(() => { vi.clearAllMocks(); getTags.mockReset().mockResolvedValue(["apple", "apricot", "banana"]); });
 

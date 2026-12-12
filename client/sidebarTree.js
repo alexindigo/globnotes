@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-import { computed, ref } from "vue";
-import { getNotes, getTree } from "./api.js";
+import { computed, ref, watch } from "vue";
+import { captureVaultResult, getNotes, getTree } from "./api.js";
 import { subscribe as subscribeToBus, TOPICS } from "./bus/index.js";
 import { useGlobalStore } from "./globalStore.js";
 import { basenameOf } from "./notePath.js";
@@ -45,6 +45,7 @@ export function createSidebarTree({
   notePaths = () => useGlobalStore().notePaths,
   refreshIndex = refreshNoteIndex,
   canBrowse = () => true,
+  sessionKey,
   preferences = sidebarPreferences,
   subscribe = subscribeToBus,
 } = {}) {
@@ -67,8 +68,9 @@ export function createSidebarTree({
     // Each path has its own latest request. Invalidation retires every ticket,
     // including requests started by folder toggles and active-note ancestors.
     const ticket = {};
+    const current = captureVaultResult();
     levelRequests.set(path, ticket);
-    const isCurrent = () => canBrowse() && levelRequests.get(path) === ticket;
+    const isCurrent = () => current() && canBrowse() && levelRequests.get(path) === ticket;
     try {
       const data = await loadTree(path);
       if (!isCurrent()) return;
@@ -91,8 +93,9 @@ export function createSidebarTree({
     }
     if (expanded.value.has(path)) expanded.value.delete(path);
     else {
+      const current = captureVaultResult();
       await loadLevel(path);
-      if (disposed || !canBrowse()) return;
+      if (disposed || !canBrowse() || !current()) return;
       expanded.value.add(path);
     }
     setExpandedFolders(expanded.value);
@@ -160,14 +163,15 @@ export function createSidebarTree({
   async function loadRecentNotes() {
     if (disposed || !canBrowse()) return;
     const own = ++recentTicket;
+    const current = captureVaultResult();
     try {
       const results = await loadNotes("*", undefined, undefined, undefined);
-      if (disposed || !canBrowse() || own !== recentTicket) return;
+      if (disposed || !canBrowse() || own !== recentTicket || !current()) return;
       recentNotes.value = [...results]
         .sort((a, b) => b.lastModified - a.lastModified).slice(0, 5)
         .map(n => ({ path: n.path, name: basenameOf(n.path) }));
     } catch {
-      if (!disposed && own === recentTicket) recentNotes.value = [];
+      if (!disposed && own === recentTicket && current()) recentNotes.value = [];
     }
   }
 
@@ -207,6 +211,12 @@ export function createSidebarTree({
     subscribeVaultNotes(invalidateTree, { subscribe }),
   ];
 
+  const stopIdentity = sessionKey && watch(sessionKey, () => {
+    browsingChanged(false);
+    activePath.value = null;
+    visibilityChanged(sidebarVisible.value);
+  });
+
   function visibilityChanged(visible) {
     if (disposed) return;
     if (visible && canBrowse()) {
@@ -220,11 +230,12 @@ export function createSidebarTree({
     if (disposed) return;
     activePath.value = title;
     if (!title || !canBrowse()) return;
+    const current = captureVaultResult();
     const parts = title.split("/");
     for (let i = 1; i < parts.length; i++) {
       const path = parts.slice(0, i).join("/");
       await loadLevel(path);
-      if (disposed || !canBrowse()) return;
+      if (disposed || !canBrowse() || !current()) return;
       if (!expanded.value.has(path)) expanded.value.add(path);
     }
     setExpandedFolders(expanded.value);
@@ -233,6 +244,7 @@ export function createSidebarTree({
   function dispose() {
     if (disposed) return;
     disposed = true;
+    stopIdentity?.();
     levelRequests.clear();
     for (const unsubscribe of unsubscribers) unsubscribe();
   }

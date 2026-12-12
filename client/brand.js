@@ -4,6 +4,7 @@ import iconSvg from "./assets/brand/icon.svg?raw";
 import { subscribe, TOPICS } from "./bus/index.js";
 import { setBrandAccent } from "./themes.js";
 import { readPathPrefix } from "./pathPrefix.js";
+import { brandAssetUrl } from "./api.js";
 
 const pathPrefix = readPathPrefix();
 
@@ -25,6 +26,7 @@ let currentBrand = null;
 // Bumped on every brand application; brand-file URLs use it as a
 // cache-buster so a fresh upload replaces the old file on screen.
 export const brandVersion = ref(0);
+export const liveBrandUrl = file => brandAssetUrl(file, brandVersion.value, pathPrefix);
 
 /** Only hex colors may enter the bundled SVG templates: environment/stored
  * accents can bypass endpoint validation. Shared by the logo and favicon. */
@@ -51,9 +53,9 @@ export function applyBrandToDocument(brand) {
     const customIcon = files.find((f) => f.startsWith("icon."));
     const customLogo = files.find((f) => f.startsWith("logo."));
     if (customIcon) {
-      fallback = `${pathPrefix}/_/brand/${customIcon}?v=${brandVersion.value}`;
+      fallback = liveBrandUrl(customIcon);
     } else if (customLogo) {
-      fallback = `${pathPrefix}/_/brand/${customLogo}?v=${brandVersion.value}`;
+      fallback = liveBrandUrl(customLogo);
     } else if (brand?.accent) {
       const tinted = tintBrandSvg(iconSvg, brand.accent);
       fallback = `data:image/svg+xml,${encodeURIComponent(tinted)}`;
@@ -67,7 +69,7 @@ export function applyBrandToDocument(brand) {
       file: FAVICON_MAP.find(entry => link.matches(entry.selector))?.file,
     });
     const original = faviconDefaults.get(link), iconFallback = link.matches(ICON_LINKS) ? fallback : null;
-    const href = files.includes(original.file) ? `${pathPrefix}/_/brand/${original.file}?v=${brandVersion.value}` : iconFallback ?? original.href;
+    const href = (files.includes(original.file) ? liveBrandUrl(original.file) : iconFallback) ?? original.href;
     const sizes = iconFallback?.startsWith("data:") ? null : original.sizes;
     const color = link.matches('link[rel="mask-icon"]') ? brand?.accent ?? original.color : original.color;
     for (const [name, value] of Object.entries({ href, sizes, color })) {
@@ -77,7 +79,8 @@ export function applyBrandToDocument(brand) {
   // The endpoint generates the manifest from the brand config when the
   // vault has none, so this rewrite is always safe.
   const manifest = document.querySelector('link[rel="manifest"]');
-  if (manifest) manifest.href = `${pathPrefix}/_/brand/site.webmanifest`;
+  const webmanifest = brandAssetUrl("site.webmanifest", undefined, pathPrefix);
+  if (manifest && webmanifest) manifest.href = webmanifest;
 
   // setBrandAccent re-applies the theme, which stamps theme-color from
   // the background — set the meta afterwards so the accent wins.

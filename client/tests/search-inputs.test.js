@@ -11,7 +11,7 @@ import { params } from "../constants.js";
 
 const { toast } = vi.hoisted(() => ({ toast: { add: vi.fn() } }));
 vi.mock("primevue/usetoast", () => ({ useToast: () => toast }));
-vi.mock("../api.js", () => ({ getTags: vi.fn(), apiErrorHandler: vi.fn() }));
+vi.mock("../api.js", async original => ({ ...await original(), getTags: vi.fn(), apiErrorHandler: vi.fn() }));
 vi.mock("../bus/index.js", async importOriginal => ({ ...await importOriginal(), publish: vi.fn() }));
 enableAutoUnmount(afterEach);
 

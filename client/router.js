@@ -4,12 +4,15 @@ import { createRouter, createWebHistory } from "vue-router";
 
 import { getConfig } from "./api.js";
 import { activeTokenStorage } from "./tokenStorage.js";
-import { notePath } from "./notePath.js";
+import { appRelativePath, notePath } from "./notePath.js";
 import { publish, TOPICS } from "./bus/index.js";
 import { setDocTitleBase } from "./title.js";
 import { readPathPrefix } from "./pathPrefix.js";
 import { canCreateNote } from "./noteCreation.js";
 import { navigationCommitted, stageRouteCommitCheck } from "./routeCommitChecks.js";
+import { canonicalVaultRoute } from "./vaultState.js";
+import { createRouteSettlement } from "./routeSettlement.js";
+import { noteRouteHasWork, settleRouteDeparture } from "./sessionActions.js";
 
 const pathPrefix = readPathPrefix();
 
@@ -56,9 +59,7 @@ export function createIdentityRouteGuard({ status, credentials, session = () => 
   };
 }
 
-const router = createRouter({
-  history: createWebHistory(pathPrefix + "/"),
-  routes: [
+const routes = [
     {
       path: "/",
       name: "home",
@@ -103,47 +104,81 @@ const router = createRouter({
       path: "/:path(.*)",
       name: "note",
       component: () => import("./views/Note.vue"),
-      props: true,
+      props: route => ({ path: route.meta.vaultRoute?.path ?? route.params.path }),
     },
-  ],
-});
+];
 
-// Normalize note paths: a clicked relative link may carry the .md suffix
-// (e.g. /dad/other.md -> note "dad/other").
-router.beforeEach(async (to) => {
-  if (
-    to.name === "note" &&
-    typeof to.params.path === "string" &&
-    to.params.path.endsWith(".md")
-  ) {
-    return {
-      path: notePath(to.params.path.slice(0, -".md".length)),
-      replace: true,
-    };
-  }
-});
+/** The same table handles both layouts. A step-8 shell can render its vault
+ * home/picker slot using the accepted logical route in route.meta. */
+export function createClientRouter({ prefix = pathPrefix, history = createWebHistory(prefix + "/"),
+  session = () => null, vaults = () => null, publishFact = (...args) => publish(...args), setTitle = () => setDocTitleBase(),
+  routeTable = routes } = {}) {
+  const visited = new Map();
+  const departure = createRouteSettlement(history, (to, from, position) => {
+    const owner = vaults();
+    const previous = visited.get(position);
+    if (owner && previous?.href === to.fullPath && previous.id !== (owner.locate(prefix + to.fullPath).target?.id ?? null)) {
+      // A pop into a known old-layout URL must not open a different vault.
+      // Unlike the active entry this historical URL is not ours to rewrite.
+      return () => false;
+    }
+    const cross = owner?.isDeparture(prefix + to.fullPath) === true;
+    if (!cross && (to.fullPath === from.fullPath || !noteRouteHasWork(to))) return null;
+    return () => settleRouteDeparture(cross);
+  });
+  const router = createRouter({ history: departure.history, routes: routeTable });
+  departure.bind(router);
+  const stages = new WeakMap();
+  const identityGuard = createIdentityRouteGuard({ status: () => getConfig(), credentials: () => activeTokenStorage(), session,
+    stage: (to, current) => stageRouteCommitCheck(router, to, current) });
+  router.beforeEach(async (to, from) => {
+    const owner = vaults();
+    if (owner) {
+      if (session()?.state.reloadRequired) return false;
+      const href = prefix + to.fullPath;
+      const admitted = await owner.prepare(href, { departureSettled: true });
+      if (!admitted || vaults() !== owner) return false;
+      const route = admitted.route;
+      if (route.kind === "note" && route.path.endsWith(".md")) {
+        const canonical = canonicalVaultRoute({ ...route, path: route.path.slice(0, -3) }, admitted.target, prefix);
+        return { ...router.resolve(appRelativePath(canonical, history.base)), replace: true };
+      }
+      to.meta.vaultRoute = route;
+      stages.set(to, admitted);
+      stageRouteCommitCheck(router, to, () => vaults() === owner && admitted.current());
+      return true;
+    }
+    // Normalize legacy .md links without changing the active app's route rules.
+    if (to.name === "note" && typeof to.params.path === "string" && to.params.path.endsWith(".md")) {
+      return { path: notePath(to.params.path.slice(0, -3)), replace: true };
+    }
+    return identityGuard(to, from);
+  });
 
-let routeSession;
-export function bindIdentityRouteSession(session) {
-  routeSession = session;
-  return () => { if (routeSession === session) routeSession = null; };
+  router.afterEach((to, _from, failure) => {
+    const admission = stages.get(to);
+    stages.delete(to);
+    if (!navigationCommitted(failure) || admission && !admission.commit()) return;
+    if (admission && Number.isInteger(history.state.position)) {
+      visited.set(history.state.position, { id: admission.target?.id ?? null, href: to.fullPath });
+    }
+    setTitle();
+    const path = admission ? admission.route.kind === "note" ? admission.route.path : null : to.name === "note" ? to.params.path : null;
+    const scope = admission?.target ? { vaultId: admission.target.id } : {};
+    if (path) publishFact(TOPICS.NOTE_OPEN, { path, ...scope });
+    if (to.name === "search" && to.query[constants.params.searchTerm]) {
+      publishFact(TOPICS.SEARCH_PERFORM, { term: to.query[constants.params.searchTerm], ...scope });
+    }
+  });
+  return router;
 }
-router.beforeEach(createIdentityRouteGuard({ status: () => getConfig(), credentials: () => activeTokenStorage(), session: () => routeSession,
-  stage: (to, current) => stageRouteCommitCheck(router, to, current) }));
 
-router.afterEach((to, _from, failure) => {
-  if (!navigationCommitted(failure)) return;
-  // The tab's title: the bare brand for non-note pages; an open note's
-  // live title arrives via NOTE_TITLE_CHANGED (title.js owns the tab).
-  setDocTitleBase();
-  if (to.name === "note" && to.params.path) {
-    publish(TOPICS.NOTE_OPEN, { path: to.params.path });
-  }
-  if (to.name === "search" && to.query[constants.params.searchTerm]) {
-    publish(TOPICS.SEARCH_PERFORM, {
-      term: to.query[constants.params.searchTerm],
-    });
-  }
-});
+let routeSession, routeVaults;
+const router = createClientRouter({ session: () => routeSession, vaults: () => routeVaults });
+export function bindIdentityRouteSession(session, vaults) {
+  routeSession = session;
+  routeVaults = vaults;
+  return () => { if (routeSession === session) { routeSession = null; routeVaults = null; } };
+}
 
 export default router;

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../api.js", () => ({
+vi.mock("../api.js", async original => ({
+  ...await original(),
   getTree: vi
     .fn()
     .mockResolvedValue({ folders: [], notes: [] }),

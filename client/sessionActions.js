@@ -72,18 +72,38 @@ async function collectAndResolve(action, admitted) {
     discarded: decisions.some(({ decision }) => decision === "discard") });
 }
 
-function resolveHandoff(action) {
-  if (handoff) return handoff;
-  const admitted = [...participants.entries()];
-  const settled = Promise.resolve().then(() => collectAndResolve(action, admitted))
+function resolveHandoff(action, onlyNote = false) {
+  const previous = handoff;
+  if (previous && (onlyNote || !previous.onlyNote)) return previous;
+  const entry = { onlyNote };
+  // An all-participant request owns the next turn, and captures its cohort
+  // only after the current note-only decisions and effects have finished.
+  function collect() {
+    const admitted = [...participants.entries()].filter(([id]) => !onlyNote || id === "note");
+    return Promise.resolve().then(() => collectAndResolve(action, admitted));
+  }
+  const work = previous ? previous.settled.then(collect) : collect();
+  const settled = work
     .then(result => result === "cancel" ? cancelled : result, () => cancelled)
-    .finally(() => { handoff = null; });
-  handoff = { settled, decision: settled.then(result => result.outcome) };
-  return handoff;
+    .finally(() => { if (handoff === entry) handoff = null; });
+  entry.settled = settled;
+  entry.decision = settled.then(result => result.outcome);
+  return handoff = entry;
 }
 
 export const resolveParticipants = action => resolveHandoff(action).decision;
 export const resolveParticipantSettlement = action => resolveHandoff(action).settled;
+
+export function noteRouteHasWork(to) {
+  return participants.get("note")?.callbacks.needsRouteSettlement?.(to) === true;
+}
+
+export async function settleRouteDeparture(crossVault) {
+  // Never borrow the result of a different departure (logout, settings,
+  // or a superseded pop). The originating attempt keeps custody of its work.
+  if (handoff) return false;
+  return await resolveHandoff(crossVault ? "switching vaults" : "leaving this note", !crossVault).decision === "proceed";
+}
 
 /** True when any participant reports unsaved work. */
 export function hasUnsavedWork() {

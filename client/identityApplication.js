@@ -13,6 +13,10 @@ import { connectionLifetime } from "./connectionLifetime.js";
 import { createIdentityLoginState } from "./loginFlow.js";
 import { matchReauthentication } from "./reauthentication.js";
 import { canCreateNote } from "./noteCreation.js";
+import { createVaultState } from "./vaultState.js";
+import { bindVaultTransport } from "./api.js";
+import { bindVaultPaths, vaultPageTarget } from "./notePath.js";
+import { bindVaultPreferences } from "./vaultPreferenceScope.js";
 
 export const IDENTITY_APPLICATION = Symbol("identity application");
 
@@ -22,25 +26,49 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
   navigate, toast, loaded = () => {}, failed = () => {}, outage = () => {}, currentRoute = () => null,
   reauthenticate, resolve = resolveParticipants, settle = resolve === resolveParticipants ? resolveParticipantSettlement : resolve, applyBrand,
   index: indexAdapters, runtime: runtimeAdapters, changes: changesAdapters,
-  setup: setupAdapters, account, access, confirmDeparture, setSettingsVisible = () => {} } = {}) {
+  setup: setupAdapters, account, access, confirmDeparture, setSettingsVisible = () => {}, vaults: vaultAdapters } = {}) {
   const custody = createOwnershipScope(), signInVisible = ref(false);
-  let index, runtime, changes, closing, startup;
+  let index, runtime, changes, vaults, closing, startup;
   const session = createIdentityAppSession({ config, setConfig, tokens, transport, navigate, failed, outage, currentRoute,
     resolve, applyBrand, retainedWork: hasUnsavedWork, reauthenticate,
+    ...(vaultAdapters && { captureVault: () => captureVault(), latestVault: () => vaults.latestTarget() }),
+    ...(vaultAdapters && { readConfig: async (io, options) => {
+      const target = vaults.retainedTarget();
+      const current = session.captureCredential(), status = await io.getStatus(options);
+      if (!current() || !target || status.accountId !== config()?.accountId || status.setupRequired || status.principal?.passwordChangeRequired) return status;
+      try {
+        const fresh = await io.bindVault(target, current, { candidate: true }).getConfig(options);
+        return fresh.vaultId === target.id ? fresh : status;
+      } catch (error) {
+        if ([404, 503].includes(error.response?.status ?? error.status)) return status;
+        throw error;
+      }
+    } }),
     startRuntime: key => { void runtime.start(key); }, stopRuntime: () => runtime?.stop(),
     setChangesSession: key => changes?.setSession(key), setBrowseSession: key => index?.setSession(key),
     refreshNotes: () => { void index.refresh(); }, recover: task => changes.revalidate(task) });
   custody.defer(async () => { (await session.dispose()).throwIfFailed(); });
   const hasLiveConfig = computed(() => session.key() != null);
   const io = session.transport;
+  if (vaultAdapters) {
+    vaults = createVaultState({ ...vaultAdapters, io, captureCredential: session.captureCredential, resolve,
+      acceptProjection: session.adopt, refused: vaultAdapters.refused ?? failed });
+    custody.defer(() => vaults.dispose());
+  }
+  const captureVault = () => {
+    const scope = vaults?.transportScope();
+    return scope?.target ? io.bindVault(scope.target, scope.current) : null;
+  };
+  const vaultIO = () => vaults ? captureVault() : io;
   index = createIdentityNoteIndex({ ...indexAdapters, store, sessionKey: session.key,
-    canRead: () => session.key() != null && config().capabilities?.canRead === true, read: () => io.read("note-index") });
+    canRead: () => session.key() != null && config().capabilities?.canRead === true, read: () => vaultIO().read("note-index") });
   custody.defer(async () => { (await index.dispose()).throwIfFailed(); });
   runtime = createIdentityPluginRuntime({ lifetime: connectionLifetime, ...runtimeAdapters, sessionKey: session.key,
-    readCatalog: () => io.read("plugin-host"), openEvents: options => io.openPluginHostEvents(options) });
+    readCatalog: () => vaultIO().read("plugin-host"), openEvents: options => vaultIO().openPluginHostEvents(options),
+    ...(vaults && { captureVault }) });
   custody.defer(runtime.stop);
   changes = createVaultChanges({ lifetime: connectionLifetime, ...changesAdapters, sessionKey: session.key,
-    open: options => io.openVaultChanges(options) });
+    open: options => vaultIO().openVaultChanges(options) });
   custody.defer(async () => { const report = await changes.dispose(); if (report.errors.length) throw new AggregateError(report.errors, "Vault changes cleanup failed"); });
   const setup = createIdentitySetupFormState({ ...setupAdapters,
     beforeCommit: async () => await resolve("finishing setup") === "proceed",
@@ -67,7 +95,14 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
     },
   });
   custody.defer(async () => { (await setup.dispose()).throwIfFailed(); });
-  return Object.freeze({ session, setup, index, runtime, changes,
+  return Object.freeze({ session, setup, index, runtime, changes, vaults, captureVault,
+    bindVaultTransport() {
+      custody.assertCurrent();
+      if (!vaults) throw new Error("No vault state was provided.");
+      custody.defer(bindVaultPreferences(vaultAdapters.prefix ?? "", () => session.key() == null ? null : config()));
+      custody.defer(bindVaultPaths(() => vaults.transportScope()?.target));
+      return custody.defer(bindVaultTransport(captureVault));
+    },
     state: readonly(reactive({ configReady: computed(() => session.state.ready), hasLiveConfig, signInVisible,
       noteShell: computed(() => hasLiveConfig.value && config().capabilities?.canRead === true && !["account", "login", "setup"].includes(currentRoute()?.name)) })),
     createLogin({ redirect, authenticated, isCurrent }) {
@@ -89,7 +124,7 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
       if (session.key() == null || !config().capabilities?.canRead) return [];
       const current = session.capture();
       try {
-        const catalog = await io.read("plugin-host");
+        const catalog = await vaultIO().read("plugin-host");
         return current() ? catalog.plugins.filter(plugin => plugin.enabled).map(({ id, name, version, client }) => ({ id, name, version, client })) : [];
       } catch (error) { if (current()) throw error; return []; }
     },
@@ -99,7 +134,7 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
       if (accepted && !session.isDisposed() && session.state.ready) loaded();
       return accepted;
     }); },
-    newNote() { if (session.state.valid && canCreateNote(config())) return navigate({ name: "new" }); },
+    newNote() { if (session.state.valid && canCreateNote(config())) return navigate(vaultPageTarget({ name: "new" }, vaults?.retainedTarget())); },
     refreshConfig: session.refreshLive, logoutFromSettings: session.logout,
     dispose() {
       if (closing) return closing;

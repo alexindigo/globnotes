@@ -36,9 +36,6 @@ const ICON_PATHS = {
   plus: "M12 5v14M5 12h14",
 };
 
-const pathPrefix =
-  document.querySelector('meta[name="globnotes-prefix"]')?.content || "";
-
 function iconSvg(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
@@ -69,21 +66,12 @@ function el(tag, className, text) {
   return node;
 }
 
-let tagsPromise = null;
-function fetchVaultTags() {
-  if (!tagsPromise) {
-    tagsPromise = fetch(`${pathPrefix}/_/api/tags`)
-      .then((r) => (r.ok ? r.json() : []))
-      .catch(() => []);
-  }
-  return tagsPromise;
-}
-
 /** The interactive panel nodeView. */
-function propertiesView(initialNode, view, getPos) {
+function propertiesView(initialNode, view, getPos, readTags) {
   const dom = el("div", "properties-panel");
   let entries = parseFrontmatter(initialNode.attrs.value);
   let lastDispatched = initialNode.attrs.value;
+  let destroyed = false;
 
   function dispatch() {
     const value = serializeFrontmatter(entries);
@@ -151,7 +139,8 @@ function propertiesView(initialNode, view, getPos) {
 
     let items = [];
     async function openMenu() {
-      const tags = await fetchVaultTags();
+      const tags = await readTags();
+      if (destroyed || !wrap.isConnected) return;
       const existing = new Set(entry.value.items.map((i) => i.toLowerCase()));
       items = tags.filter((t) => !existing.has(t.toLowerCase()));
       if (!items.length) {
@@ -316,6 +305,7 @@ function propertiesView(initialNode, view, getPos) {
 
   return {
     dom,
+    destroy() { destroyed = true; },
     stopEvent: () => true,
     ignoreMutation: () => true,
     update(node) {
@@ -335,11 +325,6 @@ function propertiesView(initialNode, view, getPos) {
     },
   };
 }
-
-/** Interactive panel over the core frontmatter node. */
-const propertiesPanel = $view(frontmatterSchema.node, () => {
-  return propertiesView;
-});
 
 /** Empty state: notes without frontmatter get a lone "+ Add property"
  * affordance at position 0; using it creates the block there. */
@@ -384,4 +369,11 @@ const propertiesEmptyState = $prose((ctx) => {
   });
 });
 
-export default [propertiesPanel, propertiesEmptyState];
+export function createEditorPlugins({ readTags = async () => [] } = {}) {
+  // Interactive panel over the core frontmatter node.
+  const propertiesPanel = $view(frontmatterSchema.node, () =>
+    (node, view, getPos) => propertiesView(node, view, getPos, readTags));
+  return [propertiesPanel, propertiesEmptyState];
+}
+
+export default createEditorPlugins();

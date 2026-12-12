@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-import { ref } from "vue";
-import { apiErrorHandler, getTags } from "./api.js";
+import { ref, shallowRef } from "vue";
+import { apiErrorHandler, captureVaultResult, getTags } from "./api.js";
 import { publish, TOPICS } from "./bus/index.js";
 
 export function wordOnCursorPosition(text, cursorPosition) {
@@ -26,20 +26,26 @@ export function createTagCompletion({
   reportError = apiErrorHandler,
   clearOnNonTag = false,
 } = {}) {
-  let tags = null;
+  let tags = null, serial = 0;
+  const ownsTags = shallowRef(() => false);
   const matches = ref([]);
   const index = ref(0);
   const visible = ref(false);
 
   async function filter(input) {
-    if (tags === null) {
+    const current = captureVaultResult(), ticket = ++serial;
+    if (tags === null || !ownsTags.value()) {
+      let rows;
       try {
-        tags = await loadTags();
+        rows = await loadTags();
       } catch (error) {
-        tags = [];
+        if (!current() || ticket !== serial) return;
+        rows = [];
         reportError(error, toast);
       }
-      tags = tags.map(tag => `#${tag}`);
+      if (!current() || ticket !== serial) return;
+      tags = rows.map(tag => `#${tag}`);
+      ownsTags.value = current;
     }
     const before = matches.value.length;
     matches.value = tags.filter(tag => tag.startsWith(input) && tag !== input);
@@ -52,6 +58,7 @@ export function createTagCompletion({
   }
 
   function hide() {
+    serial++;
     visible.value = false;
   }
 
@@ -79,7 +86,8 @@ export function createTagCompletion({
   }
 
   function snapshot() {
-    return { matches: matches.value, index: index.value, visible: visible.value };
+    const owns = ownsTags.value();
+    return { matches: owns ? matches.value : [], index: index.value, visible: owns && visible.value };
   }
 
   return { snapshot, update, choose, move, hide };

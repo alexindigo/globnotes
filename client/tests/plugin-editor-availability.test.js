@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../api.js", () => ({ getPlugins: vi.fn(async () => []) }));
+vi.mock("../api.js", async original => ({ ...await original(), getPlugins: vi.fn(async () => []) }));
 vi.mock("../pluginRuntime.js", async () => {
   const { ref } = await import("vue");
   return { pluginCatalog: ref(null) };
@@ -73,5 +73,21 @@ describe("vault-owned editor participation", () => {
       await loadClientPlugins();
       expect(isPluginEnabled).not.toHaveBeenCalled();
     } finally { diagnostic.mockRestore(); }
+  });
+
+  it("delivers no plugin factories when the active vault port has no transport", async () => {
+    const { bindVaultTransport, getPlugins } = await import("../api.js");
+    const { createEditorPluginLoad } = await import("../pluginLoader.js");
+    const unbind = bindVaultTransport(() => null);
+    const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+    const deliver = vi.fn();
+    const importModule = vi.fn();
+    const loading = createEditorPluginLoad(deliver, { importModule });
+    try {
+      await loading.settled;
+      expect(deliver.mock.calls).toEqual([[[]]]);
+      expect(diagnostic.mock.calls).toEqual([["plugin list fetch failed", expect.any(Error)]]);
+      expect([getPlugins.mock.calls, importModule.mock.calls]).toEqual([[], []]);
+    } finally { loading.dispose(); unbind(); diagnostic.mockRestore(); }
   });
 });

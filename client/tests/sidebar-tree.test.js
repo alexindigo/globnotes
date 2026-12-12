@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ref } from "vue";
 
-vi.mock("../api.js", () => ({ getTree: vi.fn(), getNotes: vi.fn() }));
+vi.mock("../api.js", async original => ({ ...await original(), getTree: vi.fn(), getNotes: vi.fn() }));
 vi.mock("../noteIndex.js", () => ({ refreshNoteIndex: vi.fn() }));
 
 import { getTree, getNotes } from "../api.js";

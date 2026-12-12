@@ -1,8 +1,15 @@
 import { params } from "./constants.js";
 import { directoryFromPath } from "./helpers.js";
-import { encodeVaultPath, stripInstancePrefix } from "../shared/vault_urls.ts";
+import { encodeVaultPath, stripInstancePrefix, vaultUrls } from "../shared/vault_urls.ts";
 
-export function notePath(path) {
+let boundTarget;
+export function bindVaultPaths(read) {
+  boundTarget = read;
+  return () => { if (boundTarget === read) boundTarget = undefined; };
+}
+
+export function notePath(path, target = boundTarget?.()) {
+  if (target) return vaultUrls("", target.layout, target.name).note(path);
   // Notes live in the root url space; encode per segment so slashes stay
   // real (named-route params would percent-encode them).
   return "/" + encodeVaultPath(path);
@@ -40,26 +47,32 @@ export function pathBreadcrumbs(folder) {
 
 /** Pass query explicitly to retain the term and sort of a scoped search. */
 export function folderSearchTarget(folder, query = { [params.searchTerm]: "*" }) {
-  return {
+  return vaultPageTarget({
     name: "search",
     query: folder === undefined
       ? { ...query }
       : { ...query, [params.folder]: folder },
-  };
+  });
+}
+
+export function vaultPageTarget(to, target = boundTarget?.()) {
+  if (!target || target.layout.mode === "root") return to;
+  if (to.name === "home") return notePath("", target);
+  return { ...to, query: { ...to.query, vault: target.name } };
 }
 
 /** An explicit path creates a missing wikilink; otherwise use route context. */
 export function newNoteTarget(options = {}) {
-  if ("path" in options) return { name: "new", query: { path: options.path } };
+  if ("path" in options) return vaultPageTarget({ name: "new", query: { path: options.path } });
   const route = options.route;
   if (route?.name === "search" && route.query[params.folder]) {
-    return { name: "new", query: { folder: route.query[params.folder] } };
+    return vaultPageTarget({ name: "new", query: { folder: route.query[params.folder] } });
   }
   if (route?.name === "note" && route.params.path) {
-    const folder = directoryFromPath(route.params.path);
-    return folder ? { name: "new", query: { folder } } : { name: "new" };
+    const folder = directoryFromPath(route.meta?.vaultRoute?.path ?? route.params.path);
+    return vaultPageTarget(folder ? { name: "new", query: { folder } } : { name: "new" });
   }
-  return { name: "new" };
+  return vaultPageTarget({ name: "new" });
 }
 
 /** Encoded JSON for a raw URL query; the router decodes the URL on receipt. */

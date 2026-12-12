@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { computed, reactive, watch } from "vue";
+import { brandAssetUrl } from "./api.js";
 import { readPathPrefix } from "./pathPrefix.js";
 import { publish, TOPICS } from "./bus/index.js";
 import { commandRegistry } from "./commands.js";
@@ -64,7 +65,7 @@ function createBrandingDraft({ getBrand, applyBrand, writable, readable, writeBr
       writable: writable(), unknown: unknown(), error: state.error, canRetry: !!state.outcome && !busy() && readable(),
       hasBranding: !!(state.committed.name || state.committed.accent || state.committed.files?.length),
       files: Object.fromEntries(slots.map(slot => [slot, { picked: !!state.picked[slot], present: !!customFile(slot), removed: state.remove[slot],
-        preview: state.urls[slot] || (customFile(slot) && !state.remove[slot] ? `${prefix}/_/brand/${customFile(slot)}?v=${state.reload}` : null) }])) };
+        preview: state.urls[slot] || (customFile(slot) && !state.remove[slot] ? brandAssetUrl(customFile(slot), state.reload, prefix) : null) }])) };
   }
   function editBrand(key, value) {
     if (!canEdit(key)) return;

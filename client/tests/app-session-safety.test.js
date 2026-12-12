@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { watch } from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { createMemoryHistory, createRouter, isNavigationFailure } from "vue-router";
+import { createMemoryHistory, createRouter, createWebHistory, isNavigationFailure } from "vue-router";
 import App from "../App.vue";
 import NoteView from "../views/Note.vue";
 import LogIn from "../views/LogIn.vue";
@@ -79,13 +79,14 @@ beforeEach(() => {
     grants: { alice: "admin" }, named: [{ id: "alice", login: "alice", level: "admin" }], declaredAdmin: { accountId: null, pinned: false } });
   putIdentityAccess.mockImplementation(async ({ updateId }) => ({ committed: true, updateId }));
 });
-async function mountApp({ projection = accountProjection(), path = "/NoteA" } = {}) {
+async function mountApp({ projection = accountProjection(), path = "/NoteA", webHistory = false } = {}) {
   if (projection.principal.kind === "account") storeToken(accountToken, true);
   getConfig.mockImplementation(async () =>
     projection.principal.kind === "guest" || getStoredToken() === accountToken ? projection : guestView());
   const pinia = createPinia();
   setActivePinia(pinia);
-  state.router = createRouter({ history: createMemoryHistory(), routes: [
+  const history = webHistory ? createWebHistory() : createMemoryHistory();
+  const routes = [
     { path: "/", name: "home", component: { template: "<p>Home</p>" } },
     { path: "/_/login", name: "login", component: LogIn },
     { path: "/_/setup", name: "setup", component: Setup },
@@ -93,7 +94,11 @@ async function mountApp({ projection = accountProjection(), path = "/NoteA" } = 
     { path: "/_/search", name: "search", component: { template: "<p>Search</p>" } },
     { path: "/_/conflicts", name: "conflicts", component: { template: "<p>Conflicts</p>" } },
     { path: "/:path(.*)", name: "note", component: NoteView, props: true },
-  ] });
+  ];
+  if (webHistory) {
+    const { createClientRouter } = await vi.importActual("../router.js");
+    state.router = createClientRouter({ history, routeTable: routes });
+  } else state.router = createRouter({ history, routes });
   await state.router.push(path);
   await state.router.isReady();
   wrapper = mount(App, { attachTo: document.body, global: {
@@ -130,8 +135,8 @@ async function publishCatalog(catalog) {
 const rootCatalog = () => ({ policy: { revision: 0, signature: "p0", effectiveAutoEnable: true }, plugins: [
   { id: "inventory", name: "Inventory", enabled: true, runtime: {}, pages: [], blocking: { actions: [] } },
 ] });
-async function editImmediately() {
-  visibleButton("Edit").click();
+async function editImmediately(open = true) {
+  if (open) visibleButton("Edit").click();
   await flushPromises();
   const content = document.querySelector(".cm-content");
   expect(content).not.toBeNull();
@@ -143,6 +148,35 @@ async function editImmediately() {
 }
 
 describe("real App/Note session integration", () => {
+  it("Back settles a dirty same-vault rename and keeps its original Forward entry", async () => {
+    await mountApp({ path: "/NoteA", webHistory: true });
+    const router = state.router, previousPosition = window.history.state.position;
+    await router.push("/NoteB#source");
+    await flushPromises();
+    await editImmediately(false);
+    const name = document.querySelector('input[placeholder="Title"]');
+    expect(name).not.toBeNull();
+    name.value = "Renamed";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushPromises();
+    const entered = Promise.withResolvers(), wire = Promise.withResolvers(), arrived = Promise.withResolvers();
+    updateNote.mockImplementationOnce((from, path, content) => {
+      entered.resolve([from, path, content]); return wire.promise;
+    });
+    const stop = router.afterEach((to, _from, failure) => { if (!failure && to.path === "/NoteA") arrived.resolve(); });
+    try {
+      router.back();
+      expect(await bounded(entered.promise, "rename admitted")).toEqual(["NoteB", "Renamed", "immediate dirty marker\n"]);
+      wire.resolve({ path: "Renamed", content: "immediate dirty marker\n" });
+      await bounded(arrived.promise, "Back committed");
+      expect([location.pathname, window.history.state.position]).toEqual(["/NoteA", previousPosition]);
+      const forward = Promise.withResolvers();
+      const stopForward = router.afterEach((to, _from, failure) => { if (!failure) forward.resolve(to.path); });
+      try { router.forward(); expect(await bounded(forward.promise, "Forward committed")).toBe("/Renamed"); }
+      finally { stopForward(); }
+    } finally { stop(); router.options.history.destroy(); }
+  });
+
   it("optional guest sign-in open/dismiss preserves the same immediate dirty editor", async () => {
     await mountApp({ projection: accountProjection({ guest: true, level: "edit" }) });
     const content = await editImmediately();

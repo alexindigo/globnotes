@@ -8,7 +8,8 @@ import Home from "../views/Home.vue";
 import { useGlobalStore } from "../globalStore.js";
 import { accountProjection } from "./helpers/account-projection.js";
 
-vi.mock("../api.js", () => ({
+vi.mock("../api.js", async original => ({
+  ...await original(),
   getNotes: vi.fn().mockResolvedValue([]),
   getTags: vi.fn().mockResolvedValue([]),
   apiErrorHandler: vi.fn(),

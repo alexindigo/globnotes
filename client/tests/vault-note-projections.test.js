@@ -11,7 +11,7 @@ import { useGlobalStore } from "../globalStore.js";
 import { createIdentityNoteIndex } from "../noteIndex.js";
 import { identitySessionKey } from "../../shared/identity_session.ts";
 import { accountProjection } from "./helpers/account-projection.js";
-vi.mock("../api.js",()=>({getNotes:vi.fn(),getTree:vi.fn(),rewriteRefs:vi.fn(),apiErrorHandler:vi.fn()}));
+vi.mock("../api.js",async original=>({...await original(),getNotes:vi.fn(),getTree:vi.fn(),rewriteRefs:vi.fn(),apiErrorHandler:vi.fn()}));
 const owners=[];
 async function dispose() { for (const owner of owners.splice(0)) await owner.dispose(); }
 afterEach(dispose);

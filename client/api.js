@@ -11,11 +11,45 @@ import { CHANGE_STREAM_STALL_MS } from "../shared/vault_changes.ts";
 import { hasUnsavedWork } from "./sessionActions.js";
 import { requestReauthentication } from "./reauthentication.js";
 import { createOperationOwner } from "./operationOwner.js";
-import { createSessionContext, retiredContext } from "./sessionContext.js";
+import { bindContext, createSessionContext, retiredContext } from "./sessionContext.js";
+import { isVaultName, vaultUrls } from "../shared/vault_urls.ts";
 
 const pathPrefix = readPathPrefix();
 
-const api = axios.create({ baseURL: `${pathPrefix}/_/api` });
+const legacyApi = axios.create({ baseURL: `${pathPrefix}/_/api` });
+let activeVaultPort;
+/** Inject only at cutover. A mounted multi-vault app with no selection has
+ * no target transport, rather than inheriting the legacy adapter. */
+export function bindVaultTransport(read) {
+  activeVaultPort = read;
+  return () => { if (activeVaultPort === read) activeVaultPort = undefined; };
+}
+export function captureVaultTransport() {
+  if (!activeVaultPort) return undefined;
+  const bound = activeVaultPort();
+  if (!bound) throw retiredContext();
+  return bound;
+}
+export function captureVaultResult() {
+  if (!activeVaultPort) return () => true;
+  const scope = activeVaultPort();
+  return scope?.captureResult() ?? (() => false);
+}
+
+export function brandAssetUrl(file, revision, prefix = pathPrefix) {
+  if (activeVaultPort) return activeVaultPort()?.brandUrl(file, revision) ?? null;
+  return `${prefix}/_/brand/${file}${revision === undefined ? "" : `?v=${encodeURIComponent(revision)}`}`;
+}
+
+export function fileAssetUrl(path, prefix = pathPrefix) {
+  if (activeVaultPort) return captureVaultTransport().fileUrl(path);
+  return targetStreamUrl(prefix, `files/${encodeVaultFile(path)}`);
+}
+
+export const pluginStylesUrl = (vault, prefix = pathPrefix) => vault ? vault.stylesUrl() : `${prefix}/_/plugins.css`;
+const api = Object.freeze(Object.fromEntries(["get", "post", "patch", "put", "delete"].map(method => [method,
+  (...args) => (captureVaultTransport()?.http ?? legacyApi)[method](...args),
+])));
 
 /** Prepared instance transport. Capture credentials before preparation/queueing;
  * callers own their final UI delivery separately from the original wire. */
@@ -23,18 +57,20 @@ export function createIdentityApi({ tokens, sessionKey, context = createSessionC
   http = axios.create({ baseURL: `${prefix}/_/api` }), fetch: request = fetch,
   onAuthorityFailure = () => {} } = {}) {
   const get = http.get?.bind(http), post = http.post?.bind(http), send = http.request?.bind(http);
-  async function exchange(kind, path, data, options = {}, recovery = false) {
-    const { current, token } = context.transport(recovery);
+  async function exchange(kind, path, data, options = {}, recovery = false, scope, raw = false) {
+    const { current: credential, token } = context.transport(recovery);
+    const current = bindContext(() => credential() && (!scope || scope.current()));
+    if (!current()) throw retiredContext();
     let result;
     const owner = createOperationOwner({ owner: Object.freeze({}),
       prepare() {
-        const prepared = { ...options, headers: { ...(options.headers ?? {}),
+        const prepared = { ...options, ...(scope && { params: targetParams(scope, options.params) }), headers: { ...(options.headers ?? {}),
           ...(token ? { Authorization: `Bearer ${token}` } : {}) } };
         return { value: prepared };
       },
       dispatch: prepared => kind === "read" ? get(path, prepared) : send({ ...prepared, method: kind, url: path, data }),
       channels: { failure: { deliver: error => onAuthorityFailure(error, current) } },
-      completion: { prepare: response => ({ value: response.data }), deliver: value => { result = value; } },
+      completion: { prepare: response => ({ value: raw ? response : response.data }), deliver: value => { result = value; } },
     });
     const operation = owner.operation(kind === "read" ? "live" : "outcome", current);
     try {
@@ -47,11 +83,13 @@ export function createIdentityApi({ tokens, sessionKey, context = createSessionC
     if (kind === "read" && !current()) throw retiredContext();
     return result;
   }
-  async function stream(open, options) {
-    const { current, token } = context.transport(false);
+  async function stream(open, options, scope) {
+    const { current: credential, token } = context.transport(false);
+    const current = bindContext(() => credential() && (!scope || scope.current()));
     const owner = createOperationOwner({ owner: Object.freeze({}),
       prepare: value => ({ value: { ...value } }),
       dispatch: (value, delivery) => open({ ...value, request, readToken: () => token, basePrefix: prefix, isCurrent: current,
+        target: scope?.target,
         onEvent: event => delivery.deliver("event", event), onClose: reason => delivery.deliver("close", reason) }),
       release: close => close?.(),
       // EOF and body faults belong to the reconnect owner.
@@ -66,9 +104,42 @@ export function createIdentityApi({ tokens, sessionKey, context = createSessionC
     }
     return async () => { (await owner.dispose()).throwIfFailed(); };
   }
+  function bindVault(target, current, { candidate = false } = {}) {
+    const scope = Object.freeze({ target: captureVaultTarget(target), current });
+    const urls = vaultUrls(prefix, scope.target.layout, scope.target.name);
+    const run = (method, path, data, options, raw) =>
+      exchange(method, vaultApiPath(path), data, options, false, scope, raw);
+    const http = Object.freeze({
+      get: (path, options) => run("read", path, undefined, options, true),
+      post: (path, data, options) => run("post", path, data, options, true),
+      put: (path, data, options) => run("put", path, data, options, true),
+      patch: (path, data, options) => run("patch", path, data, options, true),
+      delete: (path, options = {}) => run("delete", path, options.data, options, true),
+    });
+    return Object.freeze({ target: scope.target, current, http,
+      captureResult() {
+        const projection = context.capture();
+        return bindContext(() => current() && projection());
+      },
+      read: (path, options) => run("read", path, undefined, options),
+      write: (method, path, data, options) => run(method, path, data, options),
+      getConfig: options => exchange("read", "config", undefined, options, candidate, scope),
+      openPluginHostEvents: options => stream(openPluginHostEvents, options, scope),
+      openVaultChanges: options => stream(openVaultChanges, options, scope),
+      pluginUrl: (id, file, generation, nonce) => urls.app(`plugins/${id}/${file}`,
+        new URLSearchParams({ v: generation, ...(nonce === undefined ? {} : { activation: nonce }) })),
+      stylesUrl: () => urls.app("plugins.css"),
+      brandUrl: (file, revision) => urls.app(`brand/${file}`, revision === undefined ? undefined : new URLSearchParams({ v: revision })),
+      fileUrl: path => targetStreamUrl(prefix, `files/${encodeVaultFile(path)}`, undefined, scope.target),
+    });
+  }
   return Object.freeze({ read: (path, options) => exchange("read", path, undefined, options),
     write: (method, path, data, options) => exchange(method, path, data, options),
-     getConfig: options => exchange("read", "config", undefined, options, true), getStatus: () => exchange("read", "auth-check"),
+    getConfig: options => exchange("read", "config", undefined, options, true),
+    getStatus: options => exchange("read", "auth-check", undefined, options, true),
+    getVaults: options => exchange("read", "vaults", undefined, options, true),
+    postVault: (data, options) => exchange("post", "vaults", data, options, true),
+    bindVault,
     async getToken(username, password, totp) {
       const { current } = context.transport(true);
       const token = (await post("token", { username, password, ...(totp ? { totp } : {}) })).data.access_token;
@@ -78,6 +149,68 @@ export function createIdentityApi({ tokens, sessionKey, context = createSessionC
     openPluginHostEvents: options => stream(openPluginHostEvents, options),
     openVaultChanges: options => stream(openVaultChanges, options),
   });
+}
+
+export function captureVaultTarget({ id, name, layout }) {
+  if (typeof id !== "string" || !id || typeof name !== "string" || !isVaultName(name) ||
+      !["root", "named"].includes(layout?.mode) || !Number.isSafeInteger(layout.revision) || layout.revision < 0 ||
+      layout.mode === "root" && name !== "globnotes") throw new TypeError("Invalid vault target.");
+  return Object.freeze({ id, name, layout: Object.freeze({ mode: layout.mode, revision: layout.revision }) });
+}
+
+/** One reader per mounted editor; no module-scope vault data. The legacy
+ * transport keeps its cookie-only read until the coordinated cutover. */
+export function createEditorPluginReaders({ vault, current, request = fetch, prefix = pathPrefix }) {
+  let tags;
+  const live = () => current() && (!vault || vault.current());
+  async function readTags() {
+    if (!live()) return [];
+    tags ??= Promise.resolve().then(async () => {
+      if (!live()) return [];
+      if (vault) return await vault.read("tags");
+      const response = await request(`${prefix}/_/api/tags`);
+      return response.ok ? await response.json() : [];
+    }).catch(() => []);
+    const result = await tags;
+    return live() && Array.isArray(result) ? result.slice() : [];
+  }
+  return Object.freeze({ readTags });
+}
+
+export function editorPluginModuleUrl(id, generation, vault, prefix = pathPrefix) {
+  if (vault) return vault.pluginUrl(id, "client.js", generation);
+  const version = generation === undefined ? "" : `?v=${encodeURIComponent(generation)}`;
+  return `${prefix}/_/plugins/${encodeURIComponent(id)}/client.js${version}`;
+}
+
+export function applicationPluginModuleUrl(id, sourceGeneration, activation, vault, prefix = pathPrefix) {
+  return vault ? vault.pluginUrl(id, "app.js", sourceGeneration, activation)
+    : `${prefix}/_/plugins/${encodeURIComponent(id)}/app.js?v=${encodeURIComponent(activation)}`;
+}
+
+function vaultApiPath(path) {
+  // Bound transport accepts an already encoded relative endpoint, never a
+  // network destination. Keep all query construction separate from its path.
+  if (typeof path !== "string" || !/^[a-z][a-z0-9-]*(?:\/[^/?#\\]*)*$/.test(path) ||
+      path.split("/").some(part => /^\.{1,2}$/.test(decodeURIComponent(part)))) throw new TypeError("Invalid vault endpoint.");
+  return path;
+}
+
+function targetParams(scope, input) {
+  const params = input instanceof URLSearchParams ? new URLSearchParams(input) : { ...input };
+  // Explicit even in root mode: an old write/retry may reach the server after
+  // a layout change. Config is optional-target even in root mode.
+  if (params instanceof URLSearchParams) params.set("vault", scope.target.name);
+  else params.vault = scope.target.name;
+  return params;
+}
+
+const encodeVaultFile = path => path.split("/").map(encodeURIComponent).join("/");
+function targetStreamUrl(prefix, path, query, target) {
+  const params = new URLSearchParams(query);
+  if (target) params.set("vault", target.name);
+  const search = params.toString();
+  return `${prefix}/_/api/${path}${search ? `?${search}` : ""}`;
 }
 
 // The request's existing controller owns the forwarding listener too. Unlike
@@ -94,7 +227,7 @@ function cancelResponseBody(response) {
   response.body?.cancel().catch(() => {});
 }
 
-api.interceptors.request.use(
+legacyApi.interceptors.request.use(
   // If the request is not for the token endpoint, add the token to the headers.
   function (config) {
     if (config.url !== "token") {
@@ -157,16 +290,17 @@ export const postAccountTotpEnrolment = async options => (await accountApi.post(
 export const getSetupStatus = async () => (await accountApi.get("setup")).data;
 export const postIdentitySetup = async data => (await accountApi.post("setup", data)).data;
 export const postIdentitySetupEnrolment = async username => (await accountApi.post("setup/totp-enrolment", { username })).data;
-export const getIdentityAccess = async options => (await accountApi.get("access", accountHeaders(options))).data;
-export const putIdentityAccess = async (data, options) => (await accountApi.put("access", data, accountHeaders(options))).data;
+const accessHttp = options => options?.vault?.http ?? captureVaultTransport()?.http ?? accountApi;
+export const getIdentityAccess = async options => (await accessHttp(options).get("access", accountHeaders(options))).data;
+export const putIdentityAccess = async (data, options) => (await accessHttp(options).put("access", data, accountHeaders(options))).data;
 export async function getIdentityAccessOutcome(updateId, options) {
-  const { data } = await accountApi.get("auth-check", { ...accountHeaders(options), params: { accessUpdateId: updateId } });
+  const { data } = await accessHttp(options).get("auth-check", { ...accountHeaders(options), params: { accessUpdateId: updateId } });
   if (typeof data?.matched !== "boolean") throw Error("Missing access outcome.");
   return data;
 }
-export const postIdentityAccount = async (data, options) => (await accountApi.post("accounts", data, accountHeaders(options))).data;
+export const postIdentityAccount = async (data, options) => (await accessHttp(options).post("accounts", data, accountHeaders(options))).data;
 export async function getIdentityAccountOutcome(operationId, options) {
-  const { data, headers } = await accountApi.get("accounts", { ...accountHeaders(options), params: { operationId } });
+  const { data, headers } = await accessHttp(options).get("accounts", { ...accountHeaders(options), params: { operationId } });
   return { ...data, settled: headers["globnotes-creation-settled"] === "true" };
 }
 
@@ -202,9 +336,9 @@ export async function getNotes(term, sort, order, limit, nested, folder) {
   }
 }
 
-export async function createNote(path, content) {
+export async function createNote(path, content, vault) {
   try {
-    const response = await api.post("notes", {
+    const response = await (vault?.http ?? api).post("notes", {
       path: path,
       content: content,
     });
@@ -268,9 +402,9 @@ export async function getPlugins() {
 
 /** `baseContent`: the text this update is based on (required by the server);
  * `onStale`: "copy" (default, keep both) or "refuse". */
-export async function updateNote(path, newPath, newContent, fileRefs = "none", baseContent, onStale) {
+export async function updateNote(path, newPath, newContent, fileRefs = "none", baseContent, onStale, vault) {
   try {
-    const response = await api.patch(
+    const response = await (vault?.http ?? api).patch(
       `notes/${encodeURIComponent(path)}`,
       {
         newPath: newPath,
@@ -286,10 +420,10 @@ export async function updateNote(path, newPath, newContent, fileRefs = "none", b
   }
 }
 
-export async function previewRename(path, newPath) {
+export async function previewRename(path, newPath, vault) {
   // This endpoint previews references in the persisted note, not a queued
   // unsaved snapshot. An error is not evidence that no references exist.
-  const response = await api.get("rename-preview", {
+  const response = await (vault?.http ?? api).get("rename-preview", {
     params: { path: path, new_path: newPath },
   });
   return response.data;
@@ -468,11 +602,11 @@ export async function invokePluginCommand(id, command, payload = {}) {
  * failure) so the caller can reconnect with fresh authorization. Returns a
  * close function. Carries only IDs/revisions/status — never private data. */
 export async function openPluginHostEvents({ onEvent, onClose, signal, request = fetch,
-  readToken = getStoredToken, basePrefix = pathPrefix, isCurrent = () => true }) {
+  readToken = getStoredToken, basePrefix = pathPrefix, isCurrent = () => true, target }) {
   const controller = new AbortController();
   const requestSignal = followRequestSignal(controller, signal);
   const token = readToken();
-  const response = await request(`${basePrefix}/_/api/plugin-host/events`, {
+  const response = await request(targetStreamUrl(basePrefix, "plugin-host/events", undefined, target), {
     headers: token
       ? { authorization: `Bearer ${token}` }
       : {},
@@ -525,7 +659,7 @@ export async function openPluginHostEvents({ onEvent, onClose, signal, request =
  * aborted and reported as a failure (rejection before a response, onClose
  * after), so the owner reconnects through its backoff (vaultChanges.js). */
 export async function openVaultChanges({ since = 0, poll = false, onEvent, onClose, signal, stallMs = CHANGE_STREAM_STALL_MS,
-  request = fetch, readToken = getStoredToken, basePrefix = pathPrefix, isCurrent = () => true }) {
+  request = fetch, readToken = getStoredToken, basePrefix = pathPrefix, isCurrent = () => true, target }) {
   const controller = new AbortController();
   const requestSignal = followRequestSignal(controller, signal);
   let stalled = null, watchdog, reader = null;
@@ -569,7 +703,7 @@ export async function openVaultChanges({ since = 0, poll = false, onEvent, onClo
     const headers = { accept: poll ? "application/json" : "text/event-stream" };
     const token = readToken();
     if (token) headers.authorization = `Bearer ${token}`;
-    response = await request(`${basePrefix}/_/api/changes?since=${since}${poll ? "&poll=1" : ""}`, { headers, signal: requestSignal });
+    response = await request(targetStreamUrl(basePrefix, "changes", { since, ...(poll ? { poll: 1 } : {}) }, target), { headers, signal: requestSignal });
     if (!isCurrent()) { settle(); controller.abort(); cancelResponseBody(response); return () => { controller.abort(); }; }
     if (!response.ok) {
       controller.abort(); cancelResponseBody(response);
@@ -598,7 +732,7 @@ export async function openVaultChanges({ since = 0, poll = false, onEvent, onClo
   if (!response.body?.getReader) {
     settle();
     cancelResponseBody(response);
-    return openVaultChanges({ since, poll: true, onEvent, onClose, signal: requestSignal, stallMs, request, readToken, basePrefix, isCurrent });
+    return openVaultChanges({ since, poll: true, onEvent, onClose, signal: requestSignal, stallMs, request, readToken, basePrefix, isCurrent, target });
   }
   reader = response.body.getReader();
   const decoder = new TextDecoder();

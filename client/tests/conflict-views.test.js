@@ -12,7 +12,7 @@ import { getConflict, resolveConflict } from "../api.js";
 import { useGlobalStore } from "../globalStore.js";
 import { publish, TOPICS } from "../bus/index.js";
 import { accountProjection } from "./helpers/account-projection.js";
-vi.mock("../api.js", () => ({ getConflict: vi.fn(), getConflicts: vi.fn(), resolveConflict: vi.fn() }));
+vi.mock("../api.js", async original => ({ ...await original(), getConflict: vi.fn(), getConflicts: vi.fn(), resolveConflict: vi.fn() }));
 vi.mock("../vaultChanges.js", () => ({ acquireVaultChanges: vi.fn() }));
 enableAutoUnmount(afterEach);
 beforeEach(() => setActivePinia(createPinia()));

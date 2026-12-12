@@ -11,7 +11,7 @@
 import { computed, readonly, ref, shallowRef } from "vue";
 import { createUuid } from "../shared/uuid.ts";
 
-import { getPluginHostCatalog, openPluginHostEvents } from "./api.js";
+import { applicationPluginModuleUrl, getPluginHostCatalog, openPluginHostEvents, pluginStylesUrl } from "./api.js";
 import { removeCommandOwner } from "./commands.js";
 import { createPluginSdk } from "./pluginSdk.js";
 import { getStoredToken } from "./tokenStorage.js";
@@ -33,6 +33,14 @@ export function createPluginRuntime({
   removeOwner = removeCommandOwner,
   getSession = () => getStoredToken() ?? "anonymous",
   prefix = pathPrefix,
+  captureVault,
+  mountStyles = href => {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = href;
+    document.head.appendChild(link);
+    return () => link.remove();
+  },
   report = (...args) => console.error(...args),
   setTimer = setTimeout,
   clearTimer = clearTimeout,
@@ -44,7 +52,7 @@ export function createPluginRuntime({
   let epoch = 0, readTicket = 0, publicationSerial = 0, policyFloor = 0;
   let latestRead = null;
   let sessionKey = "default", activeCredential;
-  let closeEvents = null, reconnectTimer = null, eventController = null;
+  let closeEvents = null, reconnectTimer = null, eventController = null, releaseStyles;
 
   const active = scope => started && documentActive && scope.epoch === epoch &&
     scope.sessionKey === sessionKey && scope.credential === activeCredential && scope.credential === getSession();
@@ -73,13 +81,14 @@ export function createPluginRuntime({
   async function activatePlugin(plugin, scope) {
     const generation = createUuid(), entry = { generation, sourceGeneration: plugin.sourceGeneration, disposers: new Set(), ready: false, activated: false, retired: false };
     generations.set(plugin.id, entry);
-    const sdk = createSdk({ pluginId: plugin.id, snapshot: {
+    const vault = captureVault?.();
+    const sdk = createSdk({ pluginId: plugin.id, vault, snapshot: {
       pluginId: plugin.id, version: plugin.version, contractVersion: catalog.value?.contractVersion ?? 1,
     }, own: ownFactory(plugin.id, entry, scope), assertActive: () => {
       if (!active(scope) || entry.retired || generations.get(plugin.id) !== entry) throw new Error("plugin generation is obsolete");
     } });
     try {
-      const url = `${prefix}/_/plugins/${encodeURIComponent(plugin.id)}/app.js?v=${generation}`;
+      const url = applicationPluginModuleUrl(plugin.id, plugin.sourceGeneration, generation, vault, prefix);
       const mod = await importModule(url);
       if (!active(scope) || generations.get(plugin.id) !== entry || !desired(plugin.id)) return;
       if (typeof mod.activate !== "function") throw new Error("runtime.client entry requires activate(ctx)");
@@ -217,6 +226,7 @@ export function createPluginRuntime({
     clearTimer(reconnectTimer);
     eventController?.abort(); eventController = null;
     closeEvents?.(); closeEvents = null;
+    releaseStyles?.(); releaseStyles = undefined;
     for (const [id, entry] of [...generations]) disposeEntry(id, entry);
     catalog.value = null;
   }
@@ -227,6 +237,8 @@ export function createPluginRuntime({
     if (!documentActive) return { status: "inactive" };
     if (started) return { status: "accepted", catalog: readonly(catalog.value), serial: publicationSerial };
     started = true; epoch++; activeCredential = getSession();
+    const vault = captureVault?.();
+    if (vault) releaseStyles = mountStyles(pluginStylesUrl(vault));
     const scope = capture(), receipt = await refresh();
     if (active(scope)) await connectEvents();
     return receipt;

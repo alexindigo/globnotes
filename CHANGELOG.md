@@ -22,6 +22,8 @@
   without changing single-vault production routing.
 - Prepare durable vault creation and explicit folder adoption, including
   actor-bound status and recovery against the selected vault's access list.
+- Prepare vault-bound browser navigation, requests, drafts, and plugin readers.
+- Keep Back and Forward on their original entries when leaving a note saves a rename.
 
 ## v3.0.1 (2026-12-03)
 

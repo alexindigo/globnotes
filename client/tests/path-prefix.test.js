@@ -5,7 +5,7 @@ import { readPathPrefix } from "../pathPrefix.js";
 import { createIdentityTokenStorage } from "../tokenStorage.js";
 import { identityTokenScope } from "../../shared/identity_token.ts";
 
-vi.mock("../api.js", () => ({ getPluginHostCatalog: vi.fn(), openPluginHostEvents: vi.fn(), invokePluginCommand: vi.fn(), getPluginSettings: vi.fn() }));
+vi.mock("../api.js", async original => ({ ...await original(), getPluginHostCatalog: vi.fn(), openPluginHostEvents: vi.fn(), invokePluginCommand: vi.fn(), getPluginSettings: vi.fn() }));
 
 let wrapper, adapter, runtime;
 afterEach(() => {

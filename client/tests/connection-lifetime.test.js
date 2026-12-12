@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-vi.mock("../api.js", () => ({ openVaultChanges: vi.fn(), getPluginHostCatalog: vi.fn(), openPluginHostEvents: vi.fn(), getPluginSettings: vi.fn(), invokePluginCommand: vi.fn() }));
+vi.mock("../api.js", async original => ({ ...await original(), openVaultChanges: vi.fn(), getPluginHostCatalog: vi.fn(), openPluginHostEvents: vi.fn(), getPluginSettings: vi.fn(), invokePluginCommand: vi.fn() }));
 vi.mock("../keybindings/dispatcher.js", () => ({ dispatchAction: vi.fn() }));
 import { createConnectionLifetime, HIDDEN_GRACE_MS } from "../connectionLifetime.js";
 import { createVaultChanges } from "../vaultChanges.js";

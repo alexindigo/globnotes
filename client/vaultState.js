@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+import { shallowRef } from "vue";
+import { isVaultName, vaultLocation, vaultUrls } from "../shared/vault_urls.ts";
+import { captureVaultTarget, createIdentityApi } from "./api.js";
+import { resolveParticipants } from "./sessionActions.js";
+import { activeTokenStorage } from "./tokenStorage.js";
+import { readPathPrefix } from "./pathPrefix.js";
+import { bindContext } from "./sessionContext.js";
+
+const localOrigin = "http://globnotes.invalid";
+const instancePages = new Set(["/_/login", "/_/setup", "/_/account"]);
+const empty = Object.freeze({ layout: null, vaults: Object.freeze([]), canCreateVault: false });
+
+function readRegistry(value) {
+  const { layout, vaults, canCreateVault } = value ?? {};
+  if (!["root", "named"].includes(layout?.mode) || !Number.isSafeInteger(layout.revision) || layout.revision < 0 ||
+      !Array.isArray(vaults) || typeof canCreateVault !== "boolean") throw new TypeError("Invalid vault registry projection.");
+  const ids = new Set(), names = new Set();
+  const safe = [];
+  for (const { id, name, status, capabilities } of vaults) {
+    if (typeof id !== "string" || !id || typeof name !== "string" || !isVaultName(name) || ids.has(id) || names.has(name) ||
+        layout.mode === "root" && name !== "globnotes" || !["active", "unavailable"].includes(status)) {
+      throw new TypeError("Invalid vault registry entry.");
+    }
+    const projected = {};
+    for (const key of ["canRead", "canEdit", "canManageVault"]) {
+      if (typeof capabilities?.[key] !== "boolean") throw new TypeError("Invalid vault capability projection.");
+      projected[key] = capabilities[key];
+    }
+    ids.add(id); names.add(name);
+    safe.push(Object.freeze({ id, name, status, capabilities: Object.freeze(projected) }));
+  }
+  return Object.freeze({ layout: Object.freeze({ mode: layout.mode, revision: layout.revision }),
+    vaults: Object.freeze(safe), canCreateVault });
+}
+
+/** Given the full instance-relative browser URL, never decoded router params. */
+export function resolveVaultRoute(href, prefix, registry) {
+  if (typeof href !== "string" || !href.startsWith("/") || /^\/[\\/]/.test(href) || !registry.layout) return { kind: "invalid" };
+  const url = new URL(href, localOrigin);
+  if (url.origin !== localOrigin) return { kind: "invalid" };
+  const location = vaultLocation(url, prefix, registry.layout);
+  if (location.kind === "picker" || location.kind === "invalid") return location;
+  const query = url.search, hash = url.hash;
+  if (location.kind === "app" && instancePages.has(location.path)) return { kind: "instance", path: location.path, query, hash };
+  if (location.kind === "app" && location.target.kind === "malformed") return { kind: "invalid" };
+  const name = location.kind === "vault" ? location.name : location.target.name;
+  const entry = name && registry.vaults.find(vault => vault.name === name);
+  if (!entry || entry.status !== "active" || !entry.capabilities.canRead) return { kind: "unavailable" };
+  const target = captureVaultTarget({ ...entry, layout: registry.layout });
+  const path = location.path;
+  return { kind: location.kind === "vault" ? path ? "note" : "home" : "app", path, query, hash, target };
+}
+
+export function canonicalVaultRoute(route, target, prefix = "") {
+  const urls = vaultUrls(prefix, target.layout, target.name);
+  const query = new URLSearchParams(route.query);
+  const href = route.kind === "app" ? urls.app(route.path.slice("/_/".length), query) : urls.note(route.path, undefined, query);
+  return href + route.hash;
+}
+
+/** Owns the visible list and accepted route target, not instance credentials. */
+export function createVaultState({ prefix = readPathPrefix(),
+  io = createIdentityApi({ tokens: activeTokenStorage(), prefix }),
+  captureCredential = () => activeTokenStorage().capture(),
+  resolve = resolveParticipants, acceptProjection = () => true, refused = () => {},
+} = {}) {
+  const registry = shallowRef(empty), selected = shallowRef(null);
+  let disposed = false, latestRead, latestRoute, selection, principal = null, acceptedRoute;
+  const pending = new Set();
+  const owns = (entry, ticket) => !disposed && entry.credential() && entry === ticket();
+  const currentScope = () => selection?.current() ? selection : null;
+  function track(work) {
+    const result = Promise.resolve().then(work);
+    pending.add(result);
+    result.then(() => pending.delete(result), () => pending.delete(result));
+    return result;
+  }
+  function refresh(options) {
+    if (disposed) return Promise.resolve(false);
+    const entry = latestRead = { credential: captureCredential() };
+    return track(async () => {
+      const current = () => owns(entry, () => latestRead);
+      if (!current()) return false;
+      const value = await io.getVaults(options);
+      if (!current()) return false;
+      const next = readRegistry(value), previous = registry.value;
+      // Successive reads under the same credential cannot move backwards.
+      if (principal?.() && previous.layout && next.layout.revision < previous.layout.revision) return false;
+      principal = entry.credential;
+      registry.value = next;
+      return current();
+    });
+  }
+  function visibleRegistry() { return !disposed && principal?.() ? registry.value : empty; }
+  const locate = href => resolveVaultRoute(href, prefix, visibleRegistry());
+  function latestTarget() {
+    const read = visibleRegistry();
+    const id = selection?.target?.id;
+    const member = read.vaults.find(entry => entry.id === id && entry.status === "active" && entry.capabilities.canRead);
+    return member ? captureVaultTarget({ ...member, layout: read.layout }) : null;
+  }
+  function canonical() {
+    const target = latestTarget();
+    return target ? canonicalVaultRoute(acceptedRoute, target, prefix) : null;
+  }
+
+  function prepare(href, options) {
+    if (disposed) return Promise.resolve(null);
+    const entry = latestRoute = { credential: captureCredential() };
+    return track(async () => {
+      const ownsRoute = () => owns(entry, () => latestRoute);
+      try {
+        if (!ownsRoute()) return null;
+        if (!visibleRegistry().layout && !await refresh(options) || !ownsRoute()) return null;
+        const snapshot = visibleRegistry(), route = locate(href);
+        if (["invalid", "unavailable"].includes(route.kind)) return null;
+        const target = route.target ?? null;
+        const current = () => ownsRoute() && visibleRegistry() === snapshot;
+        const config = target ? await io.bindVault(target, current, { candidate: true }).getConfig(options) : await io.getStatus(options);
+        if (!current() || target && (config.vaultId !== target.id || !config.capabilities?.canRead)) return null;
+        const previous = selection;
+        if (!options?.departureSettled && previous?.target && previous.target.id !== target?.id && await resolve("switching vaults") !== "proceed") return null;
+        if (!current() || selection !== previous) return null;
+        let committed = false;
+        return Object.freeze({ route: Object.freeze(route), target, current, commit() {
+          if (committed || !current() || selection !== previous) return false;
+          committed = true;
+          const lineage = previous?.current() && previous.target?.id === target?.id ? previous.lineage : {};
+          const scope = Object.freeze({ target, lineage, current: bindContext(() =>
+            !disposed && selection?.lineage === lineage && entry.credential()) });
+          selection = scope;
+          if (acceptProjection(config, scope, previous) === false) {
+            if (selection === scope) selection = previous;
+            return false;
+          }
+          if (!scope.current()) return false;
+          acceptedRoute = route;
+          selected.value = target;
+          return true;
+        } });
+      } catch (error) {
+        if (ownsRoute()) refused(error);
+        return null;
+      }
+    });
+  }
+
+  return Object.freeze({
+    snapshot: () => Object.freeze({ ...visibleRegistry(), selected: currentScope()?.target ? selected.value : null }),
+    currentScope, retainedTarget: () => selection?.target ?? null, latestTarget, locate, canonical, refresh, prepare,
+    transportScope() {
+      const retained = selection;
+      if (disposed || !retained?.target) return null;
+      return Object.freeze({ target: retained.target, current: () => !disposed && selection?.lineage === retained.lineage });
+    },
+    isDeparture(href) {
+      const from = currentScope()?.target;
+      const to = locate(href);
+      return !!from && !["invalid", "unavailable"].includes(to.kind) && to.target?.id !== from.id;
+    },
+    hasWork: () => pending.size !== 0,
+    settle: () => Promise.allSettled([...pending]),
+    dispose() {
+      disposed = true; latestRead = latestRoute = selection = principal = null;
+      selected.value = null; registry.value = empty;
+      return Promise.allSettled([...pending]);
+    },
+  });
+}

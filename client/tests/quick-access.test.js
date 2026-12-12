@@ -4,7 +4,7 @@ import { createQuickAccess, homeSearchTarget, quickAccessQuery, quickAccessTarge
 import { apiErrorHandler, getNotes } from "../api.js";
 import { params, searchSortOptions } from "../constants.js";
 
-vi.mock("../api.js", () => ({ getNotes: vi.fn(), apiErrorHandler: vi.fn() }));
+vi.mock("../api.js", async original => ({ ...await original(), getNotes: vi.fn(), apiErrorHandler: vi.fn() }));
 
 const config = { quickAccessTerm: "#inbox", quickAccessSort: "lastModified", quickAccessLimit: 4 };
 

@@ -16,7 +16,11 @@ import WysiwygEditorInner from "../components/WysiwygEditorInner.vue";
 import WysiwygEditor from "../components/WysiwygEditor.vue";
 
 const fixture = vi.hoisted(() => ({ editor: null, openLinkPopover: vi.fn() }));
-vi.mock("../pluginLoader.js", () => ({ loadClientPlugins: async () => [] }));
+vi.mock("../pluginLoader.js", () => ({ createEditorPluginLoad: deliver => {
+  let current = true;
+  const settled = Promise.resolve().then(() => { if (current) deliver([]); });
+  return { settled, dispose() { current = false; } };
+} }));
 vi.mock("@milkdown/vue", () => ({
   Milkdown: { render: () => null },
   MilkdownProvider: { template: "<slot />" },

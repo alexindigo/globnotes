@@ -27,7 +27,7 @@ import { isActionAvailable } from "../modalState.js";
 // Client plugin modules (dual-mode contract) load before the editor is
 // created and spread in after gfm — their $view overrides the core
 // frontmatter fallback view.
-import { loadClientPlugins } from "../pluginLoader.js";
+import { createEditorPluginLoad } from "../pluginLoader.js";
 // Core frontmatter node — file-format integrity lives in core, not in a
 // plugin (see frontmatter-node.js).
 import {
@@ -52,9 +52,10 @@ const dirtyNotificationKey = new PluginKey("globnotes-dirty-notification");
 // Resolved Milkdown plugin factories from the enabled dual-mode plugins
 // (null = still loading — the template gates the editor on it).
 const clientPluginsResolved = shallowRef(null);
-loadClientPlugins().then((factories) => {
+const pluginLoad = createEditorPluginLoad((factories) => {
   clientPluginsResolved.value = factories;
 });
+onBeforeUnmount(pluginLoad.dispose);
 
 // Milkdown is markdown-native: the document round-trips through the
 // remark parser/serializer, so saving emits source, not lossy HTML→md.

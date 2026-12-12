@@ -40,6 +40,7 @@ export function createNoteSaveOwner({
   authenticationRequired = () => {},
   ownsRetainedWork = () => true,
   awaitingProjection = () => false,
+  captureVault,
   create = createNote,
   update = updateNote,
   preview = previewRename,
@@ -51,7 +52,7 @@ export function createNoteSaveOwner({
   let editSession = 0;
   let pendingRenamePrompt = null;
   let authentication = null;
-  let sessionLifetime = null, ownerScope, disposed = false;
+  let sessionLifetime = null, ownerScope, ownedVault, disposed = false;
   const sent = new WeakMap();
   const automaticRecovery = new WeakMap();
   const pendingDrafts = new Map();
@@ -63,7 +64,8 @@ export function createNoteSaveOwner({
   const hasAuthority = () => captureAuthority()();
   const operations = createOperationOwner({ owner: Object.freeze({ ownerId }),
     prepare: intent => ({ value: { ...intent } }),
-    dispatch: intent => intent.sourcePath ? update(intent.sourcePath, intent.targetPath, intent.content, intent.fileRefs, intent.baseContent) : create(intent.targetPath, intent.content),
+    dispatch: intent => intent.sourcePath ? update(intent.sourcePath, intent.targetPath, intent.content, intent.fileRefs, intent.baseContent,
+      ...(intent.vault ? [undefined, intent.vault] : [])) : create(intent.targetPath, intent.content, ...(intent.vault ? [intent.vault] : [])),
     channels: Object.fromEntries([
       ["note", applyNote], ["path", applyPath], ["content", applyContentAcknowledgement], ["title", publishTitle],
       ["fact", publishFact], ["files", setMovedFiles], ["saved", saved],
@@ -114,7 +116,7 @@ export function createNoteSaveOwner({
     requireCurrent();
     if (!context.sourcePath || snapshot.attachmentPolicy === "none" || directoryFromPath(context.sourcePath) === directoryFromPath(context.targetPath)) return { fileRefs: "none" };
     automaticRecovery.set(snapshot, captureAuthentication());
-    const refs = await preview(context.sourcePath, context.targetPath);
+    const refs = await preview(context.sourcePath, context.targetPath, ...(ownedVault ? [ownedVault] : []));
     requireCurrent();
     if (!Array.isArray(refs)) throw new Error("Invalid rename preview; no write was sent.");
     if (!refs.length) return { fileRefs: "none", current };
@@ -218,9 +220,11 @@ export function createNoteSaveOwner({
     const sessionId = `${ownerId}:${++editSession}`;
     sessionLifetime = Object.freeze({});
     ownerScope = readOwnerScope();
+    ownedVault = captureVault?.();
     pendingDrafts.clear();
     queue = createNoteSaveQueue({
       sessionId,
+      vaultId: ownedVault?.target.id,
       baseContent,
       initial: startedNew ? null : { path: current.note.path, content: current.note.content ?? "" },
       changed: snapshot => {
@@ -238,7 +242,7 @@ export function createNoteSaveOwner({
         const own = operations, operation = own.operation("outcome", authority);
         sent.set(snapshot, { operation });
         const response = await own.dispatch(operation, { sourcePath: context.sourcePath, targetPath: context.targetPath,
-          content: snapshot.content, fileRefs: preparation.fileRefs, baseContent: context.baseContent });
+          content: snapshot.content, fileRefs: preparation.fileRefs, baseContent: context.baseContent, vault: ownedVault });
         return response.value;
       },
       acknowledge,
@@ -301,6 +305,12 @@ export function createNoteSaveOwner({
       ? pending.snapshot : snapshot?.acknowledged;
   }
 
+  function admittedPath() {
+    const latest = latestSubmitted();
+    if (!latest) return undefined;
+    return latest.requestedPath === undefined ? latest.path : queue.admittedPath(latest);
+  }
+
   function contentNeedsSave() {
     if (dismissedNewDraft && !latestSubmitted()) {
       const { contentRevision, pathRevision } = getState();
@@ -355,11 +365,9 @@ export function createNoteSaveOwner({
     const current = getState();
     const error = notePathError(current.requestedPath);
     if (error) { invalid(error); return false; }
-    const latest = latestSubmitted();
+    const effectivePath = admittedPath();
     // Before creation there is only a requested name, not a file to rename.
-    if (!latest) return true;
-    const effectivePath = latest.requestedPath === undefined ? latest.path : queue.admittedPath(latest);
-    if (current.requestedPath === effectivePath) return true;
+    if (effectivePath === undefined || current.requestedPath === effectivePath) return true;
     return !!submit("rename", "prompt");
   }
 
@@ -435,7 +443,7 @@ export function createNoteSaveOwner({
       return bindContext(() => !disposed && (current?.() ?? true), () => queue);
     },
     adopt: note => queue?.adopt(note) ?? false,
-    observeBuffer,
+    observeBuffer, admittedPath,
     save, rename, latestSubmitted, contentNeedsSave, settle, discard, resolve, saveForNavigation, confirmRename, cancelRename, revokeRenamePrompt,
     ownsPath: path => aliases.has(path) || path === queue?.state().acknowledged?.path };
 }

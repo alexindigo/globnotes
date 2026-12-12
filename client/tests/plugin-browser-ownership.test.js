@@ -4,7 +4,7 @@ import { createPluginSdk } from "../pluginSdk.js";
 import { hasCommand, registerPluginCommand, removeCommandOwner, runCommand } from "../commands.js";
 import { publish, subscribe } from "../bus/index.js";
 
-vi.mock("../api.js", () => ({ getPluginHostCatalog: vi.fn(), openPluginHostEvents: vi.fn(), getPluginSettings: vi.fn(), invokePluginCommand: vi.fn() }));
+vi.mock("../api.js", async original => ({ ...await original(), getPluginHostCatalog: vi.fn(), openPluginHostEvents: vi.fn(), getPluginSettings: vi.fn(), invokePluginCommand: vi.fn() }));
 vi.mock("../keybindings/dispatcher.js", () => ({ dispatchAction: vi.fn() }));
 
 const deferred = () => { let resolve, reject; const promise = new Promise((ok, fail) => { resolve = ok; reject = fail; }); return { promise, resolve, reject }; };

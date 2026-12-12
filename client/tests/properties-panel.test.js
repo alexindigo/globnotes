@@ -12,9 +12,10 @@ import {
   frontmatterSchema,
 } from "../frontmatter-node.js";
 // The real dual-mode client module (exactly what the loader imports).
-import clientPlugins from "../../plugins/globnotes-properties/client.js";
+import clientPlugins, { createEditorPlugins } from "../../plugins/globnotes-properties/client.js";
+import { createEditorPluginReaders } from "../api.js";
 
-async function makeEditor(initialValue) {
+async function makeEditor(initialValue, readers) {
   const mount = document.createElement("div");
   document.body.appendChild(mount);
   const editor = await Editor.make()
@@ -30,7 +31,7 @@ async function makeEditor(initialValue) {
     .use(frontmatterFallbackView)
     // The contract's spread order: client modules LAST (their $view
     // overrides the core fallback view).
-    .use(clientPlugins)
+    .use(readers ? createEditorPlugins(readers) : clientPlugins)
     .create();
   const view = editor.action((ctx) => ctx.get(editorViewCtx));
   const getMarkdown = () =>
@@ -115,8 +116,8 @@ describe("globnotes-properties client half", () => {
 // adder is built ONCE per tags row — construction attaches the input and
 // menu, re-renders REUSE the same nodes, never rebuild them.
 describe("chip-add affordance", () => {
-  // The panel module memoizes the tags fetch at module scope; the stub
-  // must be in place before any focus triggers it.
+  // The active legacy app still uses the same cookie-based tag request,
+  // now made through api.js and owned by the mounted editor reader.
   beforeAll(() => {
     vi.stubGlobal(
       "fetch",
@@ -145,7 +146,7 @@ describe("chip-add affordance", () => {
   });
 
   it("focus surfaces vault tag suggestions, filtering existing tags", async () => {
-    const { view } = await makeEditor(SRC);
+    const { editor, view } = await makeEditor(SRC, createEditorPluginReaders({ current: () => true }));
     const input = tagsRow(view).querySelector(".properties-chip-input");
     input.focus();
     await vi.waitFor(() => {
@@ -158,6 +159,44 @@ describe("chip-add affordance", () => {
     // Existing tags (alpha, beta) are filtered out of the suggestions.
     expect(items).toEqual(["vaulttag", "othertag"]);
     expect(globalThis.fetch).toHaveBeenCalledWith("/_/api/tags");
+    await editor.destroy();
+  });
+
+  it("keeps held A's tags out of its retired menu and B's same-path menu", async () => {
+    const enteredA = Promise.withResolvers(), replyA = Promise.withResolvers(), completedA = Promise.withResolvers();
+    const enteredB = Promise.withResolvers(), completedB = Promise.withResolvers();
+    const calls = [];
+    let active = "A";
+    function readers(id, entered, completion, data) {
+      const current = () => active === id;
+      const port = createEditorPluginReaders({ current, vault: { current, read(path) {
+        calls.push([id, path]); entered.resolve(); return data;
+      } } });
+      return { async readTags() { const tags = await port.readTags(); completion.resolve(tags); return tags; } };
+    }
+    const a = await makeEditor(SRC, readers("A", enteredA, completedA, replyA.promise));
+    const menuA = tagsRow(a.view).querySelector(".properties-menu");
+    tagsRow(a.view).querySelector(".properties-chip-input").focus();
+    await enteredA.promise;
+    expect([active, menuA.hidden, calls]).toEqual(["A", true, [["A", "tags"]]]);
+    active = "B";
+    // Keep A mounted: failure is observable even if the old view is retained.
+    const b = await makeEditor(SRC, readers("B", enteredB, completedB, ["b-only"]));
+    const menuB = tagsRow(b.view).querySelector(".properties-menu");
+    const drawn = Promise.withResolvers();
+    const witness = new MutationObserver(() => { if (!menuB.hidden) drawn.resolve(); });
+    witness.observe(menuB, { attributes: true });
+    try {
+      tagsRow(b.view).querySelector(".properties-chip-input").focus();
+      await enteredB.promise;
+      expect(await completedB.promise).toEqual(["b-only"]);
+      await drawn.promise;
+      replyA.resolve(["a-only"]);
+      expect(await completedA.promise).toEqual([]);
+      expect([menuA.textContent, menuA.hidden, menuB.textContent, menuB.hidden, calls]).toEqual([
+        "", true, "b-only", false, [["A", "tags"], ["B", "tags"]],
+      ]);
+    } finally { witness.disconnect(); await b.editor.destroy(); await a.editor.destroy(); }
   });
 
   it("Enter adds the typed item; markdown and adder survive the re-render", async () => {

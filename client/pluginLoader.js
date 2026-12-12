@@ -12,11 +12,8 @@
 
 import { ref, watch } from "vue";
 
-import { getPlugins } from "./api.js";
+import { captureVaultTransport, createEditorPluginReaders, editorPluginModuleUrl, getPlugins } from "./api.js";
 import { pluginCatalog } from "./pluginRuntime.js";
-import { readPathPrefix } from "./pathPrefix.js";
-
-const pathPrefix = readPathPrefix();
 
 /** Bumped whenever a dual-mode plugin's enabled state toggles, so the
  * WYSIWYG editor remounts and re-runs loadClientPlugins (the same keyed
@@ -39,29 +36,41 @@ watch(pluginCatalog, (catalog) => {
 /** Milkdown plugin factories from every enabled dual-mode plugin. Never
  * throws: a broken plugin logs and is skipped — it must never take the
  * editor down (same rule as the server pipeline). */
-export async function loadClientPlugins() {
+export async function loadClientPlugins({ vault, current = () => true, importModule = url => import(/* @vite-ignore */ url) } = {}) {
+  const live = () => current() && (!vault || vault.current());
   let plugins;
   try {
-    plugins = await getPlugins();
+    if (vault === undefined) vault = captureVaultTransport();
+    plugins = vault ? (await vault.read("plugin-host")).plugins.filter(plugin => plugin.enabled) : await getPlugins();
   } catch (e) {
-    console.error("plugin list fetch failed", e);
+    if (live()) console.error("plugin list fetch failed", e);
     return [];
   }
+  if (!live()) return [];
+  const readers = createEditorPluginReaders({ vault, current: live });
   // This compatibility endpoint already returns vault-enabled plugins.
   // Retained per-browser switches are preferences, not activation authority.
   const enabled = (plugins ?? []).filter((p) => p.client);
   const lists = await Promise.all(
     enabled.map(async (p) => {
       try {
-        const source = p.sourceGeneration === undefined ? "" : `?v=${encodeURIComponent(p.sourceGeneration)}`;
-        const url = `${pathPrefix}/_/plugins/${encodeURIComponent(p.id)}/client.js${source}`;
-        const mod = await import(/* @vite-ignore */ url);
-        return Array.isArray(mod.default) ? mod.default : [];
+        const mod = await importModule(editorPluginModuleUrl(p.id, p.sourceGeneration, vault));
+        if (!live()) return [];
+        const factories = typeof mod.createEditorPlugins === "function" ? mod.createEditorPlugins(readers) : mod.default;
+        return live() && Array.isArray(factories) ? factories : [];
       } catch (e) {
-        console.error(`plugin '${p.id}' client module failed to load`, e);
+        if (live()) console.error(`plugin '${p.id}' client module failed to load`, e);
         return [];
       }
     }),
   );
-  return lists.flat();
+  return live() ? lists.flat() : [];
+}
+
+/** View wiring: the owner gates both the import result and the injected readers. */
+export function createEditorPluginLoad(deliver, options) {
+  let active = true;
+  const current = () => active && (options?.current?.() ?? true);
+  const settled = loadClientPlugins({ ...options, current }).then(factories => { if (current()) deliver(factories); });
+  return Object.freeze({ settled, dispose: () => { active = false; } });
 }

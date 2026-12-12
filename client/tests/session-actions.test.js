@@ -4,7 +4,9 @@ import {
   registerSessionParticipant,
   resolveParticipants,
   resolveParticipantSettlement,
+  settleRouteDeparture,
 } from "../sessionActions.js";
+import { boundedMilestone } from "./helpers/bounded-milestone.js";
 
 describe("sessionActions", () => {
   let dispose;
@@ -78,5 +80,32 @@ describe("sessionActions", () => {
     dispose=registerSessionParticipant('a',{hasUnsavedChanges:()=>dirty,requestDecision:async()=> 'save',save:async()=>{dirty=false;return true;}});
     const other=registerSessionParticipant('b',{hasUnsavedChanges:()=>true,requestDecision:async()=> 'discard',discard:()=>{}});
     try{expect(await resolveParticipantSettlement('credentials')).toEqual({outcome:'proceed',saved:true,discarded:true});}finally{other();}
+  });
+
+  it.each(["logout", "finishing setup", "switching vaults"])("settles dirty settings for %s after a note-only departure", async action => {
+    const noteRequested = Promise.withResolvers(), noteDecision = Promise.withResolvers();
+    const calls = [];
+    let noteDirty = true;
+    dispose = registerSessionParticipant("note", {
+      hasUnsavedChanges: () => noteDirty,
+      requestDecision(reason) { calls.push(["note", reason]); noteRequested.resolve(); return noteDecision.promise; },
+      save() { calls.push(["note saved"]); noteDirty = false; return true; },
+    });
+    const other = registerSessionParticipant("settings", {
+      hasUnsavedChanges: () => true,
+      requestDecision(reason) { calls.push(["settings", reason]); return "cancel"; },
+    });
+    try {
+      const departure = settleRouteDeparture(false);
+      await boundedMilestone(noteRequested.promise, "note-only decision requested");
+      const identity = resolveParticipants(action);
+      const details = resolveParticipantSettlement(action);
+      expect(calls).toEqual([["note", "leaving this note"]]);
+      noteDecision.resolve("save");
+      expect(await departure).toBe(true);
+      expect(await identity).toBe("cancel");
+      expect(await details).toEqual({ outcome: "cancel", saved: false, discarded: false });
+      expect(calls).toEqual([["note", "leaving this note"], ["note saved"], ["settings", action]]);
+    } finally { noteDecision.resolve("cancel"); other(); }
   });
 });

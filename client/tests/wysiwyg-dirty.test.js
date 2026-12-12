@@ -119,9 +119,9 @@ describe("real App/Note/Milkdown immediate dirty consumer", () => {
     expect(updateNote).toHaveBeenCalledTimes(count);
   });
 });
-vi.mock("../pluginLoader.js", async () => {
+vi.mock("../pluginLoader.js", async original => {
   const { ref } = await import("vue");
-  return { loadClientPlugins: () => Promise.resolve([]), clientPluginEpoch: ref(0) };
+  return { ...await original(), clientPluginEpoch: ref(0) };
 });
 vi.mock("../keybindings/editor-keymap.js", async () => {
   const { Plugin } = await import("prosemirror-state");

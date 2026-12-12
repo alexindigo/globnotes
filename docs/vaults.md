@@ -23,6 +23,18 @@ Programs on the server that can write to vault folders are trusted. The layout
 checks are path-based and compare physical directory identities where
 available.
 
+## Prepared browser context
+
+The visible vault list and server layout are separate from the accepted route.
+The browser can canonicalize a retained route under a new layout using its
+known stable ID. Bound requests keep the original target, even when a root-layout
+save reaches the server after the layout changes. Instance token storage is
+unchanged and account requests do not select a vault.
+
+Back and Forward restore the outgoing entry before settling note or settings
+work. A rename can update that entry before a successful departure replays the
+original traversal. Cancel and an unresolved outcome do not replay it.
+
 ## Prepared routing contract
 
 Exactly one active registration named `globnotes` gives root note URLs such
