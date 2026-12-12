@@ -10,6 +10,11 @@ import { createUuid } from "../shared/uuid.ts";
 import { signIn } from "./helpers/session_delivery.ts";
 import { done, pending, waitUntil } from "./helpers/wait.ts";
 import { OperationError } from "../server/plugins/errors.ts";
+import {
+  ownedPath,
+  unknownPath,
+  VaultInspectionError,
+} from "../server/vaults/roots.ts";
 
 const fixture = () => hubOperationsFixture({}, { httpEverybody: "edit" });
 
@@ -61,6 +66,54 @@ const subscriptionsGone = (count: () => number) =>
     const observed = count();
     return observed === 0 ? done() : pending(observed);
   }, { label: "stream subscriptions released" });
+
+Deno.test("PR168-R3: change stream replays a committed batch withheld from live file subscribers", async () => {
+  let unavailable = false;
+  const f = await hubOperationsFixture({}, {
+    httpEverybody: "edit",
+    ownership(_root, vault) {
+      const check = (at: string) => unavailable && at === `${vault}/note.md`;
+      return {
+        revision: 1,
+        inspect: (at) => check(at) ? unknownPath : ownedPath(at),
+        assert(at) {
+          if (check(at)) throw new VaultInspectionError();
+        },
+        capture: () => ({ assertCurrent() {} }),
+      };
+    },
+  });
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    const file = `${f.vault}/note.md`;
+    Deno.writeTextFileSync(file, "before");
+    f.hub.scanNow();
+    const cursor = f.hub.sequence();
+    const stream = await changes(
+      request(`?since=${cursor}`, { accept: "text/event-stream" }),
+    );
+    reader = stream.body!.getReader();
+    assert((await readFrame(reader)).includes("event: conflicts"));
+    const pass = f.hub.expect([file]);
+    Deno.writeTextFileSync(file, "after");
+    f.hub.record(
+      pass,
+      [{ kind: "write", path: file }],
+      "api",
+      "globnotes",
+      () => {
+        unavailable = true;
+      },
+    );
+    unavailable = false;
+    const frame = await readFrame(reader);
+    assert(frame.includes("event: change"));
+    assert(frame.includes('"path":"note.md"'));
+  } finally {
+    await reader?.cancel();
+    await f.close();
+  }
+});
 
 Deno.test("hub changes: polling filters hidden/state paths and returns a resumable cursor", async () => {
   const f = await fixture();

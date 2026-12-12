@@ -3,6 +3,7 @@ import { LogFollower } from "../hub/follower.ts";
 import type { VaultHub } from "../hub/hub.ts";
 import { anonymousPath } from "../hub/paths.ts";
 import type { PluginCursor } from "../hub/store.ts";
+import type { FileState } from "../hub/types.ts";
 import { DriverPathIndex } from "../hub/drivers/paths.ts";
 import { versionOf } from "../hub/merge.ts";
 import type { ChangePacket } from "../plugins/change_contract.ts";
@@ -13,6 +14,7 @@ import {
 } from "./contracts.ts";
 import { type ParsedMetadata, parseMetadata } from "./parse.ts";
 import type { ObservedClock } from "../observed_time.ts";
+import { VaultInspectionError } from "../vaults/roots.ts";
 
 class ReplanMetadata extends Error {}
 
@@ -122,7 +124,7 @@ export class MetadataProjection {
   }
   get catchingUp(): boolean {
     return this.#reset !== null || this.cursor === null ||
-      this.#cursor?.authorityKey !== this.#authorityKey() ||
+      this.#cursor?.authorityKey !== this.#follower.authorityKey ||
       this.cursor < this.hub.sequence() ||
       this.#follower.status.reset !== null ||
       this.#follower.status.lastError !== null;
@@ -158,16 +160,13 @@ export class MetadataProjection {
     this.#invalidateNamespace();
     this.#reset = null;
   }
-  #base(path: string): Omit<MetadataRecord, "status"> | null {
-    const file = this.hub.fileState(path);
-    return file
-      ? {
-        path: file.diskPath,
-        pathKey: anonymousPath(this.hub.store.secret, file.key),
-        version: file.hash,
-        seq: file.seq,
-      }
-      : null;
+  #base(file: FileState): Omit<MetadataRecord, "status"> {
+    return {
+      path: file.diskPath,
+      pathKey: anonymousPath(this.hub.store.secret, file.key),
+      version: file.hash,
+      seq: file.seq,
+    };
   }
   #candidate(base: Omit<MetadataRecord, "status">): MetadataRecord {
     const cached = this.#records.get(base.pathKey);
@@ -190,16 +189,16 @@ export class MetadataProjection {
   /** Direct current-key lookup. A get never constructs the vault catalogue. */
   record(path: string): MetadataRecord | null {
     if (this.#stopped) throw new Error("metadata projection stopped");
-    const base = this.#base(path);
-    if (!base || !base.path.endsWith(".md")) return null;
-    const record = this.#candidate(base);
+    const file = this.hub.fileState(path, true);
+    if (!file || !file.diskPath.endsWith(".md")) return null;
+    const record = this.#candidate(this.#base(file));
     return this.disclose(record) ? record : null;
   }
   /** Recheck only disclosed routes. Collision inventory belongs to the current
    * publication, but symlink/type/state/seq checks remain fresh at dispatch. */
   disclose(record: MetadataRecord): boolean {
     if (this.#stopped) return false;
-    const current = this.hub.fileState(record.path);
+    const current = this.hub.fileState(record.path, true);
     if (
       !current || current.seq !== record.seq || current.hash !== record.version
     ) return false;
@@ -211,7 +210,8 @@ export class MetadataProjection {
         this.#changed();
       }
       return true;
-    } catch {
+    } catch (error) {
+      if (error instanceof VaultInspectionError) throw error;
       const changed = this.#safe.get(record.pathKey)?.safe !== false;
       this.#safe.set(record.pathKey, { seq: record.seq, safe: false });
       this.#catalog = null;
@@ -220,8 +220,10 @@ export class MetadataProjection {
     }
   }
   /** Binary-search the NFC-sorted observed namespace before grant/filter work. */
-  #window(prefix?: string): readonly MetadataRecord[] {
-    const rows = this.#catalog!;
+  #window(
+    rows: readonly MetadataRecord[],
+    prefix?: string,
+  ): readonly MetadataRecord[] {
     if (!prefix) return rows;
     const key = prefix.normalize("NFC");
     const lower = (target: string) => {
@@ -246,19 +248,17 @@ export class MetadataProjection {
   /** Safety/count candidates are cached per publication/seq, not rescanned on warm reads. */
   records(prefix?: string): readonly MetadataRecord[] {
     if (this.#stopped) throw new Error("metadata projection stopped");
-    if (this.#catalog) return this.#window(prefix);
+    if (this.#catalog) return this.#window(this.#catalog, prefix);
     const out: MetadataRecord[] = [];
-    for (const file of this.hub.store.files()) {
+    for (const file of this.hub.files(true)) {
       if (!file.diskPath.endsWith(".md")) continue;
-      const base = {
-        path: file.diskPath,
-        pathKey: anonymousPath(this.hub.store.secret, file.key),
-        version: file.hash,
-        seq: file.seq,
-      };
-      if (this.#knownSafe(base)) out.push(this.#candidate(base));
+      const base = this.#base(file);
+      const candidate = this.#candidate(base);
+      if (
+        this.hub.ownership ? this.disclose(candidate) : this.#knownSafe(base)
+      ) out.push(candidate);
     }
-    this.#catalog = Object.freeze(
+    const catalog = Object.freeze(
       out.sort((a, b) =>
         a.path.normalize("NFC") < b.path.normalize("NFC")
           ? -1
@@ -267,18 +267,21 @@ export class MetadataProjection {
           : 0
       ),
     );
-    return this.#window(prefix);
+    if (!this.hub.ownership) this.#catalog = catalog;
+    return this.#window(catalog, prefix);
   }
   async #parse(path: string): Promise<MetadataRecord | null> {
+    const topology = this.hub.ownership?.revision;
     if (!path.endsWith(".md")) return null;
-    const base = this.#base(path);
-    if (!base) return null;
+    const file = this.hub.fileState(path, true);
+    if (!file) return null;
+    const base = this.#base(file);
     let reason: Extract<MetadataRecord, { status: "unavailable" }>["reason"] =
       "read_failed";
     let parsed: ParsedMetadata | undefined;
     try {
       const target = this.#paths.target(path);
-      if (this.hub.fileState(path)!.size > METADATA_LIMITS.body) {
+      if (file.size > METADATA_LIMITS.body) {
         throw new RangeError("too_large");
       }
       const bytes = await (this.adapters.read ?? readCurrent)(target);
@@ -298,9 +301,10 @@ export class MetadataProjection {
     } catch (error) {
       if (this.#stopped) return null;
       if (error instanceof ReplanMetadata) throw error;
+      if (error instanceof VaultInspectionError) throw error;
       if (error instanceof Deno.errors.NotFound) {
         this.hub.scanNow([path]);
-        if (this.hub.fileState(path)?.seq === base.seq) {
+        if (this.hub.fileState(path, true)?.seq === base.seq) {
           throw new ReplanMetadata("metadata absence changed; re-plan");
         }
         return null;
@@ -309,12 +313,16 @@ export class MetadataProjection {
         reason = "too_large";
       }
     }
-    if (this.#stopped || this.hub.fileState(path)?.seq !== base.seq) {
+    if (
+      this.#stopped || topology !== this.hub.ownership?.revision ||
+      this.hub.fileState(path, true)?.seq !== base.seq
+    ) {
       return null;
     }
     try {
       this.#paths.target(path);
-    } catch {
+    } catch (error) {
+      if (error instanceof VaultInspectionError) throw error;
       return null;
     }
     return boundedRecord(
@@ -326,7 +334,6 @@ export class MetadataProjection {
   async #consume(packet: ChangePacket): Promise<unknown> {
     const epoch = this.#namespaceEpoch;
     if (packet.type === "gap") {
-      this.#records.clear();
       this.#staged.clear();
       this.#invalidateNamespace();
       this.#reset = packet.resetId;
@@ -349,11 +356,11 @@ export class MetadataProjection {
           packet.type === "snapshot" || packet.batches.every((b) => b.complete)
         ) {
           // No await across publication: every ready member of the group swaps together.
-          for (const [key, record] of this.#staged) {
-            if (this.hub.fileState(record.path)?.seq === record.seq) {
-              this.#records.set(key, record);
-            }
-          }
+          const current = [...this.#staged].filter(([, record]) =>
+            this.hub.fileState(record.path, true)?.seq === record.seq
+          );
+          if (packet.type === "snapshot") this.#records.clear();
+          for (const [key, record] of current) this.#records.set(key, record);
           this.#staged.clear();
           this.#catalog = null;
           this.#changed();

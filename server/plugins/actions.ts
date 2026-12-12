@@ -15,6 +15,7 @@ import {
 } from "./lifecycle.ts";
 import type { PluginManifest } from "./manifest.ts";
 import type { NoteOperations } from "../notes/operations.ts";
+import type { VaultRootPolicy } from "../vaults/roots.ts";
 import type { PluginRuntime } from "./runtime.ts";
 import type { ReleaseOutcome } from "./execution_context.ts";
 import { parseBase, parseOnStale } from "../hub/gate.ts";
@@ -35,6 +36,7 @@ export interface ActionAdapters {
   runtime(): PluginRuntime | null;
   vaultPath: string;
   statePath: string;
+  ownership?: VaultRootPolicy;
   limits?: { receipts?: number; causalDepth?: number };
 }
 
@@ -115,6 +117,7 @@ export class PluginActions {
       ctx.generation,
       ctx.current,
       ctx.viewer,
+      this.#adapters.ownership,
     );
     const input = (args ?? {}) as Record<string, unknown>;
     if (!input || typeof input !== "object" || Array.isArray(input)) {
@@ -147,6 +150,7 @@ export class PluginActions {
         this.#adapters.vaultPath,
         this.#adapters.statePath,
         input.path as string,
+        this.#adapters.ownership,
       );
     } else {
       if (typeof input.path !== "string") {
@@ -272,6 +276,7 @@ export class PluginActions {
         ctx.generation,
         ctx.current,
         ctx.viewer,
+        this.#adapters.ownership,
       );
       if (action === "create") {
         const note = await this.#adapters.operations.createNote(
@@ -311,6 +316,7 @@ export class PluginActions {
           this.#adapters.vaultPath,
           this.#adapters.statePath,
           a.path as string,
+          this.#adapters.ownership,
         );
         const bytes = a.bytes instanceof Uint8Array
           ? a.bytes

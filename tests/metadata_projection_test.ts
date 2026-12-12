@@ -7,7 +7,56 @@ import { metadataQuery } from "../server/metadata/contracts.ts";
 import { hubOperationsFixture } from "./helpers/hub_fixture.ts";
 import { done, pending, waitUntil } from "./helpers/wait.ts";
 import { ObservedClock } from "../server/observed_time.ts";
-import { LivenessClock } from "./helpers/worker_liveness.ts";
+import { bounded, LivenessClock } from "./helpers/worker_liveness.ts";
+import { fixtureGate } from "./helpers/fixture_coordination.ts";
+import { vaultRootPolicy, VaultTopology } from "../server/vaults/roots.ts";
+
+Deno.test("PR168-R3: unreadable content in an owned file does not stall metadata replay", async () => {
+  const f = await hubOperationsFixture({}, {
+    ownership(root, vault) {
+      const binding = (at: string) => ({ configured: at, canonical: at });
+      const topology = new VaultTopology(1, `${root}/instance`, [{
+        id: "test",
+        notes: binding(vault),
+        metadata: binding(`${root}/state`),
+      }], false);
+      return vaultRootPolicy("test", () => topology);
+    },
+  });
+  const complete = fixtureGate(f.scope);
+  let p: MetadataProjection | undefined;
+  try {
+    Deno.writeTextFileSync(`${f.vault}/first.md`, "unreadable");
+    Deno.writeTextFileSync(`${f.vault}/second.md`, "# second");
+    f.hub.scanNow();
+    p = new MetadataProjection(f.hub, {
+      read: (at) =>
+        at.endsWith("/first.md")
+          ? Promise.reject(new Deno.errors.PermissionDenied("body only"))
+          : Deno.readFile(at),
+    });
+    f.scope.defer(p.subscribe(() => {
+      if (!p!.catchingUp) complete.resolve();
+    }));
+    await bounded(
+      complete.promise,
+      "metadata cursor after an ordinary read error",
+    );
+    assertEquals(
+      p.records().map((
+        r,
+      ) => [r.path, r.status === "ready" ? r.status : r.reason]),
+      [
+        ["first.md", "read_failed"],
+        ["second.md", "ready"],
+      ],
+    );
+  } finally {
+    p?.stop();
+    complete.resolve();
+    await f.close();
+  }
+});
 
 function caught(projection: MetadataProjection) {
   return waitUntil(

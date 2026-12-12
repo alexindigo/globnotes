@@ -19,6 +19,8 @@ import { createFixtureScope } from "./fixture_scope_engine.ts";
 import type { ObservedClock } from "../../server/observed_time.ts";
 import { HubGate } from "../../server/hub/gate.ts";
 import { VaultHub } from "../../server/hub/hub.ts";
+import { VaultEffects } from "../../server/hub/effects.ts";
+import type { VaultRootPolicy } from "../../server/vaults/roots.ts";
 import { testEnvironment } from "./environment.ts";
 import { pluginSettled } from "./plugin_ready.ts";
 
@@ -49,6 +51,9 @@ export async function auxiliaryFixture(options: {
   clock?: ObservedClock;
   /** Attach a vault hub, so facade effects go through its gate records. */
   hub?: boolean;
+  ownership?(
+    paths: { vault: string; statePath: string; root: string },
+  ): VaultRootPolicy;
 } = {}) {
   const owner = createFixtureScope();
   return await owner.prepare(async (scope) => {
@@ -135,6 +140,8 @@ export async function auxiliaryFixture(options: {
       gate: hub ? new HubGate({ hub }) : undefined,
       vaultPath: fixture.vault,
       statePath: fixture.statePath,
+      effects: options.ownership &&
+        new VaultEffects(fixture.vault, options.ownership(fixture)),
       operational: () => operational,
       writable: () => writable,
       settings: (manifest) =>

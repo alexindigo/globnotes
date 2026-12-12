@@ -20,6 +20,18 @@ import { state } from "@server/state.ts";
 import { translateQuery } from "@server/search/query.ts";
 import { extractTags } from "@server/search/tags.ts";
 import { resolveTitleInfo } from "@server/search/titles.ts";
+import {
+  inspectOwnership,
+  matchOwnership,
+  type PathOwnership,
+  type VaultRootPolicy,
+} from "../vaults/roots.ts";
+
+interface IndexVault {
+  readonly notesPath: string;
+  readonly ownership: VaultRootPolicy;
+  listAllNoteFilenames(requireComplete?: boolean): string[];
+}
 
 const MARKDOWN_EXT = ".md";
 const INDEX_FORMAT = 11;
@@ -81,6 +93,7 @@ export class Fts5Indexer implements Indexer {
     stateDir: string,
     settings: IndexSettings = serviceSettings(config()).index,
     adapters: Partial<IndexerAdapters> = {},
+    private readonly vault?: IndexVault,
   ) {
     this.#settings = settings;
     this.#adapters = { ...fileAdapters, ...adapters };
@@ -294,7 +307,8 @@ export class Fts5Indexer implements Indexer {
    * note API can't address (`?`, `:`, `*`…), and Python indexes them just
    * the same (its sync reads by filename, not via the validated path). */
   #indexFile(filename: string): void {
-    const filepath = path.join(state.config.notesPath, filename);
+    const filepath = this.#filepath(filename);
+    this.vault?.ownership.assert(filepath);
     const content = this.#adapters.readText(filepath);
     const mtime = (Deno.statSync(filepath).mtime?.getTime() ?? 0) / 1000;
     const { contentExTags, tagSet } = extractTags(content);
@@ -467,24 +481,83 @@ export class Fts5Indexer implements Indexer {
     });
   }
 
-  #fileExists(filename: string): boolean {
-    try {
-      return Deno.statSync(path.join(state.config.notesPath, filename))
-        .isFile;
-    } catch {
-      return false;
+  #inspectFile(
+    filename: string,
+  ): { kind: "present"; info: Deno.FileInfo } | { kind: "absent" | "unknown" } {
+    const ownership = this.#inspectFilename(filename);
+    return matchOwnership<
+      { kind: "present"; info: Deno.FileInfo } | { kind: "absent" | "unknown" }
+    >(ownership, {
+      owned: (pathname) => {
+        try {
+          const info = Deno.statSync(pathname);
+          return info.isFile ? { kind: "present", info } : { kind: "absent" };
+        } catch (error) {
+          return {
+            kind: error instanceof Deno.errors.NotFound ||
+                error instanceof Deno.errors.NotADirectory
+              ? "absent"
+              : "unknown",
+          };
+        }
+      },
+      denied: () => ({ kind: "absent" }),
+      unknown: () => ({ kind: "unknown" }),
+    });
+  }
+
+  #filepath(filename: string): string {
+    return path.join(this.vault?.notesPath ?? state.config.notesPath, filename);
+  }
+
+  #inspectFilename(filename: string): PathOwnership {
+    return inspectOwnership(this.vault?.ownership, this.#filepath(filename));
+  }
+
+  /** Do not expose stale rows whose paths are no longer vault content, such
+   * as a newly protected metadata directory or a retargeted alias. */
+  #pruneUnownedRows(erasureFailure: "throw" | "report" = "throw"): Set<string> {
+    const hidden = new Set<string>(), unowned: string[] = [];
+    if (!this.vault) return hidden;
+    for (const filename of this.#indexedMtimes().keys()) {
+      const result = this.#inspectFilename(filename);
+      matchOwnership(result, {
+        owned: () => {},
+        denied: () => {
+          unowned.push(filename);
+        },
+        unknown: () => {
+          hidden.add(filename);
+        },
+      });
     }
+    if (!unowned.length) return hidden;
+    const filenames = JSON.stringify(unowned);
+    this.#transaction(() => {
+      this.#db.prepare(`DELETE FROM notes_fts WHERE filename IN ${IN_LIST}`)
+        .run(filenames);
+      this.#db.prepare(`DELETE FROM notes_tags WHERE filename IN ${IN_LIST}`)
+        .run(filenames);
+      this.#db.prepare(`DELETE FROM notes_meta WHERE filename IN ${IN_LIST}`)
+        .run(filenames);
+      this.#erasurePending = true;
+    }, erasureFailure);
+    return hidden;
   }
 
   /** Kick off the batched full-index sync in the background
    * (Python: start_background_sync, daemon thread).
    * Two phases: prune/update (one transaction), then add-new (batched). */
-  startBackgroundSync(): void {
-    if (this.#status.syncing) return;
-    this.#runBackgroundSync();
+  #reconcilePending = false;
+  startBackgroundSync(reconcile = false): void {
+    if (this.#status.syncing) {
+      this.#reconcilePending ||= reconcile;
+      return;
+    }
+    this.#runBackgroundSync(reconcile);
   }
 
-  async #runBackgroundSync(): Promise<void> {
+  async #runBackgroundSync(reconcile: boolean): Promise<void> {
     this.#rebuildBlocked = false;
     this.#status = {
       syncing: true,
@@ -494,16 +567,20 @@ export class Fts5Indexer implements Indexer {
       failed: 0,
     };
     try {
-      const fsFiles = new Set(state.notes.listAllNoteFilenames());
+      const assertRoot = () =>
+        this.vault?.ownership.assert(this.vault.notesPath);
+      assertRoot();
+      const fsFiles = new Set(
+        (this.vault ?? state.notes).listAllNoteFilenames(
+          (reconcile || !!this.#rebuilt) && !!this.vault,
+        ),
+      );
       // All indexed mtimes in one scan: a lookup per file by filename is a
       // full scan of the FTS5 table each, quadratic in the vault size.
       const indexedMtimes = this.#indexedMtimes();
       const indexed = [...indexedMtimes.keys()];
       // Full-precision mtimes (Python compares datetimes exactly; floored
       // seconds miss same-second external writes).
-      const fsMtime = (filename: string) =>
-        (Deno.statSync(path.join(state.config.notesPath, filename)).mtime
-          ?.getTime() ?? 0) / 1000;
 
       // Retry a prior process's obligation separately from inventory work. A
       // pinned WAL must not stop indexing new notes or publishing sync progress.
@@ -515,10 +592,15 @@ export class Fts5Indexer implements Indexer {
       this.#transaction(() => {
         for (const filename of indexed) {
           this.#perNote(filename, "update", () => {
-            if (!this.#fileExists(filename)) {
+            const observed = this.#inspectFile(filename);
+            if (observed.kind === "absent") {
               this.#deleteByFilename(filename);
               logger.info(`'${filename}' removed from index`);
-            } else if (indexedMtimes.get(filename) !== fsMtime(filename)) {
+            } else if (
+              observed.kind === "present" &&
+              (reconcile || indexedMtimes.get(filename) !==
+                  (observed.info.mtime?.getTime() ?? 0) / 1000)
+            ) {
               // File changed on disk since last index.
               this.reindexNote(this.#stripExt(filename));
               logger.info(`'${filename}' updated`);
@@ -536,6 +618,7 @@ export class Fts5Indexer implements Indexer {
       const batchDelay = this.#settings.batchDelayMs;
       const added: string[] = [];
       for (let i = 0; i < newFiles.length; i += batchSize) {
+        assertRoot();
         const batch = newFiles.slice(i, i + batchSize);
         const batchAdded: string[] = [];
         this.#transaction(() => {
@@ -553,13 +636,15 @@ export class Fts5Indexer implements Indexer {
         this.#status.failed += batch.length - batchAdded.length;
         if (batchDelay > 0) await this.#adapters.pace(batchDelay);
       }
+      assertRoot();
+      const hidden = this.#pruneUnownedRows("report");
       if (newFiles.length > 0) {
         logger.info(
           `Initial index sync complete (${this.#status.done} indexed, ${this.#status.failed} failed of ${newFiles.length} notes)`,
         );
       }
       if (this.#rebuilt) {
-        if (this.#status.failed || this.#rebuildBlocked) {
+        if (this.#status.failed || this.#rebuildBlocked || hidden.size) {
           throw new Error(
             "Search index rebuild incomplete; old index retained",
           );
@@ -568,7 +653,13 @@ export class Fts5Indexer implements Indexer {
       }
       // Initial indexing is inventory plus on-sync — never fake creates.
       this.#batchSynced(
-        added.map((f) => this.#stripExt(f)),
+        added.flatMap((f) =>
+          matchOwnership(this.#inspectFilename(f), {
+            owned: () => [this.#stripExt(f)],
+            denied: () => [],
+            unknown: () => [],
+          })
+        ),
         true,
       );
     } catch (e) {
@@ -576,6 +667,10 @@ export class Fts5Indexer implements Indexer {
     } finally {
       this.#status.initial = true;
       this.#status.syncing = false;
+      if (this.#reconcilePending) {
+        this.#reconcilePending = false;
+        this.startBackgroundSync(true);
+      }
     }
   }
 
@@ -593,17 +688,20 @@ export class Fts5Indexer implements Indexer {
     max: number | undefined,
     count: boolean,
   ): TagPage {
+    const hidden = this.#pruneUnownedRows();
+    const where = hidden.size ? ` WHERE filename NOT IN ${IN_LIST}` : "";
+    const args = hidden.size ? [JSON.stringify([...hidden])] : [];
     const { offset, limit } = pageWindow(start, max);
     const tags = this.#db
       .prepare(
-        "SELECT DISTINCT tag FROM notes_tags ORDER BY tag LIMIT ? OFFSET ?",
+        `SELECT DISTINCT tag FROM notes_tags${where} ORDER BY tag LIMIT ? OFFSET ?`,
       )
-      .all(limit ?? -1, offset)
+      .all(...args, limit ?? -1, offset)
       .map((r) => (r as { tag: string }).tag);
     const total = count
       ? (this.#db
-        .prepare("SELECT count(DISTINCT tag) AS n FROM notes_tags")
-        .get() as { n: number }).n
+        .prepare(`SELECT count(DISTINCT tag) AS n FROM notes_tags${where}`)
+        .get(...args) as { n: number }).n
       : offset + tags.length;
     return { total, tags };
   }
@@ -641,6 +739,7 @@ export class Fts5Indexer implements Indexer {
    * grow with its offset and nothing outside it is materialized.
    */
   #search(term: string, query: SearchQuery, count: boolean): SearchPage {
+    const hidden = this.#pruneUnownedRows();
     const { offset, limit } = pageWindow(query.offset, query.limit);
     // The index follows the hub's change log (server/hub/subscribers.ts):
     // a page reads it as it is, with no scan of the vault first.
@@ -649,6 +748,10 @@ export class Fts5Indexer implements Indexer {
     // A folder filter names an existing folder: the read-path rule.
     if (query.folder !== undefined) isReadableNotePath(query.folder);
     const scope = this.#scope(query.folder, query.nested ?? true);
+    if (hidden.size) {
+      scope.sql += ` AND notes_fts.filename NOT IN ${IN_LIST}`;
+      scope.args.push(JSON.stringify([...hidden]));
+    }
     const matchQuery = translateQuery(term);
     const rows = this.#pageRows(matchQuery, sort, order, scope, offset, limit);
     let matches: number | undefined = count
@@ -660,7 +763,7 @@ export class Fts5Indexer implements Indexer {
     // after the matches when not already among them (Obsidian
     // quick-switcher parity).
     if (matchQuery !== null) {
-      const aliasPath = this.resolveAlias(term);
+      const aliasPath = this.#resolveVisibleAlias(term, hidden);
       const aliasFile = aliasPath === null ? null : aliasPath + MARKDOWN_EXT;
       const alias = aliasFile === null ||
           this.#matches(matchQuery, scope, aliasFile)
@@ -897,6 +1000,7 @@ export class Fts5Indexer implements Indexer {
 
   /** Display titles for a batch of filenames (sidebar tree labels). */
   titlesFor(filenames: string[]): Record<string, string> {
+    const hidden = this.#pruneUnownedRows();
     const out: Record<string, string> = {};
     if (filenames.length === 0) return out;
     const rows = this.#db
@@ -907,7 +1011,9 @@ export class Fts5Indexer implements Indexer {
         filename: string;
         display_title: string;
       }[];
-    for (const r of rows) out[r.filename] = r.display_title;
+    for (const r of rows) {
+      if (!hidden.has(r.filename)) out[r.filename] = r.display_title;
+    }
     return out;
   }
 
@@ -915,6 +1021,7 @@ export class Fts5Indexer implements Indexer {
   noteMetaFor(
     paths: string[],
   ): Record<string, { title: string; aliases: string[] }> {
+    const hidden = this.#pruneUnownedRows();
     const out: Record<string, { title: string; aliases: string[] }> = {};
     if (paths.length === 0) return out;
     const filenames = paths.map((p) => p + MARKDOWN_EXT);
@@ -928,6 +1035,7 @@ export class Fts5Indexer implements Indexer {
         aliases: string;
       }[];
     for (const r of rows) {
+      if (hidden.has(r.filename)) continue;
       let aliases: string[] = [];
       try {
         aliases = JSON.parse(r.aliases);
@@ -948,6 +1056,18 @@ export class Fts5Indexer implements Indexer {
     target: string,
     eligible?: (path: string) => boolean,
   ): string | null {
+    return this.#resolveVisibleAlias(
+      target,
+      this.#pruneUnownedRows(),
+      eligible,
+    );
+  }
+
+  #resolveVisibleAlias(
+    target: string,
+    hidden: ReadonlySet<string>,
+    eligible?: (path: string) => boolean,
+  ): string | null {
     const rows = this.#db
       .prepare(
         `SELECT filename FROM notes_meta
@@ -959,7 +1079,8 @@ export class Fts5Indexer implements Indexer {
       .all(target.trim()) as { filename: string }[];
     rows.sort((a, b) => a.filename.localeCompare(b.filename));
     const match = rows.find((row) =>
-      !eligible || eligible(this.#stripExt(row.filename))
+      !hidden.has(row.filename) &&
+      (!eligible || eligible(this.#stripExt(row.filename)))
     );
     return match ? this.#stripExt(match.filename) : null;
   }

@@ -6,6 +6,17 @@ import { isStagingName } from "./effects.ts";
 import { pathKey, within } from "./paths.ts";
 import type { HubStore } from "./store.ts";
 import type { Collision, Mutation, Observation, ScanStats } from "./types.ts";
+import {
+  deniedPath,
+  directoryRelative,
+  failInspection,
+  inspectOwnership,
+  matchOwnership,
+  type PathOwnership,
+  unknownPath,
+  VaultInspectionError,
+  type VaultRootPolicy,
+} from "../vaults/roots.ts";
 
 /** Check the whole relative route before opening a file or walking a target. */
 function routeInfo(root: string, relative: string): Deno.FileInfo | null {
@@ -23,8 +34,16 @@ function routeInfo(root: string, relative: string): Deno.FileInfo | null {
 export function observeFile(
   root: string,
   relative: string,
+  ownership?: VaultRootPolicy,
 ): Observation | null {
   const filename = path.join(root, relative);
+  if (
+    !matchOwnership(inspectOwnership(ownership, filename), {
+      owned: () => true,
+      denied: () => false,
+      unknown: failInspection,
+    })
+  ) return null;
   if (!routeInfo(root, relative)?.isFile) return null;
   const handle = Deno.openSync(filename, { read: true });
   try {
@@ -64,9 +83,23 @@ export class HubScanner {
     readonly statePath: string,
     readonly store: HubStore,
     readonly expected: (name: string) => boolean,
+    readonly ownership?: VaultRootPolicy,
   ) {}
   collisions(): Collision[] {
-    return structuredClone(this.#collisions);
+    return structuredClone(
+      this.#collisions.filter(({ paths }) =>
+        paths.every((name) =>
+          matchOwnership(
+            inspectOwnership(this.ownership, path.join(this.root, name)),
+            {
+              owned: () => true,
+              denied: () => false,
+              unknown: () => false,
+            },
+          )
+        )
+      ),
+    );
   }
   scan(
     targets = [""],
@@ -88,7 +121,28 @@ export class HubScanner {
       symlinks: 0,
       unknown: unreadable,
     };
-    const excluded = (absolute: string) => within(this.statePath, absolute);
+    const inspect = (relative: string): PathOwnership => {
+      const absolute = path.join(this.root, relative);
+      if (!within(this.root, absolute)) {
+        return deniedPath;
+      }
+      const permission = inspectOwnership(this.ownership, absolute);
+      return matchOwnership<PathOwnership>(permission, {
+        owned: () => {
+          try {
+            return (this.ownership
+                ? directoryRelative(this.statePath, absolute) !== null
+                : within(this.statePath, absolute))
+              ? deniedPath
+              : permission;
+          } catch {
+            return unknownPath;
+          }
+        },
+        denied: () => deniedPath,
+        unknown: () => unknownPath,
+      });
+    };
     const unknown = (relative: string, error: unknown) => {
       unreadable.push(relative);
       if (!this.#unknownWarnings.has(relative)) {
@@ -103,10 +157,21 @@ export class HubScanner {
       names.set(key, matches);
       stats.files++;
     };
+    const onUnknown = (relative: string) =>
+      unknown(relative, new VaultInspectionError());
     const walk = (relative: string) => {
       const absolute = path.join(this.root, relative);
-      if (!within(this.root, absolute) || excluded(absolute)) return;
       try {
+        if (
+          !matchOwnership(inspect(relative), {
+            owned: () => true,
+            denied: () => false,
+            unknown: () => {
+              onUnknown(relative);
+              return false;
+            },
+          })
+        ) return;
         const info = routeInfo(this.root, relative);
         if (!info) {
           stats.symlinks++;
@@ -123,7 +188,16 @@ export class HubScanner {
         );
         for (const entry of entries) {
           const name = relative ? `${relative}/${entry.name}` : entry.name;
-          if (excluded(path.join(this.root, name))) continue;
+          if (
+            !matchOwnership(inspect(name), {
+              owned: () => true,
+              denied: () => false,
+              unknown: () => {
+                onUnknown(name);
+                return false;
+              },
+            })
+          ) continue;
           // Gate staging files are not vault content (hub/effects.ts).
           if (isStagingName(entry.name)) continue;
           if (entry.isSymlink) {
@@ -155,14 +229,41 @@ export class HubScanner {
     for (const dir of scopes) walk(dir);
     const inScope = (name: string) =>
       scopes.some((d) => !d || name === d || name.startsWith(d + "/"));
+    const underUnknown = (name: string) =>
+      unreadable.some((d) => !d || name === d || name.startsWith(d + "/"));
+    const previousOwned = new Set<string>(), previousDenied = new Set<string>();
+    for (const file of known) {
+      if (inScope(file.diskPath) || names.has(file.key)) {
+        matchOwnership(inspect(file.diskPath), {
+          owned: () => {
+            previousOwned.add(file.key);
+          },
+          denied: () => {
+            previousDenied.add(file.key);
+          },
+          unknown: () => onUnknown(file.diskPath),
+        });
+      }
+    }
     // Choose one owner only after collecting the normalized namespace. Two
     // colliding parent directories must not let traversal order replace it.
     for (const [key, paths] of names) {
       const previous = byKey.get(key);
       if (paths.some((name) => this.expected(name))) continue;
-      if (previous && !paths.includes(previous.diskPath)) {
+      if (
+        previous &&
+        underUnknown(previous.diskPath)
+      ) continue;
+      if (
+        previous && previousOwned.has(key) &&
+        !paths.includes(previous.diskPath)
+      ) {
         try {
-          const owner = observeFile(this.root, previous.diskPath);
+          const owner = observeFile(
+            this.root,
+            previous.diskPath,
+            this.ownership,
+          );
           if (owner) {
             paths.unshift(previous.diskPath);
             found.set(key, owner);
@@ -187,7 +288,7 @@ export class HubScanner {
         ) {
           found.set(key, previous);
         } else {
-          const file = observeFile(this.root, name);
+          const file = observeFile(this.root, name, this.ownership);
           stats.hashed++;
           if (file) found.set(key, file);
         }
@@ -196,7 +297,8 @@ export class HubScanner {
       }
     }
     this.#collisions = this.#collisions.filter((c) =>
-      !names.has(c.key) && !c.paths.some(inScope)
+      !names.has(c.key) &&
+      (!c.paths.some(inScope) || c.paths.some(underUnknown))
     );
     for (const [key, paths] of names) {
       if (paths.length > 1) {
@@ -212,10 +314,7 @@ export class HubScanner {
     // ordinary file names remain owned by the file store, not a second cache.
     const nextNamespace = new Map(
       [...this.#namespace].filter(([name]) =>
-        !inScope(name) ||
-        unreadable.some((scope) =>
-          !scope || name === scope || name.startsWith(scope + "/")
-        )
+        !inScope(name) || underUnknown(name)
       ),
     );
     for (const [name, kind] of namespace) nextNamespace.set(name, kind);
@@ -227,14 +326,15 @@ export class HubScanner {
     this.#namespace = nextNamespace;
     const missing = known.filter((f) =>
       inScope(f.diskPath) && !found.has(f.key) &&
-      !this.expected(f.diskPath) && !unreadable.some((d) =>
-        !d || f.diskPath === d || f.diskPath.startsWith(d + "/")
-      )
+      !this.expected(f.diskPath) && !underUnknown(f.diskPath)
     );
+    // A newly protected path is not a move source, even for equal bytes.
     const added = [...found.values()].filter((f) => !byKey.has(f.key));
     const mutations: Mutation[] = [];
     const moved = new Set<string>();
-    const sourcesByHash = groupByHash(missing),
+    const sourcesByHash = groupByHash(
+        missing.filter((file) => previousOwned.has(file.key)),
+      ),
       targetsByHash = groupByHash(added);
     for (const file of added) {
       const sources = sourcesByHash.get(file.hash) ?? [];
@@ -252,11 +352,20 @@ export class HubScanner {
       const previous = byKey.get(file.key);
       if (!previous) continue;
       if (previous.diskPath !== file.diskPath) {
-        mutations.push({
-          path: file.diskPath,
-          oldPath: previous.diskPath,
-          file,
-        });
+        if (previousDenied.has(file.key)) {
+          // Scrub persisted names for the old key before publishing the new
+          // spelling; a rename would keep and disclose the protected path.
+          mutations.push({ path: previous.diskPath }, {
+            path: file.diskPath,
+            file,
+          });
+        } else {
+          mutations.push({
+            path: file.diskPath,
+            oldPath: previous.diskPath,
+            file,
+          });
+        }
       } else if (previous.hash !== file.hash) {
         mutations.push({ path: file.diskPath, file });
       } else {this.store.refresh({

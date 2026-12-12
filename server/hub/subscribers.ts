@@ -28,7 +28,7 @@ function projectEntries(
 }
 
 export function subscribeIndex(hub: VaultHub, indexer: Indexer): () => void {
-  return hub.subscribe((entries) => {
+  const release = hub.subscribe((entries) => {
     const project = () =>
       projectEntries(entries, "index", (entry) => {
         const current = notePath(entry.path), old = notePath(entry.oldPath);
@@ -42,6 +42,16 @@ export function subscribeIndex(hub: VaultHub, indexer: Indexer): () => void {
     if (indexer.batch) indexer.batch(project);
     else project();
   });
+  if (!hub.ownership) return release;
+  const releaseNamespace = hub.subscribeNamespace(
+    (_committed, _changed, reconcile) => {
+      if (reconcile) indexer.startBackgroundSync(true);
+    },
+  );
+  return () => {
+    releaseNamespace();
+    release();
+  };
 }
 
 /** Preserve the pre-hub local-change hook contract (M1 addendum 1).

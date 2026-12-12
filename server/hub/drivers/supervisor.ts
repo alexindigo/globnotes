@@ -2,6 +2,7 @@
 import * as path from "@std/path";
 import { HttpError } from "@pathfinder/pathfinder";
 import { type ObservedClock, processClock } from "../../observed_time.ts";
+import { containsDirectoryPath } from "../../vaults/roots.ts";
 import {
   type JsonValues,
   PluginContractError,
@@ -109,18 +110,28 @@ export class DriverSupervisor implements DriverOwners {
     this.#secrets = new DriverSecrets(adapters.hub.stateRoot);
     this.#clock = adapters.clock ?? processClock;
     this.#revision = this.peers.nextAttentionRevision();
+    const wakeExports = () => {
+      for (const slot of this.#slots.values()) {
+        if (!slot.retired && slot.session && slot.nextExport === Infinity) {
+          slot.nextExport = this.#clock.now() + 1000;
+        }
+      }
+    };
     this.#off.push(
       adapters.hub.subscribe((entries) => {
         for (const slot of this.#slots.values()) {
           slot.session?.observe(entries);
-          if (!slot.retired && slot.session && slot.nextExport === Infinity) {
-            slot.nextExport = this.#clock.now() + 1000;
-          }
         }
+        if (!adapters.hub.ownership) wakeExports();
       }),
       adapters.lifecycle.onPolicyChange(() => this.suspend()),
       this.#clock.every(() => this.#tick()),
     );
+    if (adapters.hub.ownership) {
+      this.#off.push(adapters.hub.subscribeNamespace((committed, changed) => {
+        if (committed || changed) wakeExports();
+      }));
+    }
   }
   revision(): number {
     return this.#revision;
@@ -130,15 +141,23 @@ export class DriverSupervisor implements DriverOwners {
     return () => this.#listeners.delete(listener);
   }
   #slotView(slot?: Slot) {
-    return slot && !slot.retired && (!slot.worker || slot.worker.current())
-      ? slot.session?.snapshot() ?? slot.view
-      : slot?.view ?? {
-        status: "off" as const,
-        reason: null,
-        error: null,
-        lastSync: null,
+    if (slot && !slot.retired && (!slot.worker || slot.worker.current())) {
+      return slot.session?.snapshot() ?? slot.view;
+    }
+    if (slot && this.adapters.hub.ownership) {
+      return {
+        ...slot.view,
         attention: null,
+        reason: slot.view.reason === "remote_empty" ? null : slot.view.reason,
       };
+    }
+    return slot?.view ?? {
+      status: "off" as const,
+      reason: null,
+      error: null,
+      lastSync: null,
+      attention: null,
+    };
   }
   statusSnapshot(): readonly DriverCycleStatus[] {
     return [...this.#slots.values()].map((slot) =>
@@ -629,10 +648,13 @@ export class DriverSupervisor implements DriverOwners {
     const vault = Deno.realPathSync(this.adapters.hub.root),
       state = Deno.realPathSync(this.adapters.hub.stateRoot);
     const relative = path.relative(vault, state);
+    const stateWithinVault = this.adapters.hub.ownership
+      ? containsDirectoryPath(vault, state)
+      : relative === "" ||
+        !relative.startsWith("..") && !path.isAbsolute(relative);
     return {
       revision: this.#revision,
-      notice: relative === "" ||
-          !relative.startsWith("..") && !path.isAbsolute(relative)
+      notice: stateWithinVault
         ? `Keys are stored in ${state}; tools that copy the whole vault folder copy them too.`
         : null,
       plugins: catalog.plugins.filter((plugin) =>

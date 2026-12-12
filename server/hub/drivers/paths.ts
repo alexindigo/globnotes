@@ -3,6 +3,11 @@ import * as path from "@std/path";
 import { isStagingName } from "../effects.ts";
 import { pathKey, within } from "../paths.ts";
 import type { VaultHub } from "../hub.ts";
+import {
+  directoryRelative,
+  requireOwnedPath,
+  VaultInspectionError,
+} from "../../vaults/roots.ts";
 
 /** Drivers see all regular vault files, including dotfiles, but never host state. */
 export function driverTarget(hub: VaultHub, name: string): string {
@@ -49,6 +54,10 @@ function checkedTarget(
   name: string,
   collision: (directory: string, part: string) => boolean,
 ): string {
+  const insideState = (target: string) =>
+    hub.ownership
+      ? directoryRelative(hub.stateRoot, target) !== null
+      : within(hub.stateRoot, target);
   const parts = name.split("/");
   if (
     !name || new TextEncoder().encode(name).length > 4096 ||
@@ -58,9 +67,15 @@ function checkedTarget(
     )
   ) throw new TypeError("invalid_path");
   const full = path.join(hub.root, ...parts);
-  if (!within(hub.root, full) || within(hub.stateRoot, full)) {
+  if (
+    !within(hub.root, full)
+  ) {
     throw new TypeError("invalid_path");
   }
+  requireOwnedPath(hub.inspect(name), () => {
+    throw new TypeError("invalid_path");
+  });
+  if (insideState(full)) throw new TypeError("invalid_path");
   let directory = hub.root;
   for (let i = 0; i < parts.length; i++) {
     try {
@@ -71,11 +86,14 @@ function checkedTarget(
         info.isSymlink ||
         (i === parts.length - 1 ? !info.isFile : !info.isDirectory)
       ) throw new TypeError("invalid_kind");
-      if (within(hub.stateRoot, Deno.realPathSync(directory))) {
+      if (insideState(Deno.realPathSync(directory))) {
         throw new TypeError("invalid_path");
       }
     } catch (error) {
       if (error instanceof Deno.errors.NotFound) break;
+      if (hub.ownership && !(error instanceof TypeError)) {
+        throw new VaultInspectionError();
+      }
       throw error;
     }
   }

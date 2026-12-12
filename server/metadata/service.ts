@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { createHash } from "node:crypto";
-import { readGrantCovers, resolveGrantedPath } from "../plugins/lifecycle.ts";
+import { inspectGrantedPath, inspectReadGrant } from "../plugins/lifecycle.ts";
 import type { PluginManifest } from "../plugins/manifest.ts";
 import type { PluginHost } from "../plugins/host.ts";
 import { type ObservedClock, processClock } from "../observed_time.ts";
@@ -13,6 +13,11 @@ import type { MetadataProjection } from "./projection.ts";
 import { getMetadata, queryMetadata } from "./query.ts";
 import * as path from "@std/path";
 import { within } from "../hub/paths.ts";
+import {
+  directoryRelative,
+  failInspection,
+  matchOwnership,
+} from "../vaults/roots.ts";
 
 export function metadataRead(
   projection: MetadataProjection,
@@ -24,35 +29,40 @@ export function metadataRead(
   if (!current()) throw new Error("metadata owner retired");
   if (args.length !== 1) throw new Error("metadata expects one argument");
   const currentGrant = (path: string) =>
-    readGrantCovers(
+    inspectReadGrant(
       manifest,
       projection.hub.root,
       projection.hub.stateRoot,
       path,
+      projection.hub.ownership,
     );
   if (method === "metadata.get") {
     const path = metadataPath(args[0]);
-    if (!currentGrant(path)) {
-      throw new Error("path is outside the plugin's declared read grants");
-    }
+    const assertGrant = (name: string) =>
+      matchOwnership(currentGrant(name), {
+        owned: () => {},
+        denied: () => {
+          throw new Error("path is outside the plugin's declared read grants");
+        },
+        unknown: failInspection,
+      });
+    assertGrant(path);
     const record = getMetadata(projection, path);
-    if (record && !currentGrant(record.path)) {
-      throw new Error("path is outside the plugin's declared read grants");
-    }
+    if (record) assertGrant(record.path);
     return record;
   }
   // Pagination also expires when canonical read roots change without a source edit.
-  const roots = manifest.capabilities.read.map((grant) => {
-    try {
-      return resolveGrantedPath(
+  const roots = manifest.capabilities.read.flatMap((grant) =>
+    matchOwnership(
+      inspectGrantedPath(
         projection.hub.root,
         grant === "vault" ? projection.hub.root : grant,
         [grant],
-      );
-    } catch {
-      return null;
-    }
-  });
+        projection.hub.ownership,
+      ),
+      { owned: (root) => [root], denied: () => [], unknown: failInspection },
+    )
+  );
   const fingerprint = createHash("sha256").update(JSON.stringify(roots)).digest(
     "hex",
   );
@@ -60,14 +70,21 @@ export function metadataRead(
   // grant roots once, then classify/count candidates without per-note realpaths.
   const eligible = (name: string) =>
     roots.some((root) =>
-      root !== null && within(root, path.join(projection.hub.root, name))
+      projection.hub.ownership
+        ? directoryRelative(root, path.join(projection.hub.root, name)) !== null
+        : within(root, path.join(projection.hub.root, name))
     );
   return queryMetadata(
     projection,
     metadataQuery(args[0]),
     eligible,
     () => projection.revision + ":" + fingerprint,
-    (record) => currentGrant(record.path),
+    (record) =>
+      matchOwnership(currentGrant(record.path), {
+        owned: () => true,
+        denied: () => false,
+        unknown: failInspection,
+      }),
   );
 }
 

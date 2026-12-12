@@ -18,11 +18,13 @@ import {
 } from "../server/hub/drivers/peers.ts";
 import { driverRedactor } from "../server/hub/drivers/redact.ts";
 import { versionOf } from "../server/hub/merge.ts";
+import { vaultRootPolicy, VaultTopology } from "../server/vaults/roots.ts";
 import { driverCapabilities } from "./helpers/driver_fixture.ts";
 import { hubOperationsFixture } from "./helpers/hub_fixture.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 class NativeRemote implements Driver {
+  modes: DiscoverRequest["mode"][] = [];
   files = new Map<string, { bytes: Uint8Array; revision: string }>();
   writes: ExportItem[][] = [];
   count = 0;
@@ -46,11 +48,12 @@ class NativeRemote implements Driver {
       scope: this.scope,
     };
   }
-  discover(_request: DiscoverRequest): DiscoveryPage {
+  discover(request: DiscoverRequest): DiscoveryPage {
+    this.modes.push(request.mode);
     return {
       endpoint: { id: "remote", epoch: this.epoch },
       scope: this.scope,
-      mode: "snapshot",
+      mode: request.mode,
       completion: this.incomplete ? "incomplete" : "complete",
       entries: [...this.files].map(([path, file]): Entry =>
         this.excluded.has(path) ? { state: "excluded", path } : {
@@ -107,8 +110,10 @@ class NativeRemote implements Driver {
   }
   close() {}
 }
-async function sessionFixture() {
-  const f = await hubOperationsFixture();
+async function sessionFixture(
+  options?: Parameters<typeof hubOperationsFixture>[1],
+) {
+  const f = await hubOperationsFixture({}, options);
   const peers = new DriverPeers(f.hub.store);
   const remote = new NativeRemote();
   const sessions: DriverSession[] = [];
@@ -337,6 +342,126 @@ Deno.test("driver session: empty remote requires fresh revision-bound delete or 
     } finally {
       await f.close();
     }
+  }
+});
+
+Deno.test("driver session: mappings for newly protected metadata cannot create an empty-remote hold", async () => {
+  let topology: VaultTopology;
+  const makeTopology = (root: string, vault: string, child: boolean) => {
+    const binding = (at: string) => ({ configured: at, canonical: at });
+    return new VaultTopology(child ? 2 : 1, `${root}/instance`, [
+      {
+        id: "parent",
+        notes: binding(vault),
+        metadata: binding(`${root}/state`),
+      },
+      ...(child
+        ? [{
+          id: "child",
+          notes: binding(`${vault}/child`),
+          metadata: binding(`${vault}/child/.globnotes`),
+        }]
+        : []),
+    ], false);
+  };
+  const f = await sessionFixture({
+    ownership(root, vault) {
+      topology = makeTopology(root, vault, false);
+      return vaultRootPolicy("parent", () => topology);
+    },
+  });
+  try {
+    const protectedPath = "child/.globnotes/old.md";
+    f.remote.put(
+      protectedPath,
+      "synced before the metadata root was registered",
+    );
+    const session = f.make();
+    await session.run();
+    const originalMapping = f.peers.file(f.instance.id, protectedPath);
+    assertEquals(originalMapping?.state, "synced");
+    assertEquals(f.remote.writes, []);
+    const issuePath = "child/.globnotes/large.md";
+    f.remote.put(issuePath, "temporarily unreadable remotely");
+    f.remote.readFailure = issuePath;
+    await session.run();
+    assertEquals(session.snapshot().attention.issues.map(({ path }) => path), [
+      issuePath,
+    ]);
+    f.remote.files.clear();
+    await session.run();
+    assertEquals(
+      session.snapshot().attention.remoteEmpty?.files.map(({ path }) => path),
+      [protectedPath],
+    );
+    topology = makeTopology(f.root, f.vault, true);
+    assertEquals(session.snapshot().attention.issues, []);
+    assertEquals(session.snapshot().attention.remoteEmpty, null);
+    assertEquals(session.snapshot().reason, null);
+    f.remote.readFailure = null;
+    f.remote.files.clear();
+    Deno.writeTextFileSync(`${f.vault}/new.md`, "new local file");
+    f.hub.scanNow();
+    await session.run();
+    assertEquals(session.snapshot().attention.remoteEmpty, null);
+    assertEquals(
+      [...f.remote.files].map(([path, file]) => [path, file.bytes]),
+      [["new.md", bytes("new local file")]],
+    );
+    assertEquals(f.peers.file(f.instance.id, protectedPath), originalMapping);
+
+    f.remote.files.clear();
+    await session.run();
+    const attention = session.snapshot().attention;
+    assertEquals(attention.remoteEmpty?.files, [{
+      path: "new.md",
+      version: versionOf(bytes("new local file")),
+    }]);
+    await session.decide({
+      instanceRevision: f.instance.revision,
+      attentionRevision: attention.revision,
+      action: "remote_empty_upload",
+    });
+    assertEquals(f.peers.file(f.instance.id, protectedPath), originalMapping);
+    assertEquals([...f.remote.files.keys()], ["new.md"]);
+    session.retire();
+    const restarted = f.make({
+      ...driverCapabilities,
+      discovery: { ...driverCapabilities.discovery, delta: true },
+    });
+    f.remote.modes.length = 0;
+    await restarted.run();
+    await restarted.run();
+    await restarted.run();
+    assertEquals(f.remote.modes, ["snapshot", "delta", "delta"]);
+    assertEquals(f.peers.file(f.instance.id, protectedPath), originalMapping);
+
+    const kept = f.peers.file(f.instance.id, "new.md");
+    const remoteNote = f.remote.files.get("new.md")!;
+    const lstat = Deno.lstatSync;
+    try {
+      Deno.lstatSync = (at) => {
+        if (at === `${f.vault}/new.md`) {
+          throw new Deno.errors.PermissionDenied("unavailable fixture");
+        }
+        return lstat(at);
+      };
+      f.remote.files.delete("new.md");
+      await restarted.run();
+      assertEquals(f.peers.file(f.instance.id, "new.md"), kept);
+      assertEquals(disk(f, "new.md"), "new local file");
+    } finally {
+      Deno.lstatSync = lstat;
+      f.remote.files.set("new.md", remoteNote);
+    }
+    Deno.removeSync(`${f.vault}/new.md`);
+    f.hub.scanNow();
+    restarted.retire();
+    await f.make().run();
+    assertEquals([...f.remote.files.keys()], []);
+    assertEquals(f.peers.file(f.instance.id, protectedPath), originalMapping);
+  } finally {
+    await f.close();
   }
 });
 

@@ -6,6 +6,7 @@ import * as path from "@std/path";
 import { GlobalConfig } from "./helpers/config.ts";
 import { FileSystemNotes } from "../server/notes/file_system.ts";
 import { VaultHub } from "../server/hub/hub.ts";
+import { ownedPath } from "../server/vaults/roots.ts";
 import { testEnvironment } from "./helpers/environment.ts";
 import { bootServer } from "./helpers/boot.ts";
 import { done, pending, waitUntil } from "./helpers/wait.ts";
@@ -50,8 +51,10 @@ Deno.test("vault root: configured spellings share one absolute normalized path",
               "sub/child.md",
             );
             assertEquals(
-              hub.relativePath(path.join(config.notesPath, "sub/child.md")),
-              "sub/child.md",
+              hub.inspectRelativePath(
+                path.join(config.notesPath, "sub/child.md"),
+              ),
+              ownedPath("sub/child.md"),
             );
           } finally {
             hub.stop();

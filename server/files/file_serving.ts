@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import {
+  containsDirectoryPath,
+  inspectOwnership,
+  requireOwnedPath,
+} from "../vaults/roots.ts";
 
 /**
  * File serving, ported from the Python server's files/file_serving.py.
@@ -124,10 +129,24 @@ export class FileServing {
     let filepath: string;
     try {
       // Existing vault files share the notes' readable-name containment rule.
-      filepath = resolveReadableInRoot(this.storagePath, relPath);
+      filepath = resolveReadableInRoot(
+        this.storagePath,
+        relPath,
+        this.effects.ownership && containsDirectoryPath,
+      );
     } catch {
       throw new ValueError(`'${relPath}' resolves outside the root directory`);
     }
+    const ownership = this.effects.ownership?.capture();
+    requireOwnedPath(
+      inspectOwnership(
+        this.effects.ownership,
+        path.join(this.storagePath, relPath),
+      ),
+      () => {
+        throw new FileNotFoundError(`'${relPath}' not found.`);
+      },
+    );
     try {
       if (!Deno.statSync(filepath).isFile) {
         throw new Error("not a file");
@@ -157,6 +176,8 @@ export class FileServing {
     }
     const body = Deno.readFileSync(filepath);
     assertCurrent();
+    ownership?.assertCurrent();
+    this.effects.ownership?.assert(path.join(this.storagePath, relPath));
     return {
       body,
       mediaType,
@@ -179,10 +200,16 @@ export class FileServing {
   prepareCreate(
     directory: string,
     rawFilename: string,
-  ): { directory: string; filename: string; filepath: string } {
+  ): {
+    directory: string;
+    filename: string;
+    filepath: string;
+    ownership?: { assertCurrent(): void };
+  } {
     const targetDir = this.resolveCreateDirectory(directory);
     const filename = FileServing.validatedFilename(rawFilename);
     let filepath = path.join(targetDir, filename);
+    this.effects.ownership?.assert(filepath);
     let resolved = filename;
     try {
       if (Deno.statSync(filepath).isFile) {
@@ -192,14 +219,27 @@ export class FileServing {
     } catch {
       // Path doesn't exist yet — fine.
     }
-    return { directory, filename: resolved, filepath };
+    this.effects.ownership?.assert(filepath);
+    return {
+      directory,
+      filename: resolved,
+      filepath,
+      ...(this.effects.ownership &&
+        { ownership: this.effects.ownership.capture() }),
+    };
   }
 
   private resolveCreateDirectory(directory: string): string {
     try {
-      return directory
-        ? resolveInRoot(this.storagePath, directory)
+      const target = directory
+        ? resolveInRoot(
+          this.storagePath,
+          directory,
+          this.effects.ownership && containsDirectoryPath,
+        )
         : Deno.realPathSync(this.storagePath);
+      this.effects.ownership?.assert(path.join(this.storagePath, directory));
+      return target;
     } catch {
       throw new ValueError(`Invalid directory '${directory}'.`);
     }
@@ -207,8 +247,9 @@ export class FileServing {
 
   /** Re-resolve only the disclosed name; never select another collision suffix. */
   revalidateCreate(
-    prepared: { directory: string; filename: string; filepath: string },
+    prepared: ReturnType<FileServing["prepareCreate"]>,
   ): void {
+    prepared.ownership?.assertCurrent();
     const current = path.join(
       this.resolveCreateDirectory(prepared.directory),
       prepared.filename,
@@ -216,6 +257,7 @@ export class FileServing {
     if (current !== prepared.filepath) {
       throw new ValueError("Canonical upload destination changed.");
     }
+    this.effects.ownership?.assert(current);
     try {
       Deno.lstatSync(current);
     } catch (error) {
@@ -229,9 +271,10 @@ export class FileServing {
    * hooks is never silently re-adjusted here; a collision after preparation
    * surfaces as AlreadyExists for the gate to map to operation_conflict. */
   commitCreate(
-    prepared: { directory: string; filename: string; filepath: string },
+    prepared: ReturnType<FileServing["prepareCreate"]>,
     body: Uint8Array,
   ): FileCreateResponse {
+    if (this.effects.ownership) this.revalidateCreate(prepared);
     this.effects.mkdirParents(prepared.filepath);
     logger.info(`Uploading to '${prepared.filepath}'`);
     this.effects.writeNew(prepared.filepath, body);

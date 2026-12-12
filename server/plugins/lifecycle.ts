@@ -11,6 +11,18 @@ import type { PluginManifest } from "./manifest.ts";
 import { OperationError } from "./errors.ts";
 import type { ViewerAuthority } from "../auth/authority.ts";
 import {
+  deniedPath,
+  directoryRelative,
+  inspectOwnership,
+  matchOwnership,
+  ownedPath,
+  type PathOwnership,
+  requireOwnedPath,
+  unknownPath,
+  VaultInspectionError,
+  type VaultRootPolicy,
+} from "../vaults/roots.ts";
+import {
   type AuthorityCallback,
   type AuthorityReadContext,
   readAuthorityState,
@@ -42,13 +54,17 @@ export function requesterAuthority(
   generation: string,
   current: () => boolean,
   viewer?: ViewerAuthority,
+  ownership?: VaultRootPolicy,
 ): RequesterAuthority {
   const grants = structuredClone(manifest.capabilities.write);
+  const topology = ownership?.capture();
   const covers = (target: string) => {
-    const resolved = resolveGrantedPath(vaultPath, target, grants);
-    if (isSubpath(realpathLoose(statePath), resolved)) {
+    topology?.assertCurrent();
+    const resolved = resolveGrantedPath(vaultPath, target, grants, ownership);
+    if (reservedStatePath(statePath, resolved, ownership)) {
       throw new Error("reserved state");
     }
+    return resolved;
   };
   return Object.freeze({
     pluginId: manifest.id,
@@ -56,8 +72,7 @@ export function requesterAuthority(
     viewer,
     current,
     resolve(target: string) {
-      covers(target);
-      return resolveGrantedPath(vaultPath, target, grants);
+      return covers(target);
     },
     authorize(paths: readonly string[], operationId?: string) {
       viewer?.assertCurrent("editNotes");
@@ -71,7 +86,8 @@ export function requesterAuthority(
       }
       try {
         for (const target of paths) covers(target);
-      } catch {
+      } catch (error) {
+        if (error instanceof VaultInspectionError) throw error;
         throw new OperationError(
           403,
           "plugin_permission_denied",
@@ -85,7 +101,8 @@ export function requesterAuthority(
         covers(target);
         viewer?.assertCurrent("editNotes");
         return current();
-      } catch {
+      } catch (error) {
+        if (error instanceof VaultInspectionError) throw error;
         return false;
       }
     },
@@ -108,7 +125,14 @@ export function projectActionReceipt(
     movedFiles?: { oldPath: string; newPath: string }[];
   } | null;
   if (result && typeof result.path === "string") {
-    if (!readGrantCovers(manifest, vaultPath, statePath, result.path + ".md")) {
+    const visible = (name: string) =>
+      matchOwnership(inspectReadGrant(manifest, vaultPath, statePath, name), {
+        owned: () => true,
+        denied: () => false,
+        // Receipt contents are optional; never turn committed effects into a refusal.
+        unknown: () => false,
+      });
+    if (!visible(result.path + ".md")) {
       delete result.content;
       delete result.title;
       delete (result as { version?: string }).version;
@@ -116,8 +140,7 @@ export function projectActionReceipt(
     }
     if (result.movedFiles) {
       result.movedFiles = result.movedFiles.filter((file) =>
-        readGrantCovers(manifest, vaultPath, statePath, file.oldPath) &&
-        readGrantCovers(manifest, vaultPath, statePath, file.newPath)
+        visible(file.oldPath) && visible(file.newPath)
       );
     }
   }
@@ -318,28 +341,30 @@ export class PluginLifecycle {
     fact: OperationFact,
   ): OperationFact {
     const clone = structuredClone(fact);
+    const covers = (target: string) =>
+      matchOwnership(
+        inspectReadGrant(
+          manifest,
+          this.config.notesPath,
+          this.config.statePath,
+          target,
+        ),
+        {
+          owned: () => true,
+          denied: () => false,
+          unknown: () => false,
+        },
+      );
     for (const key of ["before", "proposed", "after"] as const) {
       const snapshot = clone[key];
       if (!snapshot) continue;
       if (
-        !readGrantCovers(
-          manifest,
-          this.config.notesPath,
-          this.config.statePath,
-          snapshot.path + ".md",
-        )
+        !covers(snapshot.path + ".md")
       ) {
         snapshot.content = undefined;
         snapshot.contentAvailable = false;
       }
     }
-    const covers = (target: string) =>
-      readGrantCovers(
-        manifest,
-        this.config.notesPath,
-        this.config.statePath,
-        target,
-      );
     if (clone.changedPaths) {
       clone.changedPaths = clone.changedPaths.filter((target) =>
         covers(target + ".md")
@@ -383,52 +408,108 @@ export function resolveGrantedPath(
   vaultPath: string,
   target: string,
   grants: string[],
+  ownership?: VaultRootPolicy,
 ): string {
-  if (!target || target.includes("\0")) {
-    throw new Error("invalid file path");
-  }
-  const vaultRoot = realpathLoose(vaultPath);
-  const candidate = path.isAbsolute(target)
-    ? target
-    : path.join(vaultRoot, target);
-  const resolved = realpathLoose(candidate);
-  const roots = grants.map((grant) =>
-    grant === "vault"
-      ? vaultRoot
-      : realpathLoose(path.resolve(vaultRoot, grant))
+  if (!target || target.includes("\0")) throw new Error("invalid file path");
+  return requireOwnedPath(
+    inspectGrantedPath(vaultPath, target, grants, ownership),
+    () => {
+      throw new Error("path is outside the plugin's declared grants");
+    },
   );
-  if (!roots.some((root) => isSubpath(root, resolved))) {
-    throw new Error("path is outside the plugin's declared grants");
+}
+
+export function inspectGrantedPath(
+  vaultPath: string,
+  target: string,
+  grants: string[],
+  ownership?: VaultRootPolicy,
+): PathOwnership {
+  if (!target || target.includes("\0")) return deniedPath;
+  try {
+    const vaultRoot = realpathLoose(vaultPath);
+    const candidate = path.isAbsolute(target)
+      ? target
+      : path.join(vaultRoot, target);
+    // Inspect the original route before loose resolution can discard a failure.
+    return matchOwnership(inspectOwnership(ownership, candidate, true), {
+      owned: () => {
+        const resolved = realpathLoose(candidate);
+        const roots = grants.map((grant) =>
+          grant === "vault"
+            ? vaultRoot
+            : realpathLoose(path.resolve(vaultRoot, grant))
+        );
+        if (
+          !roots.some((root) =>
+            relativeGrant(root, resolved, ownership) !== null
+          )
+        ) return deniedPath;
+        return inspectOwnership(ownership, resolved, true);
+      },
+      denied: () => deniedPath,
+      unknown: () => unknownPath,
+    });
+  } catch {
+    return unknownPath;
   }
-  return resolved;
 }
 
 /** The reserved state root (config, plugin data, another plugin's data) is
  * withheld from mediated facades even under a broad legacy vault grant. */
-export function readGrantCovers(
+export function inspectReadGrant(
   manifest: PluginManifest,
   vaultPath: string,
   statePath: string,
   vaultRelativeOrAbsolute: string,
-): boolean {
-  try {
-    const resolved = resolveGrantedPath(
+  ownership?: VaultRootPolicy,
+): PathOwnership {
+  return matchOwnership<PathOwnership>(
+    inspectGrantedPath(
       vaultPath,
       vaultRelativeOrAbsolute,
       manifest.capabilities.read,
-    );
-    return !reservedStatePath(statePath, resolved);
-  } catch {
-    return false;
-  }
+      ownership,
+    ),
+    {
+      owned: (resolved) => {
+        try {
+          return reservedStatePath(statePath, resolved, ownership)
+            ? deniedPath
+            : ownedPath(resolved);
+        } catch {
+          return unknownPath;
+        }
+      },
+      denied: () => deniedPath,
+      unknown: () => unknownPath,
+    },
+  );
 }
 
 /** Canonical host state exclusion shared by mediated reads, independent of raw grants. */
 export function reservedStatePath(
   statePath: string,
   absoluteTarget: string,
+  ownership?: VaultRootPolicy,
 ): boolean {
-  return isSubpath(realpathLoose(statePath), realpathLoose(absoluteTarget));
+  return relativeGrant(
+    realpathLoose(statePath),
+    realpathLoose(absoluteTarget),
+    ownership,
+  ) !== null;
+}
+
+function relativeGrant(
+  root: string,
+  target: string,
+  ownership?: VaultRootPolicy,
+): string | null {
+  return ownership
+    ? directoryRelative(root, target)
+    : isSubpath(root, target)
+    ? path.relative(root, target)
+    : null;
 }
 
 export type WriteTarget =
@@ -444,6 +525,7 @@ export function classifyWriteTarget(
   vaultPath: string,
   statePath: string,
   target: string,
+  ownership?: VaultRootPolicy,
 ): WriteTarget {
   const vaultRoot = realpathLoose(vaultPath);
   const stateRoot = realpathLoose(statePath);
@@ -451,15 +533,17 @@ export function classifyWriteTarget(
     vaultPath,
     target,
     manifest.capabilities.write,
+    ownership,
   );
-  if (isSubpath(stateRoot, resolved)) {
+  if (relativeGrant(stateRoot, resolved, ownership) !== null) {
     throw new Error(
       "reserved host/plugin state is writable only through its owned data/settings service",
     );
   }
-  if (isSubpath(vaultRoot, resolved)) {
+  const relative = relativeGrant(vaultRoot, resolved, ownership);
+  if (relative !== null) {
     if (resolved.endsWith(".md")) {
-      const rel = path.relative(vaultRoot, resolved).replace(/\\/g, "/");
+      const rel = relative.replace(/\\/g, "/");
       const notePath = rel.slice(0, -".md".length);
       // Invalid/reserved in-vault markdown paths are rejected, never
       // downgraded to an unguarded file write.
@@ -480,7 +564,11 @@ export function classifyWriteTarget(
 function realpathLoose(p: string): string {
   try {
     return Deno.realPathSync(p);
-  } catch {
+  } catch (error) {
+    if (
+      !(error instanceof Deno.errors.NotFound ||
+        error instanceof Deno.errors.NotADirectory)
+    ) throw error;
     const parent = path.dirname(p);
     if (parent === p) return p;
     return path.join(realpathLoose(parent), path.basename(p));

@@ -17,12 +17,14 @@ import { testEnvironment } from "./environment.ts";
 import { fixtureApiOrigin } from "./plugin_fixture.ts";
 import { createFixtureScope } from "./fixture_scope_engine.ts";
 import { openFixtureIdentity } from "./identity_fixture.ts";
+import type { VaultRootPolicy } from "../../server/vaults/roots.ts";
 
 export async function hubOperationsFixture(
   probes: StorageProbes = {},
   options: {
     alias?: "sibling" | "ancestor";
     changeLimit?: number;
+    ownership?: (root: string, vault: string) => VaultRootPolicy;
     serviceWritable?: () => boolean;
     /** Direct HTTP handler tests bind the same identity owner as a server. */
     httpEverybody?: "view" | "edit";
@@ -62,6 +64,7 @@ export async function hubOperationsFixture(
         testServices(env).hub,
         {
           changeLimit: options.changeLimit,
+          ownership: options.ownership?.(root, realVault),
         },
       ), (hub) =>
       hub.stop())).value;

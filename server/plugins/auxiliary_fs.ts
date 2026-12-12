@@ -18,6 +18,14 @@ import { AsyncLock } from "./lifecycle.ts";
 import { type ObservedClock, processClock } from "../observed_time.ts";
 import type { FilesystemGrant, PluginManifest } from "./manifest.ts";
 import { sourceDigest } from "./settings_environment.ts";
+import {
+  directoryRelative,
+  failInspection,
+  inspectOwnership,
+  matchOwnership,
+  requireOwnedPath,
+  VaultInspectionError,
+} from "../vaults/roots.ts";
 
 export interface FsSettingsLease {
   sourceKey?: string;
@@ -390,8 +398,13 @@ export class AuxiliaryFilesystem {
         throw new FsError("fs_source_changed", effect);
       }
     };
+    const ownership = this.#effects.ownership;
+    let topology:
+      | ReturnType<NonNullable<typeof ownership>["capture"]>
+      | undefined;
     let vault: Binding, state: Binding;
     try {
+      topology = ownership?.capture();
       vault = resolveBinding(path.resolve(this.adapters.vaultPath));
       state = resolveBinding(path.resolve(this.adapters.statePath));
     } catch {
@@ -401,6 +414,14 @@ export class AuxiliaryFilesystem {
     }
     const rooted = (target: string) =>
       path.isAbsolute(target) ? target : vault.canonical + "/" + target;
+    const contains = (root: string, target: string) =>
+      ownership
+        ? directoryRelative(root, target) !== null
+        : inside(root, target);
+    const same = (root: string, target: string) =>
+      ownership
+        ? directoryRelative(root, target, true) !== null
+        : root === target;
     const grants = (kind: "read" | "write"): Binding[] =>
       (manifest.capabilities.filesystem?.[kind] ?? []).flatMap(
         (grant: FilesystemGrant) => {
@@ -417,7 +438,14 @@ export class AuxiliaryFilesystem {
           const binding = resolveBinding(rooted(validPath(value)));
           if (binding.invalidTraversal) throw new FsError("fs_denied");
           if (binding.canonical === "/") throw new FsError("fs_denied");
-          return [binding];
+          return matchOwnership(
+            inspectOwnership(ownership, rooted(value), true),
+            {
+              owned: () => [binding],
+              denied: () => [],
+              unknown: failInspection,
+            },
+          );
         },
       );
     let roots: Binding[];
@@ -427,7 +455,9 @@ export class AuxiliaryFilesystem {
       timer();
       generation.jobs.delete(abort);
       return Promise.reject(
-        error instanceof FsError ? error : new FsError("fs_denied"),
+        error instanceof FsError || error instanceof VaultInspectionError
+          ? error
+          : new FsError("fs_denied"),
       );
     }
     const witnesses = new Set<number>();
@@ -435,20 +465,31 @@ export class AuxiliaryFilesystem {
       const binding = resolveBinding(rooted(target));
       const candidates = roots.map((root, index) => ({ root, index })).filter((
         { root },
-      ) => inside(root.canonical, binding.canonical)).sort((a, b) =>
-        Number(b.root.canonical === vault.canonical) -
-          Number(a.root.canonical === vault.canonical) ||
+      ) => contains(root.canonical, binding.canonical)).sort((a, b) =>
+        Number(same(b.root.canonical, vault.canonical)) -
+          Number(same(a.root.canonical, vault.canonical)) ||
         a.root.nodes.length - b.root.nodes.length
       );
-      if (!candidates.length || inside(state.canonical, binding.canonical)) {
+      if (!candidates.length || contains(state.canonical, binding.canonical)) {
         throw new FsError("fs_denied");
       }
+      requireOwnedPath(
+        inspectOwnership(
+          ownership,
+          rooted(target),
+          true,
+          operation === "rename" || operation === "remove",
+        ),
+        () => {
+          throw new FsError("fs_denied");
+        },
+      );
       witnesses.add(candidates[0].index);
       // The selected grant's root spelling can itself require a directory;
       // addressing its canonical name cannot erase that root constraint.
       const root = candidates[0].root;
       const directoryRequired = binding.directoryRequired ||
-        (binding.canonical === root.canonical && root.directoryRequired);
+        (same(binding.canonical, root.canonical) && root.directoryRequired);
       if (binding.invalidTraversal) {
         if (mutating) throw new FsError("fs_not_found");
         return { stat: null, binding };
@@ -457,7 +498,7 @@ export class AuxiliaryFilesystem {
         throw new FsError("fs_invalid_path");
       }
       if (
-        mutating && inside(vault.canonical, binding.canonical) &&
+        mutating && contains(vault.canonical, binding.canonical) &&
         binding.canonical.endsWith(".md")
       ) throw new FsError("fs_denied");
       let info;
@@ -501,6 +542,11 @@ export class AuxiliaryFilesystem {
       return { stat, binding };
     };
     const namespace = () => {
+      try {
+        topology?.assertCurrent();
+      } catch {
+        throw new FsError("fs_conflict");
+      }
       const currentRoots = grants(mutating ? "write" : "read");
       if (
         JSON.stringify(

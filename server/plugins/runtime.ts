@@ -21,7 +21,11 @@ import { changesAuthority, followPluginChanges } from "./changes.ts";
 import { MetadataWatches } from "../metadata/service.ts";
 import { CHANGES_API_VERSION } from "./change_contract.ts";
 import type { DisplacementOffer, Versioning } from "../hub/versioning.ts";
-import { type PluginInvalidationDomain, readGrantCovers } from "./lifecycle.ts";
+import {
+  inspectReadGrant,
+  type PluginInvalidationDomain,
+} from "./lifecycle.ts";
+import { matchOwnership } from "../vaults/roots.ts";
 import { PluginHost, type RpcAuthority, type WorkLane } from "./host.ts";
 import { processClock } from "../observed_time.ts";
 import type { ServiceJobs } from "./service_jobs.ts";
@@ -1105,11 +1109,14 @@ export class PluginRuntime implements Versioning {
     const extensions = manifest.versioning?.extensions;
     const lower = path.toLowerCase();
     return (!extensions || extensions.some((ext) => lower.endsWith(ext))) &&
-      readGrantCovers(
-        manifest,
-        this.adapters.vaultPath,
-        this.adapters.statePath,
-        path,
+      matchOwnership(
+        inspectReadGrant(
+          manifest,
+          this.adapters.vaultPath,
+          this.adapters.statePath,
+          path,
+        ),
+        { owned: () => true, denied: () => false, unknown: () => false },
       );
   }
   /** Post-commit admission only. Each host owns a bounded FIFO and its ordinary

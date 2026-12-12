@@ -144,7 +144,7 @@ export function syncOwnedStoredDirectory(
     syncStoredDirectory(owned);
   }
 }
-class ConfigBindingError extends Error {}
+export class ConfigBindingError extends Error {}
 function configNode(location: string): ConfigNode {
   let info: Deno.FileInfo;
   try {
@@ -175,10 +175,15 @@ function configNode(location: string): ConfigNode {
 }
 /** Resolve components without erasing a consulted link or following it unboundedly.
  * Missing ordinary parents are recorded; link targets must have existing parents. */
-function configBinding(configured: string): StoredConfigSnapshot["binding"] {
+function resolvePathBinding(
+  configured: string,
+  kind: "file" | "directory" | "either" = "file",
+  followLinks = true,
+): { binding: StoredConfigSnapshot["binding"]; crossedMissing: boolean } {
   const parts = (value: string) => value.split(path.SEPARATOR).filter(Boolean);
   const root = path.parse(configured).root;
   let current = root, links = 0, steps = 0;
+  let crossedMissing = false;
   let pending = parts(configured.slice(root.length)).map((segment) => ({
     segment,
     required: false,
@@ -199,6 +204,11 @@ function configBinding(configured: string): StoredConfigSnapshot["binding"] {
       node = configNode(location);
     nodes.set(location, node);
     if (node.identity?.kind === "link") {
+      if (!followLinks) {
+        throw new ConfigBindingError(
+          "Canonical storage binding was redirected.",
+        );
+      }
       if (++links > 40) {
         throw new ConfigBindingError(
           "Stored configuration link cycle or excessive chain.",
@@ -222,10 +232,15 @@ function configBinding(configured: string): StoredConfigSnapshot["binding"] {
       ];
       continue;
     }
-    if (!node.identity && item.required) {
-      throw new Deno.errors.NotFound(
-        "Stored configuration link target parent is absent.",
-      );
+    if (!node.identity) {
+      if (kind === "file" && item.required) {
+        throw new Deno.errors.NotFound(
+          "Stored configuration link target parent is absent.",
+        );
+      }
+      // Keep the tentative destination, but `..` cannot make an earlier
+      // missing component reachable through the configured route.
+      crossedMissing = true;
     }
     if (pending.length && node.identity && node.identity.kind !== "directory") {
       throw new ConfigBindingError(
@@ -235,16 +250,36 @@ function configBinding(configured: string): StoredConfigSnapshot["binding"] {
     current = location;
   }
   const target = nodes.get(current) ?? configNode(current);
-  if (target.identity && target.identity.kind !== "file") {
+  if (target.identity && kind !== "either" && target.identity.kind !== kind) {
     throw new ConfigBindingError(
-      "Stored configuration requires a regular file target.",
+      kind === "file"
+        ? "Stored configuration requires a regular file target."
+        : "Storage binding requires a directory target.",
     );
   }
-  return Object.freeze({
-    configured,
-    target: current,
-    nodes: Object.freeze([...nodes.values()]),
-  });
+  return {
+    binding: Object.freeze({
+      configured,
+      target: current,
+      nodes: Object.freeze([...nodes.values()]),
+    }),
+    crossedMissing,
+  };
+}
+
+/** Read-only path witness for the vault topology owner. Reuse the same link
+ * traversal as file CAS, but permit dangling directory bindings to be reserved. */
+export function capturePathBinding(
+  pathname: string,
+  kind: "directory" | "either",
+  { followLinks = true } = {},
+) {
+  const { binding, crossedMissing } = resolvePathBinding(
+    path.resolve(pathname),
+    kind,
+    followLinks,
+  );
+  return Object.freeze({ ...binding, crossedMissing });
 }
 
 // Owned by the configured record directory, not by a file-link destination.
@@ -453,7 +488,7 @@ export class BoundFileStore {
   }
 
   capture(): StoredConfigSnapshot {
-    const binding = configBinding(path.resolve(this.filename));
+    const { binding } = resolvePathBinding(path.resolve(this.filename));
     const target = binding.nodes.find((node) =>
       node.location === binding.target
     );

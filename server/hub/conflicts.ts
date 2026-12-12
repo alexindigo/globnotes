@@ -2,7 +2,12 @@
 import { HttpError } from "@pathfinder/pathfinder";
 import { createHash } from "node:crypto";
 import { guessType } from "../files/mimetypes.ts";
-import { readableVaultPath } from "./browser_changes.ts";
+import { inspectReadableVaultPath } from "./browser_changes.ts";
+import {
+  failInspection,
+  matchOwnership,
+  requireOwnedPath,
+} from "../vaults/roots.ts";
 import type { VaultHub } from "./hub.ts";
 import type { Conflict } from "./types.ts";
 import { type Base, checkBase, parseBase } from "./gate.ts";
@@ -126,12 +131,17 @@ export function readableConflict(
   context: ConflictContext,
   record: Conflict,
 ): boolean {
-  return !!readableVaultPath(
-    context.hub.root,
-    context.stateRoot,
-    record.path,
-  ) &&
-    !!readableVaultPath(context.hub.root, context.stateRoot, record.copyPath);
+  return [record.path, record.copyPath].every((name) =>
+    matchOwnership(
+      inspectReadableVaultPath(
+        context.hub.root,
+        context.stateRoot,
+        name,
+        context.hub.ownership,
+      ),
+      { owned: () => true, denied: () => false, unknown: failInspection },
+    )
+  );
 }
 export function listConflicts(context: ConflictContext) {
   const conflicts = context.hub.conflicts().filter((record) =>
@@ -177,8 +187,17 @@ export function readConflictVersion(
   context: ConflictContext,
   name: string,
 ): ConflictVersion {
-  const filename = readableVaultPath(context.hub.root, context.stateRoot, name);
-  if (!filename) throw new HttpError(404, "Conflict not found.");
+  const filename = requireOwnedPath(
+    inspectReadableVaultPath(
+      context.hub.root,
+      context.stateRoot,
+      name,
+      context.hub.ownership,
+    ),
+    () => {
+      throw new HttpError(404, "Conflict not found.");
+    },
+  );
   const handle = Deno.openSync(filename, { read: true });
   try {
     const info = handle.statSync();

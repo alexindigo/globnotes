@@ -29,6 +29,7 @@ import { pluginSettled } from "./helpers/plugin_ready.ts";
 import { identityHttpFixture } from "./helpers/identity_fixture.ts";
 import { signIn } from "./helpers/session_delivery.ts";
 import { createUuid } from "../shared/uuid.ts";
+import { vaultRootPolicy, VaultTopology } from "../server/vaults/roots.ts";
 
 const guard = () => {};
 async function fixture(
@@ -36,12 +37,19 @@ async function fixture(
   network: string[] | false = false,
   declaration: Record<string, unknown> = driverDeclaration,
   http = false,
+  ownership?: (
+    root: string,
+    vault: string,
+  ) => ReturnType<typeof vaultRootPolicy>,
 ) {
   let writable = true;
   const f = await hubOperationsFixture(
     {},
-    http ? { httpEverybody: "edit" } : {
-      serviceWritable: () => writable,
+    {
+      ownership,
+      ...(http
+        ? { httpEverybody: "edit" }
+        : { serviceWritable: () => writable }),
     },
   );
   const dir = `${f.config.statePath}/plugins/test-driver`;
@@ -147,6 +155,34 @@ async function fixture(
     },
   };
 }
+
+Deno.test("PR168-R3: driver key notice recognizes a physical in-vault state route", async () => {
+  const f = await fixture(
+    undefined,
+    undefined,
+    undefined,
+    false,
+    (root, vault) => {
+      const binding = (at: string) => ({ configured: at, canonical: at });
+      const topology = new VaultTopology(1, `${root}/instance`, [{
+        id: "test",
+        notes: binding(vault),
+        metadata: binding(`${root}/state`),
+      }], false);
+      return vaultRootPolicy("test", () => topology);
+    },
+  );
+  const lstat = Deno.lstatSync;
+  try {
+    assertEquals((await f.supervisor.view()).notice, null);
+    // Simulate alternate spellings without requiring a folding volume.
+    Deno.lstatSync = (at) => lstat(at === f.hub.stateRoot ? f.vault : at);
+    assert((await f.supervisor.view()).notice?.includes(f.hub.stateRoot));
+  } finally {
+    Deno.lstatSync = lstat;
+    await f.close();
+  }
+});
 
 Deno.test("driver control: a committed removal keeps its receipt after Admin access ends", () =>
   identityHttpFixture(async (identity) => {

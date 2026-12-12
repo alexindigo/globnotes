@@ -4,8 +4,16 @@ import { assert, assertEquals } from "@std/assert";
 import { VaultHub } from "../server/hub/hub.ts";
 import { testEnvironment } from "./helpers/environment.ts";
 import { done, pending, waitUntil } from "./helpers/wait.ts";
+import {
+  type VaultRootPolicy,
+  vaultRootPolicy,
+  VaultTopology,
+} from "../server/vaults/roots.ts";
 
-function fixture(stateDirectory = ".globnotes") {
+function fixture(
+  stateDirectory = ".globnotes",
+  policy?: (vault: string) => VaultRootPolicy,
+) {
   const root = Deno.makeTempDirSync();
   const vault = `${root}/vault`;
   Deno.mkdirSync(vault);
@@ -15,6 +23,7 @@ function fixture(stateDirectory = ".globnotes") {
     testServices(testEnvironment({
       GLOBNOTES__HUB_SCANINTERVAL: "3600",
     })).hub,
+    { ownership: policy?.(vault) },
   );
   const original = Deno.watchFs;
   const watches: {
@@ -64,6 +73,79 @@ function fixture(stateDirectory = ".globnotes") {
     },
   };
 }
+
+Deno.test("PR168-R4: a failed topology watch inventory retries without another revision or root event", () => {
+  let topology: VaultTopology;
+  let failInventory = false, failures = 0;
+  const f = fixture(".globnotes", (vault) => {
+    topology = new VaultTopology(1, `${vault}/.globnotes`, [{
+      id: "vault",
+      notes: { configured: vault, canonical: vault },
+      metadata: {
+        configured: `${vault}/.globnotes`,
+        canonical: `${vault}/.globnotes`,
+      },
+    }], true);
+    const policy = vaultRootPolicy("vault", () => topology);
+    return {
+      get revision() {
+        return policy.revision;
+      },
+      capture: policy.capture,
+      assert: policy.assert,
+      inspect(at, external, subtree) {
+        if (subtree && failInventory) {
+          failInventory = false;
+          failures++;
+          throw new Deno.errors.PermissionDenied("watch inventory fixture");
+        }
+        return policy.inspect(at, external, subtree);
+      },
+    };
+  });
+  try {
+    const someData = `${f.vault}/data`;
+    Deno.mkdirSync(`${someData}/child/.globnotes`, { recursive: true });
+    f.hub.start();
+    const observed = () =>
+      f.watches.toSorted((a, b) => a.path.localeCompare(b.path)).map((
+        { path, recursive, closed },
+      ) => [path, recursive, closed]);
+    assertEquals(observed(), [[f.vault, false, false], [
+      someData,
+      true,
+      false,
+    ]]);
+    topology = new VaultTopology(2, `${f.vault}/.globnotes`, [
+      {
+        id: "vault",
+        notes: { configured: f.vault, canonical: f.vault },
+        metadata: {
+          configured: `${f.vault}/.globnotes`,
+          canonical: `${f.vault}/.globnotes`,
+        },
+      },
+      {
+        id: "child",
+        notes: {
+          configured: `${someData}/child`,
+          canonical: `${someData}/child`,
+        },
+        metadata: {
+          configured: `${someData}/child/.globnotes`,
+          canonical: `${someData}/child/.globnotes`,
+        },
+      },
+    ], true);
+    failInventory = true;
+    f.hub.scanNow();
+    assertEquals(failures, 1);
+    f.hub.scanNow();
+    assertEquals(observed(), [[f.vault, false, false], [someData, true, true]]);
+  } finally {
+    f.close();
+  }
+});
 
 Deno.test("hub watcher: state writes have no covering watch or delivered events", async () => {
   const f = fixture();

@@ -21,6 +21,7 @@ import { createUuid } from "../../shared/uuid.ts";
 import type { DisplacementOffer, Versioning } from "./versioning.ts";
 import type { PeerAcknowledgement } from "./store.ts";
 import type { Peer } from "./types.ts";
+import { failInspection, matchOwnership } from "../vaults/roots.ts";
 
 /** Displaced files only: a displaced directory (an attachment folder moved
  * with its note) contributes each regular file below it, with its own
@@ -220,7 +221,14 @@ export class HubGate {
     const destinations: string[] = [];
     for (const displaced of files(displacements)) {
       if (displaced.destination) destinations.push(displaced.destination);
-      const relative = hub.relativePath(displaced.file);
+      const relative = matchOwnership<string | null>(
+        hub.inspectRelativePath(displaced.file),
+        {
+          owned: (name) => name,
+          denied: () => null,
+          unknown: failInspection,
+        },
+      );
       if (
         relative === null || seen.has(relative) ||
         !versioning.interested(relative, origin)
@@ -239,8 +247,14 @@ export class HubGate {
           path: relative,
           ...(displaced.destination
             ? {
-              newPath: hub.relativePath(displaced.destination) ??
-                displaced.destination,
+              newPath: matchOwnership(
+                hub.inspectRelativePath(displaced.destination),
+                {
+                  owned: (name) => name,
+                  denied: () => displaced.destination!,
+                  unknown: failInspection,
+                },
+              ),
             }
             : {}),
           version: bytes ? versionOf(bytes) : hub.fileState(relative)?.hash ??
@@ -258,8 +272,13 @@ export class HubGate {
     // A move followed by a derived write at its destination is one original
     // displacement, not a second version of the host's intermediate content.
     for (const destination of destinations) {
-      const relative = hub.relativePath(destination);
-      if (relative !== null) seen.add(relative);
+      matchOwnership(hub.inspectRelativePath(destination), {
+        owned: (name) => {
+          seen.add(name);
+        },
+        denied: () => {},
+        unknown: failInspection,
+      });
     }
     return offers;
   }

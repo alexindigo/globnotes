@@ -12,6 +12,7 @@
 import * as path from "@std/path";
 import { createUuid } from "../../shared/uuid.ts";
 import { within } from "./paths.ts";
+import { directoryRelative, type VaultRootPolicy } from "../vaults/roots.ts";
 
 export interface StorageEffect {
   kind: "write" | "rename" | "remove" | "mkdir";
@@ -88,7 +89,7 @@ export function withGatePass<T>(
  * external roots) need no pass; targets inside it need a live pass. */
 export class VaultEffects {
   readonly #roots: string[];
-  constructor(vaultRoot: string) {
+  constructor(vaultRoot: string, readonly ownership?: VaultRootPolicy) {
     this.#roots = [
       ...new Set([path.resolve(vaultRoot), canonicalLoose(vaultRoot)]),
     ];
@@ -98,18 +99,26 @@ export class VaultEffects {
   inVault(target: string): boolean {
     const resolved = path.resolve(target), canonical = canonicalLoose(target);
     return this.#roots.some((root) =>
-      within(root, resolved) || within(root, canonical)
+      this.#contains(root, resolved) || this.#contains(root, canonical)
     );
+  }
+  #contains(root: string, target: string): boolean {
+    return this.ownership
+      ? directoryRelative(root, target) !== null
+      : within(root, target);
   }
 
   /** A directory effect is also admitted on the route to a covered path:
    * creating a covered file's missing parents, pruning its emptied ones. */
-  #admit(target: string, directory = false): void {
-    if (!this.inVault(target)) return;
+  #admit(target: string, directory = false, subtree = false): void {
+    const inVault = this.inVault(target);
+    this.ownership?.assert(target, !inVault, subtree);
+    if (!inVault) return;
     const canonical = canonicalLoose(target);
     if (
       !active?.roots.some((root) =>
-        within(root, canonical) || (directory && within(canonical, root))
+        this.#contains(root, canonical) ||
+        (directory && this.#contains(canonical, root))
       )
     ) throw new UngatedVaultWrite(target);
   }
@@ -171,8 +180,8 @@ export class VaultEffects {
   }
   /** Move without replacing: the destination must be absent. */
   move(from: string, to: string): void {
-    this.#admit(from);
-    this.#admit(to);
+    this.#admit(from, false, true);
+    this.#admit(to, false, true);
     let occupied = false;
     try {
       Deno.lstatSync(to);
@@ -194,8 +203,8 @@ export class VaultEffects {
   }
   /** Move that replaces an existing destination file the gate checked. */
   replaceByMove(from: string, to: string): void {
-    this.#admit(from);
-    this.#admit(to);
+    this.#admit(from, false, true);
+    this.#admit(to, false, true);
     const committed = active?.capture?.([
       { kind: "move", file: from, destination: to },
       { kind: "replace", file: to },
@@ -220,6 +229,7 @@ export class VaultEffects {
   /** A new staging file in `directory` (reserved name, mode 0600). Needs no
    * pass: staging is not vault content and is never reported. */
   async stage(directory: string): Promise<{ path: string; file: Deno.FsFile }> {
+    this.ownership?.assert(directory, true);
     const staging = path.join(directory, `${STAGING_PREFIX}${createUuid()}`);
     const file = await Deno.open(staging, {
       read: true,

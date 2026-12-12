@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { LogFollower } from "../hub/follower.ts";
 import type { VaultHub } from "../hub/hub.ts";
 import type { PluginManifest } from "./manifest.ts";
-import { readGrantCovers, resolveGrantedPath } from "./lifecycle.ts";
+import { inspectReadGrant, resolveGrantedPath } from "./lifecycle.ts";
+import { requireOwnedPath } from "../vaults/roots.ts";
 import { PluginContractError } from "./contracts.ts";
 import type { PluginHost } from "./host.ts";
 import type { FollowerStatus } from "../hub/follower.ts";
@@ -13,13 +14,22 @@ export function changesAuthority(
   manifest: PluginManifest,
   hub: VaultHub,
 ): string {
-  if (!readGrantCovers(manifest, hub.root, hub.stateRoot, hub.root)) {
-    throw new PluginContractError(
-      403,
-      "changes_read_grant_required",
-      "log subscriptions require a canonical whole-vault read grant",
-    );
-  }
+  requireOwnedPath(
+    inspectReadGrant(
+      manifest,
+      hub.root,
+      hub.stateRoot,
+      hub.root,
+      hub.ownership,
+    ),
+    () => {
+      throw new PluginContractError(
+        403,
+        "changes_read_grant_required",
+        "log subscriptions require a canonical whole-vault read grant",
+      );
+    },
+  );
   const roots = manifest.capabilities.read.map((grant) =>
     resolveGrantedPath(hub.root, grant === "vault" ? hub.root : grant, [grant])
   ).sort();

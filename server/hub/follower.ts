@@ -13,6 +13,7 @@ import { anonymousPath } from "./paths.ts";
 import { driverTarget } from "./drivers/paths.ts";
 import type { VaultHub } from "./hub.ts";
 import type { PluginCursor } from "./store.ts";
+import { VaultInspectionError } from "../vaults/roots.ts";
 
 export interface CursorOwner {
   load(): PluginCursor | null;
@@ -64,7 +65,9 @@ export class LogFollower {
   constructor(private readonly options: FollowerOptions) {
     this.#clock = options.clock ?? processClock;
     // Subscribe before the first cursor/inventory read.
-    this.#unsubscribe = options.hub.subscribe(() => this.wake());
+    this.#unsubscribe = options.hub.ownership
+      ? options.hub.subscribeNamespace(() => this.wake())
+      : options.hub.subscribe(() => this.wake());
     this.#schedule(0);
   }
   get status(): FollowerStatus {
@@ -75,6 +78,9 @@ export class LogFollower {
       reset: this.#gap?.resetId ?? this.#inventory?.resetId ?? null,
       lastError: this.#error,
     };
+  }
+  get authorityKey(): string {
+    return this.#authorityKey();
   }
   wake(): void {
     if (this.#stopped) return;
@@ -110,7 +116,7 @@ export class LogFollower {
   #reason(cursor: PluginCursor | null): GapReason | null {
     if (!cursor) return "first_subscription";
     if (cursor.logId !== this.options.hub.store.logId) return "log_replaced";
-    if (cursor.authorityKey !== this.options.authorityKey) {
+    if (cursor.authorityKey !== this.#authorityKey()) {
       return "authority_changed";
     }
     if (cursor.seq > this.options.hub.sequence()) return "future_cursor";
@@ -129,7 +135,7 @@ export class LogFollower {
   ): void {
     const { hub } = this.options;
     // No await: the metadata inventory and watermark are one observation.
-    const entries = hub.store.files().map((file) => ({
+    const entries = hub.files(true).map((file) => ({
       path: file.diskPath,
       pathKey: anonymousPath(hub.store.secret, file.key),
       hash: file.hash,
@@ -160,13 +166,17 @@ export class LogFollower {
     try {
       driverTarget(this.options.hub, name);
       return true;
-    } catch {
+    } catch (error) {
+      if (error instanceof VaultInspectionError) throw error;
       return false;
     }
   }
   #authorityKey(): string {
     try {
-      return this.options.authorityKey;
+      const { authorityKey, hub } = this.options;
+      return hub.ownership
+        ? JSON.stringify([authorityKey, hub.ownership.revision])
+        : authorityKey;
     } catch (error) {
       // Unavailable/narrow canonical grants cannot keep an obsolete inventory
       // alive until their next successful delivery or expiry.
@@ -196,7 +206,8 @@ export class LogFollower {
       return checkPacket({
         ...packet,
         entries: packet.entries.filter((entry) =>
-          this.#safe(entry.path) && hub.fileState(entry.path)?.seq === entry.seq
+          this.#safe(entry.path) &&
+          hub.fileState(entry.path, true)?.seq === entry.seq
         ),
       });
     }
@@ -267,7 +278,7 @@ export class LogFollower {
           // replacements are recovered through replay after the watermark.
           if (
             !this.#safe(candidate.path) ||
-            hub.fileState(candidate.path)?.seq !== candidate.seq
+            hub.fileState(candidate.path, true)?.seq !== candidate.seq
           ) {
             snapshotOffset++;
             continue;

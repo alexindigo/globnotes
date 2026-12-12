@@ -88,24 +88,32 @@ export function isReadableNotePath(value: string): string {
 
 /** resolveInRoot for reads: isReadableNotePath instead of the stricter
  * create-time isValidNotePath; containment check identical. */
-export function resolveReadableInRoot(root: string, relPath: string): string {
+export function resolveReadableInRoot(
+  root: string,
+  relPath: string,
+  contains = isSubpath,
+): string {
   isReadableNotePath(relPath);
   const rootReal = realpathSync(root);
   const resolved = realpathSync(path.join(rootReal, relPath));
-  if (!isSubpath(rootReal, resolved)) {
+  if (!contains(rootReal, resolved)) {
     throw new Error(`'${relPath}' resolves outside the root directory`);
   }
   return resolved;
 }
 
-export function resolveInRoot(root: string, relPath: string): string {
+export function resolveInRoot(
+  root: string,
+  relPath: string,
+  contains = isSubpath,
+): string {
   /** Resolve relPath inside root and verify containment.
    * Returns the absolute, symlink-resolved path. Throws if relPath is not a
    * valid note path or if the resolved path escapes root ('..' or symlinks). */
   isValidNotePath(relPath);
   const rootReal = realpathSync(root);
   const resolved = realpathSync(path.join(rootReal, relPath));
-  if (!isSubpath(rootReal, resolved)) {
+  if (!contains(rootReal, resolved)) {
     throw new Error(`'${relPath}' resolves outside the root directory`);
   }
   return resolved;

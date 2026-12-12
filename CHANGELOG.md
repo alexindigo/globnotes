@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Prepare stable vault registration and filesystem ownership without changing
+  single-vault startup.
+
 ## v3.0.1 (2026-12-03)
 
 ### Docs

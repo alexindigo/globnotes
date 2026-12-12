@@ -72,7 +72,7 @@ export interface Indexer {
     /** Failed initial additions, never counted in done. */
     failed?: number;
   };
-  startBackgroundSync(): void;
+  startBackgroundSync(reconcile?: boolean): void;
 }
 
 export interface ServerState {

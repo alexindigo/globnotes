@@ -19,8 +19,14 @@ import { hubOperationsFixture } from "./helpers/hub_fixture.ts";
 import { pluginSettled } from "./helpers/plugin_ready.ts";
 import { done, pending, waitUntil } from "./helpers/wait.ts";
 import { ObservedClock } from "../server/observed_time.ts";
-import { LivenessClock } from "./helpers/worker_liveness.ts";
-import { readGrantCovers } from "../server/plugins/lifecycle.ts";
+import { bounded, LivenessClock } from "./helpers/worker_liveness.ts";
+import { inspectReadGrant } from "../server/plugins/lifecycle.ts";
+import {
+  unknownPath,
+  type VaultRootPolicy,
+  vaultRootPolicy,
+  VaultTopology,
+} from "../server/vaults/roots.ts";
 
 const service = `export function activate(ctx){
  const pages=[];let dispose=ctx.metadata.watch({},p=>{pages.push(p);});
@@ -32,10 +38,15 @@ const service = `export function activate(ctx){
 async function fixture(
   source = service,
   read = ["scope"],
-  options: { changeLimit?: number; clock?: ObservedClock } = {},
+  options: {
+    changeLimit?: number;
+    clock?: ObservedClock;
+    ownership?: (root: string, vault: string) => VaultRootPolicy;
+  } = {},
 ) {
   const f = await hubOperationsFixture({}, {
     changeLimit: options.changeLimit,
+    ownership: options.ownership,
   });
   Deno.mkdirSync(`${f.vault}/scope`);
   const dir = `${f.config.statePath}/plugins/meta`;
@@ -86,6 +97,119 @@ async function fixture(
     },
   };
 }
+
+Deno.test("PR168-R4: metadata watch retries an unknown grant before a queued projection turn", async () => {
+  const projectionScheduler = new LivenessClock();
+  let grantInspectable = true;
+  const f = await fixture(service, ["scope"], {
+    clock: new ObservedClock(projectionScheduler),
+    ownership(root, vault) {
+      const topology = new VaultTopology(1, `${root}/instance`, [{
+        id: "vault",
+        notes: { configured: vault, canonical: vault },
+        metadata: { configured: `${root}/state`, canonical: `${root}/state` },
+      }], false);
+      const policy = vaultRootPolicy("vault", () => topology);
+      return {
+        ...policy,
+        inspect: (at, external, subtree) =>
+          !grantInspectable && external && at === `${vault}/scope`
+            ? unknownPath
+            : policy.inspect(at, external, subtree),
+      };
+    },
+  });
+  await f.runtime.close();
+  const host = new PluginHost(
+    f.manifest,
+    f.vault,
+    () => Promise.reject(Error("unexpected RPC")),
+    1,
+    { role: "service" },
+  );
+  const scheduler = new LivenessClock();
+  let watches: MetadataWatches | undefined;
+  const attempts: Promise<unknown>[] = [];
+  const events: string[] = [];
+  const invoke = host.invoke.bind(host);
+  host.invoke = (...args: Parameters<typeof host.invoke>) => {
+    const attempt = invoke(...args);
+    if (args[4]?.prepareArgs) {
+      events.push("watch invoked");
+      attempts.push(attempt);
+    }
+    return attempt;
+  };
+  try {
+    await host.start();
+    Deno.writeTextFileSync(`${f.vault}/scope/note.md`, "# visible");
+    f.hub.scanNow();
+    await waitUntil(
+      () => {
+        // Leave the follower's next idle turn queued once its data is current.
+        if (f.projection.catchingUp) {
+          projectionScheduler.tick(projectionScheduler.time + 1, true);
+        }
+        return !f.projection.catchingUp ? done() : pending(f.projection.cursor);
+      },
+      { label: "settled watch fixture" },
+    );
+    const handler = [...host.registrations].find(([, r]) =>
+      r.kind === "command" && r.id === "pages"
+    )![0];
+    const pages = () =>
+      host.invoke(handler, []) as Promise<MetadataPage[]>;
+    grantInspectable = false;
+    watches = new MetadataWatches({
+      projection: f.projection,
+      manifest: f.manifest,
+      host,
+      current: () => true,
+      failed: () => {
+        events.push("inspection failed");
+      },
+      clock: new ObservedClock(scheduler),
+    });
+    scheduler.tick(1, true);
+    assertEquals(events, ["watch invoked"]);
+    await assertRejects(
+      () => bounded(attempts[0], "first metadata watch attempt"),
+      Error,
+      "Vault path ownership could not be inspected.",
+    );
+    assertEquals(events, ["watch invoked", "inspection failed"]);
+    assertEquals(await pages(), []);
+    grantInspectable = true;
+    events.push("grant restored");
+    scheduler.tick(5001, true);
+    assertEquals(events, [
+      "watch invoked",
+      "inspection failed",
+      "grant restored",
+      "watch invoked",
+    ]);
+    await bounded(attempts[1], "retried metadata watch attempt");
+    // The retry has already delivered without a projection wake. Now allow the
+    // queued idle replay turn, which may notify without changing any rows.
+    projectionScheduler.tick(projectionScheduler.time + 1, true);
+    assertEquals(
+      (await pages()).map((page) => ({
+        catchingUp: page.catchingUp,
+        rows: page.rows.map(({ path, status }) => [path, status]),
+        unavailable: page.unavailable,
+      })),
+      [{
+        catchingUp: false,
+        rows: [["scope/note.md", "ready"]],
+        unavailable: [],
+      }],
+    );
+  } finally {
+    watches?.stop();
+    host.stop();
+    await f.close();
+  }
+});
 Deno.test("metadata Worker: scoped get/query/watch without log declaration, current counts/pages and disposal/retirement", async () => {
   const f = await fixture();
   try {
@@ -468,7 +592,8 @@ Deno.test("metadata RPC: preparation and actual Worker post have no intervening 
         if (packet.type === "rpcResponse" && packet.ok && packet.value?.rows) {
           observed++;
           violation ||= packet.value.rows.some((row) =>
-            !readGrantCovers(f.manifest, f.vault, f.config.statePath, row.path)
+            inspectReadGrant(f.manifest, f.vault, f.config.statePath, row.path)
+              .ownershipStatus !== "owned"
           );
         }
         post(message);

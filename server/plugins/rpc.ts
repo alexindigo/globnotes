@@ -6,7 +6,13 @@
 import { state } from "../state.ts";
 import type { PluginActions } from "./actions.ts";
 import type { RpcAuthority } from "./host.ts";
-import { readGrantCovers, resolveGrantedPath } from "./lifecycle.ts";
+import { inspectReadGrant } from "./lifecycle.ts";
+import {
+  failInspection,
+  matchOwnership,
+  requireOwnedPath,
+} from "../vaults/roots.ts";
+import type { VaultRootPolicy } from "../vaults/roots.ts";
 import type { PluginManifest } from "./manifest.ts";
 import { readManagedFile } from "../notes/operations.ts";
 import type { AuxiliaryFilesystem } from "./auxiliary_fs.ts";
@@ -83,12 +89,14 @@ export interface ServiceRpcDeps {
   statePath: string;
   actions(): PluginActions | null;
   filesystem?: AuxiliaryFilesystem;
+  ownership?: VaultRootPolicy;
   metadata?: MetadataProjection;
 }
 
 interface ReadRpcDeps {
   vaultPath: string;
   statePath: string;
+  ownership?: VaultRootPolicy;
 }
 const readMethods = new Set([
   "search",
@@ -108,13 +116,23 @@ function projectedRead(
   role: "render" | "service",
 ): unknown {
   const covers = (target: string) =>
-    readGrantCovers(manifest, deps.vaultPath, deps.statePath, target);
-  const eligible = (note: string) => covers(note + ".md");
-  const check = (target: string) => {
-    if (!covers(target)) {
+    inspectReadGrant(
+      manifest,
+      deps.vaultPath,
+      deps.statePath,
+      target,
+      deps.ownership,
+    );
+  const eligible = (note: string) =>
+    matchOwnership(covers(note + ".md"), {
+      owned: () => true,
+      denied: () => false,
+      unknown: failInspection,
+    });
+  const check = (target: string) =>
+    requireOwnedPath(covers(target), () => {
       throw new Error("path is outside the plugin's declared read grants");
-    }
-  };
+    });
   switch (method) {
     case "search":
       return (state.indexer?.search(args[0] as string) ?? []).filter((entry) =>
@@ -127,15 +145,9 @@ function projectedRead(
       return state.notes.getPaths().filter(eligible);
     case "readFile":
     case "files.read": {
-      check(args[0] as string);
+      const resolved = check(args[0] as string);
       if (role === "service") {
-        return readManagedFile(
-          resolveGrantedPath(
-            deps.vaultPath,
-            args[0] as string,
-            manifest.capabilities.read,
-          ),
-        );
+        return readManagedFile(resolved);
       }
       const served = state.files.get(args[0] as string);
       return {
@@ -216,6 +228,16 @@ export function servicePluginRpc(
         return deps.filesystem.rpc(manifest, method, args, authority);
       }
       if (readMethods.has(method)) {
+        if (
+          deps.ownership && authority.disclose && authority.prepareDisclosure
+        ) {
+          const topology = deps.ownership.capture();
+          authority.disclose(authority.prepareDisclosure(() => {
+            topology.assertCurrent();
+            return projectedRead(deps, manifest, method, args, "service");
+          }));
+          return Promise.resolve(null);
+        }
         return Promise.resolve(
           projectedRead(deps, manifest, method, args, "service"),
         );

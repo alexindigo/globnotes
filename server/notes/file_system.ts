@@ -38,6 +38,14 @@ import {
 import { freeName, occupied } from "../hub/gate.ts";
 export type { StorageEffect } from "../hub/effects.ts";
 import { versionOf } from "../hub/merge.ts";
+import {
+  containsDirectoryPath,
+  directoryRelative,
+  failInspection,
+  inspectOwnership,
+  matchOwnership,
+  type VaultRootPolicy,
+} from "../vaults/roots.ts";
 
 const MARKDOWN_EXT = ".md";
 
@@ -85,6 +93,7 @@ export interface StorageProbes {
   afterRemove?(filePath: string): void;
 }
 export interface PreparedNoteUpdate {
+  ownership?: { assertCurrent(): void };
   sourcePath: string;
   targetPath: string;
   sourceFile: string;
@@ -106,6 +115,7 @@ export interface PreparedNoteUpdate {
   refs: FileRef[];
 }
 export interface PreparedNoteCreate {
+  ownership?: { assertCurrent(): void };
   path: string;
   filename: string;
   content: string;
@@ -132,7 +142,7 @@ function missingParents(filename: string): string[] {
 
 export class FileSystemNotes {
   readonly storagePath: string;
-  #scanCache: { ts: number; names: string[] } | null = null;
+  #scanCache: { ts: number; names: string[]; topology?: number } | null = null;
   #scanCacheTtl: number;
 
   /** Vault effects run only inside the hub gate (server/hub/gate.ts). */
@@ -150,6 +160,9 @@ export class FileSystemNotes {
   }
 
   private readonly probes: StorageProbes;
+  get ownership(): VaultRootPolicy | undefined {
+    return this.effects.ownership;
+  }
 
   // region public API
 
@@ -162,6 +175,7 @@ export class FileSystemNotes {
     this.#validateNotePath(path);
     const filepath = this.#pathFromPath(path);
     return {
+      ...(this.ownership && { ownership: this.ownership.capture() }),
       path,
       filename: filepath,
       content: data.content ?? "",
@@ -169,7 +183,11 @@ export class FileSystemNotes {
     };
   }
   commitCreate(prepared: PreparedNoteCreate): Note {
+    prepared.ownership?.assertCurrent();
     const path = prepared.path, filepath = prepared.filename;
+    if (this.ownership && this.#pathFromPath(path) !== filepath) {
+      throw new InvalidPathError("Note destination changed.");
+    }
     try {
       this.#mkdirParents(filepath);
       this.#writeFile(filepath, prepared.content, false);
@@ -230,7 +248,7 @@ export class FileSystemNotes {
     const oldDir = nodePath.dirname(sourceFile),
       newDir = nodePath.dirname(targetFile);
     if (renaming && (fileRefs === "move" || fileRefs === "relink")) {
-      refs = this.#scanLocalRefs(content, oldDir);
+      refs = this.#scanLocalRefs(content, oldDir, true, true);
       const oldRel = nodePath.relative(this.storagePath, oldDir).replace(
         /\\/g,
         "/",
@@ -242,16 +260,19 @@ export class FileSystemNotes {
       const predicted: Record<string, string> = {};
       const claimed = new Set<string>();
       for (const ref of refs) {
+        const source = nodePath.join(this.storagePath, ref.path);
+        const suffix = this.ownership && fileRefs === "move"
+          ? directoryRelative(oldDir, source)
+          : ref.path.startsWith(oldRel ? oldRel + "/" : "")
+          ? ref.path.slice(oldRel.length).replace(/^\//, "")
+          : null;
         if (
           fileRefs === "move" &&
           (ref.kind === "same-folder" ||
-            (ref.kind === "absolute" &&
-              ref.path.startsWith(oldRel ? oldRel + "/" : "")))
+            ref.kind === "absolute" && suffix !== null)
         ) {
           if (ref.path in predicted) continue; // Referenced more than once.
-          const sub = oldRel
-            ? ref.path.slice(oldRel.length).replace(/^\//, "")
-            : ref.path;
+          const sub = suffix ?? nodePath.relative(oldDir, source);
           let destinationPath = newRel ? newRel + "/" + sub : sub;
           if (destinationPath === ref.path) continue; // Already in place.
           // An occupied destination gets the next free "name N.ext" (never
@@ -263,8 +284,9 @@ export class FileSystemNotes {
               occupied(nodePath.join(this.storagePath, candidate)),
           );
           claimed.add(destinationPath);
-          const source = nodePath.join(this.storagePath, ref.path),
-            destination = nodePath.join(this.storagePath, destinationPath);
+          const destination = nodePath.join(this.storagePath, destinationPath);
+          this.ownership?.assert(source, false, true);
+          this.ownership?.assert(destination, false, true);
           attachments.push({
             oldPath: ref.path,
             newPath: destinationPath,
@@ -303,6 +325,7 @@ export class FileSystemNotes {
       ) content = rewriteFirstH1(content, nodePath.basename(targetPath));
     }
     return {
+      ...(this.ownership && { ownership: this.ownership.capture() }),
       sourcePath: path,
       targetPath,
       sourceFile,
@@ -363,6 +386,20 @@ export class FileSystemNotes {
         this.prepareUpdate(path, data, fileRefs),
         canPrune,
       );
+    }
+    prepared.ownership?.assertCurrent();
+    if (this.ownership) {
+      const source = this.#readablePath(prepared.sourcePath);
+      const target = prepared.renaming
+        ? this.#pathFromPath(prepared.targetPath)
+        : source;
+      if (source !== prepared.sourceFile || target !== prepared.targetFile) {
+        throw new InvalidPathError("Note destination changed.");
+      }
+      for (const item of prepared.attachments) {
+        this.ownership.assert(item.source, false, item.directory);
+        this.ownership.assert(item.destination, false, item.directory);
+      }
     }
     this.#validateReadablePath(path);
     const oldPath = path;
@@ -553,13 +590,22 @@ export class FileSystemNotes {
   ): Promise<{ path: string; content: string }[]> {
     const root = this.storagePath;
     const changes: { path: string; content: string }[] = [];
+    const topology = this.ownership?.capture();
     for await (
       const entry of walk(root, { includeDirs: false, exts: [".md"] })
     ) {
+      topology?.assertCurrent();
+      if (
+        !matchOwnership(inspectOwnership(this.ownership, entry.path), {
+          owned: () => true,
+          denied: () => false,
+          unknown: failInspection,
+        })
+      ) continue;
       let content = this.#readFile(entry.path);
       // URL spelling need not contain the raw filename (including escape case).
       const noteDir = nodePath.dirname(entry.path);
-      const refs = this.#scanLocalRefs(content, noteDir, false);
+      const refs = this.#scanLocalRefs(content, noteDir, false, true);
       let changed = false;
       const noteRel = nodePath.relative(root, noteDir).replace(/\\/g, "/");
       for (const r of refs) {
@@ -587,6 +633,7 @@ export class FileSystemNotes {
       }
       if (changed) changes.push({ path: entry.path, content });
     }
+    topology?.assertCurrent();
     return changes;
   }
 
@@ -600,6 +647,7 @@ export class FileSystemNotes {
     const written: string[] = [];
     for (const change of changes) {
       try {
+        this.ownership?.assert(change.path);
         this.#writeFile(change.path, change.content, true);
       } catch (e) {
         return {
@@ -660,6 +708,16 @@ export class FileSystemNotes {
     const notes: string[] = [];
     for (const entry of Deno.readDirSync(resolved)) {
       if (entry.name.startsWith(".")) continue;
+      if (
+        !matchOwnership(
+          inspectOwnership(this.ownership, nodePath.join(resolved, entry.name)),
+          {
+            owned: () => true,
+            denied: () => false,
+            unknown: () => false,
+          },
+        )
+      ) continue;
       if (entry.isDirectory) {
         const childPath = dirPath ? `${dirPath}/${entry.name}` : entry.name;
         folders.push({ name: entry.name, path: childPath });
@@ -684,7 +742,14 @@ export class FileSystemNotes {
 
   #pathFromPath(path: string): string {
     try {
-      return resolveInRoot(this.storagePath, path + MARKDOWN_EXT);
+      const relative = path + MARKDOWN_EXT;
+      const resolved = resolveInRoot(
+        this.storagePath,
+        relative,
+        this.ownership && containsDirectoryPath,
+      );
+      this.ownership?.assert(nodePath.join(this.storagePath, relative));
+      return resolved;
     } catch (e) {
       throw new InvalidPathError((e as Error).message);
     }
@@ -716,7 +781,13 @@ export class FileSystemNotes {
    * containment check. */
   #folderPath(path: string): string {
     try {
-      return resolveReadableInRoot(this.storagePath, path);
+      const resolved = resolveReadableInRoot(
+        this.storagePath,
+        path,
+        this.ownership && containsDirectoryPath,
+      );
+      this.ownership?.assert(nodePath.join(this.storagePath, path));
+      return resolved;
     } catch (e) {
       throw new InvalidPathError((e as Error).message);
     }
@@ -724,13 +795,21 @@ export class FileSystemNotes {
 
   #readablePath(path: string): string {
     try {
-      return resolveReadableInRoot(this.storagePath, path + MARKDOWN_EXT);
+      const relative = path + MARKDOWN_EXT;
+      const resolved = resolveReadableInRoot(
+        this.storagePath,
+        relative,
+        this.ownership && containsDirectoryPath,
+      );
+      this.ownership?.assert(nodePath.join(this.storagePath, relative));
+      return resolved;
     } catch (e) {
       throw new InvalidPathError((e as Error).message);
     }
   }
 
   #noteFromFile(path: string, filepath: string): Note {
+    this.ownership?.assert(filepath);
     logger.debug(`Reading from '${filepath}'`);
     // One read: the content and the version (raw-byte hash) describe the same bytes.
     const bytes = Deno.readFileSync(filepath);
@@ -767,11 +846,13 @@ export class FileSystemNotes {
   }
 
   #readFile(filePath: string): string {
+    this.ownership?.assert(filePath);
     logger.debug(`Reading from '${filePath}'`);
     return Deno.readTextFileSync(filePath);
   }
 
   #writeFile(filePath: string, content: string, overwrite: boolean): void {
+    this.ownership?.assert(filePath);
     logger.debug(`Writing to '${filePath}'`);
     if (overwrite) this.effects.replace(filePath, content);
     else this.effects.writeNew(filePath, content);
@@ -787,27 +868,57 @@ export class FileSystemNotes {
   /** All note filenames relative to the storage root, including hidden
    * dirs (Python `_list_all_note_filenames`; public so the indexer can
    * use it). TTL-cached; invalidated on writes. */
-  listAllNoteFilenames(): string[] {
+  listAllNoteFilenames(requireComplete = false): string[] {
     const ttl = this.#scanCacheTtl;
     const now = performance.now();
-    if (this.#scanCache !== null && now - this.#scanCache.ts < ttl) {
-      return this.#scanCache.names;
+    const ownership = this.ownership;
+    const topology = ownership?.revision;
+    if (
+      !requireComplete && this.#scanCache !== null &&
+      this.#scanCache.topology === topology &&
+      now - this.#scanCache.ts < ttl
+    ) {
+      return ownership
+        ? this.#scanCache.names.filter((name) =>
+          matchOwnership(
+            inspectOwnership(ownership, nodePath.join(this.storagePath, name)),
+            {
+              owned: () => true,
+              denied: () => false,
+              unknown: () => false,
+            },
+          )
+        )
+        : this.#scanCache.names;
     }
     const names: string[] = [];
     const root = this.storagePath;
-
+    let complete = true;
     function walkDir(dir: string): void {
       for (const entry of Deno.readDirSync(dir)) {
         const full = nodePath.join(dir, entry.name);
-        if (entry.isDirectory) {
-          walkDir(full);
-        } else if (entry.name.endsWith(MARKDOWN_EXT)) {
-          names.push(nodePath.relative(root, full));
-        }
+        matchOwnership(inspectOwnership(ownership, full), {
+          owned: () => {
+            if (entry.isDirectory) walkDir(full);
+            else if (entry.name.endsWith(MARKDOWN_EXT)) {
+              names.push(nodePath.relative(root, full));
+            }
+          },
+          denied: () => {},
+          unknown: markIncomplete,
+        });
       }
     }
-    walkDir(root);
-    this.#scanCache = { ts: now, names };
+    function markIncomplete() {
+      if (requireComplete) failInspection();
+      complete = false;
+    }
+    matchOwnership(inspectOwnership(ownership, root), {
+      owned: walkDir,
+      denied: () => {},
+      unknown: markIncomplete,
+    });
+    if (complete) this.#scanCache = { ts: now, names, topology };
     return names;
   }
 
@@ -819,6 +930,7 @@ export class FileSystemNotes {
     content: string,
     oldDir: string,
     checkExistence = true,
+    requireInspectable = false,
   ): FileRef[] {
     const refs: FileRef[] = [];
     const allMd = content.matchAll(new RegExp(LOCAL_REF_MD.source, "g"));
@@ -829,6 +941,8 @@ export class FileSystemNotes {
         refs,
         this.storagePath,
         checkExistence,
+        this.ownership,
+        requireInspectable,
       );
     }
     const allHtml = content.matchAll(
@@ -841,6 +955,8 @@ export class FileSystemNotes {
         refs,
         this.storagePath,
         checkExistence,
+        this.ownership,
+        requireInspectable,
       );
     }
     return refs;
@@ -852,12 +968,28 @@ export class FileSystemNotes {
     out: FileRef[],
     root: string,
     checkExistence: boolean,
+    ownership?: VaultRootPolicy,
+    requireInspectable = false,
   ): void {
     const oldRel = nodePath.relative(root, oldDir).replace(/\\/g, "/");
     const ref = FileSystemNotes.#localRef(url, oldRel);
     if (!ref) return;
+    if (
+      !matchOwnership(
+        inspectOwnership(ownership, nodePath.join(root, ref.path)),
+        {
+          owned: () => true,
+          denied: () => false,
+          unknown: () => requireInspectable ? failInspection() : false,
+        },
+      )
+    ) return;
     try {
-      const resolved = resolveReadableInRoot(root, ref.path);
+      const resolved = resolveReadableInRoot(
+        root,
+        ref.path,
+        ownership && containsDirectoryPath,
+      );
       if (checkExistence) Deno.statSync(resolved);
     } catch {
       return;

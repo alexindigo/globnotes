@@ -1,4 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import {
+  deniedPath,
+  directoryRelative,
+  failInspection,
+  inspectOwnership,
+  matchOwnership,
+  ownedPath,
+  type PathOwnership,
+  requireOwnedPath,
+  unknownPath,
+  VaultInspectionError,
+} from "../vaults/roots.ts";
 
 /** Async guarded operation facade — the ONLY application mutation entry
  * point. FileSystemNotes keeps its synchronous low-level methods as
@@ -61,15 +73,17 @@ import {
   readConflict,
   readConflictVersion,
 } from "../hub/conflicts.ts";
-import { readableVaultPath } from "../hub/browser_changes.ts";
+import { inspectReadableVaultPath } from "../hub/browser_changes.ts";
 import { DriverPeers, PeerRevisionConflict } from "../hub/drivers/peers.ts";
 import { type DriverImport, planImport } from "../hub/drivers/importer.ts";
 import { driverTarget } from "../hub/drivers/paths.ts";
 import type { PeerAcknowledgement } from "../hub/store.ts";
 
 type SaveResult = NonNullable<Note["saveResult"]>;
+const ROOT_FENCE = Symbol("note-operation-root-fence");
 
 interface OperationCorrelation {
+  [ROOT_FENCE]?: { assertCurrent(): void };
   viewer?: import("../auth/authority.ts").ViewerAuthority;
   peer?: string;
   causalParent?: string;
@@ -111,6 +125,10 @@ export class NoteOperations {
   get lifecycle(): PluginLifecycle {
     return this.adapters.lifecycle;
   }
+  #bindTopology(ctx: OperationOrigin): OperationOrigin {
+    const roots = this.adapters.notes.ownership;
+    return roots ? { ...ctx, [ROOT_FENCE]: roots.capture() } : ctx;
+  }
 
   #admission(ctx?: OperationOrigin, operationId?: string): void {
     if (ctx?.origin === "api") {
@@ -125,6 +143,16 @@ export class NoteOperations {
     }
     if (!lifecycle.writable()) {
       throw new AdmissionRefusal("operation_not_permitted");
+    }
+    try {
+      ctx?.[ROOT_FENCE]?.assertCurrent();
+    } catch {
+      throw new OperationError(
+        409,
+        "operation_conflict",
+        "Vault root ownership changed while this operation was pending.",
+        { operationId },
+      );
     }
   }
 
@@ -260,9 +288,11 @@ export class NoteOperations {
     operationId = createUuid(),
     onStale?: OnStale,
   ): Promise<Note> {
+    ctx = this.#bindTopology(ctx);
     this.#admission(ctx, operationId);
     this.#requesterRequired(ctx, requester, operationId);
     return await this.#lock.run(async () => {
+      this.#admission(ctx, operationId);
       const notePath = (data.path ?? "").trim();
       if (onStale && this.#exists(notePath)) {
         if (onStale === "refuse") {
@@ -410,6 +440,7 @@ export class NoteOperations {
     operationId = createUuid(),
     expect?: NoteExpectation,
   ): Promise<Note> {
+    ctx = this.#bindTopology(ctx);
     this.#admission(ctx, operationId);
     this.#requesterRequired(ctx, requester, operationId);
     return await this.#lock.run(async () => {
@@ -611,6 +642,7 @@ export class NoteOperations {
     expect?: NoteExpectation,
     base?: Base,
   ): Promise<void> {
+    ctx = this.#bindTopology(ctx);
     this.#admission(ctx, operationId);
     this.#requesterRequired(ctx, requester, operationId);
     await this.#lock.run(async () => {
@@ -688,6 +720,7 @@ export class NoteOperations {
     ctx: OperationOrigin,
   ): Promise<{ filename: string; url: string }> {
     const operationId = createUuid();
+    ctx = this.#bindTopology(ctx);
     this.#admission(ctx, operationId);
     return await this.#lock.run(async () => {
       this.#admission(ctx, operationId);
@@ -757,7 +790,9 @@ export class NoteOperations {
     ctx: OperationOrigin,
   ): Promise<void> {
     const operationId = createUuid();
+    ctx = this.#bindTopology(ctx);
     this.#admission(ctx, operationId);
+    const ownership = this.adapters.notes.ownership;
     await this.#lock.run(async () => {
       this.#admission(ctx, operationId);
       const capturedEpoch = ctx.origin === "api"
@@ -771,14 +806,17 @@ export class NoteOperations {
       this.#admission(ctx, operationId);
       if (changes.length === 0) return;
       const toNotePath = (absolute: string) => {
-        const relative = this.#vaultRelative(absolute);
-        if (relative === null) {
-          throw new Error("Reference rewrite escaped the vault");
-        }
+        const relative = requireOwnedPath(
+          this.#inspectVaultRelative(absolute),
+          () => {
+            throw new Error("Reference rewrite escaped the vault");
+          },
+        );
         return relative.slice(0, -MARKDOWN_EXT.length);
       };
       const originals = new Map<string, string>();
       for (const change of changes) {
+        ownership?.assert(change.path);
         originals.set(change.path, Deno.readTextFileSync(change.path));
       }
       const changedPaths = changes.map((c) => toNotePath(c.path));
@@ -830,6 +868,7 @@ export class NoteOperations {
         guards,
         () => {
           for (const change of changes) {
+            ownership?.assert(change.path);
             if (
               Deno.readTextFileSync(change.path) !== originals.get(change.path)
             ) {
@@ -927,6 +966,7 @@ export class NoteOperations {
     base?: Base,
     onStale: OnStale = "copy",
   ): Promise<{ path: string; version: string; saveResult: SaveResult }> {
+    ctx = this.#bindTopology(ctx);
     this.#admission(ctx, operationId);
     this.#requesterRequired(ctx, requester, operationId);
     return await this.#lock.run(async () => {
@@ -935,6 +975,7 @@ export class NoteOperations {
         ? ctx.lease.epoch
         : this.adapters.lifecycle.epoch;
       let target = requested;
+      this.adapters.notes.ownership?.assert(target.absolutePath, true);
       requester?.authorize([target.absolutePath], operationId);
       let existed = this.#fileExists(target.absolutePath);
       let beforeBytes = existed
@@ -950,7 +991,15 @@ export class NoteOperations {
           beforeBytes ? { version: versionOf(beforeBytes) } : null,
         );
         if (outcome.status !== "current") {
-          const inVault = this.adapters.hub?.relativePath(target.absolutePath);
+          const hub = this.adapters.hub;
+          const inVault = matchOwnership<string | null>(
+            hub ? hub.inspectRelativePath(target.absolutePath) : deniedPath,
+            {
+              owned: (name) => name,
+              denied: () => null,
+              unknown: failInspection,
+            },
+          );
           if (onStale === "refuse" || !inVault) {
             throw baseStale(
               inVault ?? target.absolutePath,
@@ -1044,11 +1093,20 @@ export class NoteOperations {
         path: target.absolutePath,
       }]);
       const hub = this.adapters.hub;
-      const relative = hub?.relativePath(target.absolutePath) ?? null;
+      const relative = hub
+        ? matchOwnership<string | null>(
+          hub.inspectRelativePath(target.absolutePath),
+          {
+            owned: (name) => name,
+            denied: () => null,
+            unknown: failInspection,
+          },
+        )
+        : null;
       if (conflictOf && hub && relative) {
         hub.recordConflict({
           id: createUuid(),
-          path: hub.relativePath(conflictOf),
+          path: requireOwnedPath(hub.inspectRelativePath(conflictOf)),
           copyPath: relative,
           peer: "globnotes",
           reason: "stale-base",
@@ -1078,6 +1136,7 @@ export class NoteOperations {
     ctx: OperationOrigin,
   ): Promise<ConflictReceipt> {
     const operationId = createUuid();
+    ctx = this.#bindTopology(ctx);
     this.#admission(ctx, operationId);
     this.#requesterRequired(ctx, undefined, operationId);
     const request = parseResolution(value);
@@ -1102,13 +1161,22 @@ export class NoteOperations {
       }
       assertReviewed(detail, request);
       const pair = detail;
-      const original = readableVaultPath(
-        hub.root,
-        hub.stateRoot,
-        pair.original.path,
-      )!;
-      const copy = readableVaultPath(hub.root, hub.stateRoot, pair.copy.path)!;
-      if (original === copy) throw new HttpError(404, "Conflict not found.");
+      const inspectMember = (name: string) =>
+        inspectReadableVaultPath(hub.root, hub.stateRoot, name, hub.ownership);
+      const missingMember = (): never => {
+        throw new HttpError(404, "Conflict not found.");
+      };
+      const original = requireOwnedPath(
+        inspectMember(pair.original.path),
+        missingMember,
+      );
+      const copy = requireOwnedPath(
+        inspectMember(pair.copy.path),
+        missingMember,
+      );
+      if (original === copy) {
+        throw new HttpError(404, "Conflict not found.");
+      }
       const replacing = request.action === "copy" || request.action === "merge";
       if (
         request.action === "merge" &&
@@ -1197,12 +1265,15 @@ export class NoteOperations {
           hub.scanNow([pair.original.path, pair.copy.path]);
           const fresh = readConflict(context, id);
           assertReviewed(fresh, request);
+          const stale = (): never => {
+            throw new ConflictStaleError(id);
+          };
           if (
             fresh.original.path !== pair.original.path ||
             fresh.copy.path !== pair.copy.path ||
-            readableVaultPath(hub.root, hub.stateRoot, fresh.original.path) !==
+            requireOwnedPath(inspectMember(fresh.original.path), stale) !==
               original ||
-            readableVaultPath(hub.root, hub.stateRoot, fresh.copy.path) !== copy
+            requireOwnedPath(inspectMember(fresh.copy.path), stale) !== copy
           ) throw new ConflictStaleError(id);
         },
         () => {
@@ -1327,9 +1398,13 @@ export class NoteOperations {
           {
             operationId,
             partial: {
-              completedPaths: actualEffects.map((e) =>
-                hub.relativePath(e.path)!
-              ).filter(Boolean),
+              completedPaths: actualEffects.flatMap((e) =>
+                matchOwnership(hub.inspectRelativePath(e.path), {
+                  owned: (name) => [name],
+                  denied: () => [],
+                  unknown: () => [],
+                })
+              ),
             },
           },
         );
@@ -1361,7 +1436,7 @@ export class NoteOperations {
     assertCurrent: () => void = () => {},
   ): Promise<{ path: string; status: string; copyPath?: string }[]> {
     const operationId = createUuid(),
-      ctx: OperationOrigin = { origin: "external", peer };
+      ctx = this.#bindTopology({ origin: "external", peer });
     this.#admission(ctx, operationId);
     const hub = this.adapters.hub;
     if (!hub) throw new HttpError(503, "Hub unavailable");
@@ -1572,7 +1647,7 @@ export class NoteOperations {
       }
       for (const effect of effects) {
         if (effect.kind === "mkdir") continue;
-        const relative = hub.relativePath(effect.path)!;
+        const relative = requireOwnedPath(hub.inspectRelativePath(effect.path));
         if (relative.endsWith(MARKDOWN_EXT)) {
           const notePath = relative.slice(0, -MARKDOWN_EXT.length);
           if (effect.kind === "remove") {
@@ -1672,7 +1747,17 @@ export class NoteOperations {
       );
       const completedPaths: string[] = [];
       for (const filename of changedFiles) {
-        const relative = this.#vaultRelative(filename);
+        const relative = matchOwnership<string | null>(
+          this.#inspectVaultRelative(filename),
+          {
+            owned: (name) => name,
+            denied: () => null,
+            unknown: () => {
+              reconciliationFailed = true;
+              return null;
+            },
+          },
+        );
         if (relative === null) continue;
         if (!relative.endsWith(MARKDOWN_EXT)) {
           completedPaths.push(relative);
@@ -1724,7 +1809,7 @@ export class NoteOperations {
           metadata,
         }),
       );
-      this.#syncEffects(operationId, ctx, effects);
+      this.#syncEffects(operationId, ctx, effects, true);
       throw new OperationError(
         500,
         "operation_partial",
@@ -1734,11 +1819,11 @@ export class NoteOperations {
           partial: {
             completedPaths,
             ...(failure
-              ? {
-                failedPath:
-                  this.#vaultRelative(failure.path)?.replace(/\.md$/, "") ??
-                    failure.path,
-              }
+              ? matchOwnership(this.#inspectVaultRelative(failure.path), {
+                owned: (name) => ({ failedPath: name.replace(/\.md$/, "") }),
+                denied: () => ({ failedPath: failure.path }),
+                unknown: () => ({}),
+              })
               : {}),
           },
         },
@@ -1751,6 +1836,7 @@ export class NoteOperations {
     operationId: string,
     ctx: OperationOrigin,
     effects: readonly StorageEffect[],
+    partial = false,
   ): void {
     if (!effects.length) return;
     const changedPaths = new Set<string>();
@@ -1762,7 +1848,14 @@ export class NoteOperations {
           ...(effect.oldPath ? [effect.oldPath] : []),
         ]
       ) {
-        const relative = this.#vaultRelative(filename);
+        const relative = matchOwnership<string | null>(
+          this.#inspectVaultRelative(filename),
+          {
+            owned: (name) => name,
+            denied: () => null,
+            unknown: () => partial ? null : failInspection(),
+          },
+        );
         if (relative === null || !relative.endsWith(MARKDOWN_EXT)) continue;
         changedPaths.add(relative.slice(0, -MARKDOWN_EXT.length));
       }
@@ -1774,26 +1867,50 @@ export class NoteOperations {
     }));
   }
 
-  #vaultRelative(filename: string): string | null {
-    if (this.adapters.hub) return this.adapters.hub.relativePath(filename);
+  #inspectVaultRelative(filename: string): PathOwnership {
+    if (this.adapters.hub) {
+      return this.adapters.hub.inspectRelativePath(filename);
+    }
+    const ownership = this.adapters.notes.ownership;
+    if (ownership) {
+      return matchOwnership(inspectOwnership(ownership, filename), {
+        owned: () => {
+          try {
+            const name = directoryRelative(
+              this.adapters.notes.storagePath,
+              filename,
+            );
+            return name === null
+              ? deniedPath
+              : ownedPath(name.split(path.SEPARATOR).join("/"));
+          } catch {
+            return unknownPath;
+          }
+        },
+        denied: () => deniedPath,
+        unknown: () => unknownPath,
+      });
+    }
     const relative = path.relative(this.adapters.notes.storagePath, filename)
       .replace(/\\/g, "/");
     return relative === ".." || relative.startsWith("../") ||
         path.isAbsolute(relative)
-      ? null
-      : relative;
+      ? deniedPath
+      : ownedPath(relative);
   }
 
   #exists(notePath: string): boolean {
     try {
       this.adapters.notes.get(notePath);
       return true;
-    } catch {
+    } catch (error) {
+      if (error instanceof VaultInspectionError) throw error;
       return false;
     }
   }
 
   #fileExists(filePath: string): boolean {
+    this.adapters.notes.ownership?.assert(filePath, true);
     try {
       return Deno.statSync(filePath).isFile;
     } catch {

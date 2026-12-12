@@ -55,13 +55,12 @@ export function createIdentityVaultChanges(
       root = services.root,
       stateRoot = Deno.realPathSync(services.stateRoot);
     const project = (entries: ChangeEntry[]) =>
-      entries.map((e) => browserChange(e, root, stateRoot)).filter((e) =>
-        e !== null
-      ).map((entry) => {
-        if (access.canManageVault) return entry;
-        const { peer: _peer, ...visible } = entry;
-        return visible;
-      });
+      entries.map((e) => browserChange(e, root, stateRoot, hub.ownership))
+        .filter((e) => e !== null).map((entry) => {
+          if (access.canManageVault) return entry;
+          const { peer: _peer, ...visible } = entry;
+          return visible;
+        });
     // Driver metadata is administrative; readers never read or subscribe to it.
     const drivers = access.canManageVault ? services.drivers?.() ?? null : null;
     if (
@@ -112,6 +111,13 @@ export function createIdentityVaultChanges(
             release();
           };
         });
+        if (hub.ownership) {
+          own(() =>
+            hub.subscribeNamespace((committed) => {
+              if (committed) mark("files");
+            })
+          );
+        }
         own(() => hub.subscribeConflicts(() => mark("conflicts")));
         if (drivers) own(() => drivers.subscribe(() => mark("drivers")));
         return (key) => {

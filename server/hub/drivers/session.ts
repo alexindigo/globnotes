@@ -15,6 +15,14 @@ import {
   type ExportItem,
 } from "../../plugins/driver_contract.ts";
 import type { VaultHub } from "../hub.ts";
+import {
+  failInspection,
+  matchOwnership,
+  ownedPath,
+  type PathOwnership,
+  unknownPath,
+  VaultInspectionError,
+} from "../../vaults/roots.ts";
 import { versionOf } from "../merge.ts";
 import type { ChangeEntry } from "../types.ts";
 import { exportUnits, planExport, type PlannedExport } from "./exporter.ts";
@@ -122,7 +130,12 @@ export class DriverSession {
   #full = false;
   #export = false;
   #retired = false;
-  #empty: { path: string; version: string }[] | null = null;
+  #empty:
+    | Map<string, {
+      name: string | undefined;
+      file: { path: string; version: string } | null;
+    }>
+    | null = null;
   #sameIdentity = false;
   #sameScope = false;
   #transfer: "receiving" | "sending" | null = null;
@@ -133,7 +146,7 @@ export class DriverSession {
     readonly adapters: SessionAdapters,
   ) {
     this.peers = new DriverPeers(adapters.hub.store);
-    for (const file of adapters.hub.store.files()) {
+    for (const file of adapters.hub.files()) {
       this.#names.set(this.peers.key(file.diskPath), {
         path: file.diskPath,
         batch: file.seq,
@@ -147,7 +160,12 @@ export class DriverSession {
     this.#attention();
   }
   snapshot(): DriverSessionView {
-    return structuredClone(this.#view);
+    if (!this.#retired && this.adapters.hub.ownership) this.#attention();
+    const view = structuredClone(this.#view);
+    if (view.reason === "remote_empty" && !view.attention.remoteEmpty) {
+      view.reason = null;
+    }
+    return view;
   }
   activity(): "receiving" | "sending" | null {
     return this.#retired ? null : this.#transfer;
@@ -196,23 +214,76 @@ export class DriverSession {
     this.#attention();
     this.adapters.changed();
   }
+  #ownedEmptyMappings(): string[] {
+    const keys: string[] = [];
+    if (this.#empty) {
+      const hub = this.adapters.hub;
+      for (const [key, { name, file }] of this.#empty) {
+        const result = !hub.ownership
+          ? ownedPath(name ?? "")
+          : name === undefined
+          ? unknownPath
+          : hub.inspect(name);
+        const fileResult = !file || file.path === name
+          ? result
+          : hub.inspect(file.path);
+        const include = (other: PathOwnership) =>
+          matchOwnership(other, {
+            owned: () => true,
+            denied: () => {
+              this.#empty!.delete(key);
+              return false;
+            },
+            unknown: () => false,
+          });
+        const keyOwned = include(result), fileOwned = include(fileResult);
+        if (keyOwned && fileOwned) keys.push(key);
+      }
+      if (!this.#empty.size) this.#empty = null;
+    }
+    return keys;
+  }
   #attention(): void {
+    const hub = this.adapters.hub;
     const heldRows = this.peers.files(this.instance.id).filter((row) =>
-      row.state === "held"
+      row.state === "held" &&
+      matchOwnership(this.#mappingOwnership(row.pathKey), {
+        owned: () => true,
+        denied: () => false,
+        unknown: () => false,
+      })
     );
     const held = heldRows.flatMap((row) => {
       const path = this.#names.get(row.pathKey)?.path;
       return path ? [{ path }] : [];
     }).sort((a, b) => a.path.localeCompare(b.path));
+    const issues: { path?: string; code: string; reason: string }[] = [];
+    for (const [key, issue] of this.#issues) {
+      matchOwnership(issue.path ? hub.inspect(issue.path) : ownedPath(""), {
+        owned: () => {
+          issues.push(issue);
+        },
+        denied: () => {
+          this.#issues.delete(key);
+        },
+        unknown: () => {},
+      });
+    }
+    const emptyKeys = this.#ownedEmptyMappings();
     const attention = {
       held,
-      remoteEmpty: this.#empty ? { files: this.#empty } : null,
-      issues: [...this.#issues.values()],
+      remoteEmpty: emptyKeys.length && emptyKeys.length === this.#empty?.size
+        ? {
+          files: emptyKeys.flatMap((key) => this.#empty!.get(key)?.file ?? []),
+        }
+        : null,
+      issues,
       notices: [...this.#notices],
     };
     const stamp = JSON.stringify({
       attention,
       heldRows,
+      emptyKeys,
       binding: this.peers.sync(this.instance.id).endpointEpoch,
     });
     if (stamp !== this.#attentionStamp) {
@@ -326,6 +397,14 @@ export class DriverSession {
       this.#moving(null);
     }
   }
+  #mappingOwnership(key: string): PathOwnership {
+    const { hub } = this.adapters;
+    if (!hub.ownership) return ownedPath(this.#names.get(key)?.path ?? "");
+    // Persisted peer keys are anonymous. Without a name we cannot establish
+    // ownership, so keep the mapping but do not infer absence for it.
+    const name = this.#names.get(key)?.path;
+    return name === undefined ? unknownPath : hub.inspect(name);
+  }
   async #discover(): Promise<boolean> {
     this.#blocked.clear();
     this.#readLocked = false;
@@ -333,7 +412,12 @@ export class DriverSession {
     const rows = this.peers.files(peer);
     const mode = this.#snapshot || !this.capabilities.discovery.delta ||
         rows.some((row) =>
-          row.state === "held" || row.state === "delete-pending"
+          (row.state === "held" || row.state === "delete-pending") &&
+          matchOwnership(this.#mappingOwnership(row.pathKey), {
+            owned: () => true,
+            denied: () => false,
+            unknown: () => false,
+          })
         )
       ? "snapshot"
       : "delta";
@@ -400,24 +484,51 @@ export class DriverSession {
     }
     uncertain ||= !dispositionsComplete;
     if (mode === "snapshot") {
+      const emptyKeys = this.#ownedEmptyMappings();
+      if (this.#empty && emptyKeys.length !== this.#empty.size) {
+        this.#set("active", "remote_empty");
+        return false;
+      }
+      const scopedRows = rows.filter((row) =>
+        matchOwnership(this.#mappingOwnership(row.pathKey), {
+          owned: () => true,
+          denied: () => false,
+          unknown: () => false,
+        })
+      );
       const absences = snapshotAbsences({
         complete,
         uncertain,
         sameIdentity: this.#sameIdentity,
         sameScope: this.#sameScope,
         seen,
-        known,
-      }, rows);
+        known: new Set(
+          [...known].filter((key) =>
+            matchOwnership(this.#mappingOwnership(key), {
+              owned: () => true,
+              denied: () => false,
+              unknown: () => false,
+            })
+          ),
+        ),
+      }, scopedRows);
       if (absences.remoteEmpty) {
-        this.#empty = rows.filter((row) => row.state === "synced").flatMap(
-          (row) => {
-            const file = hub.store.files().find((file) =>
-              this.peers.key(file.diskPath) === row.pathKey
-            );
-            return file && file.hash === row.version
-              ? [{ path: file.diskPath, version: file.hash }]
-              : [];
-          },
+        const files = new Map(
+          hub.files(true).map((file) => [this.peers.key(file.diskPath), file]),
+        );
+        this.#empty = new Map(
+          scopedRows.filter((row) => row.state === "synced")
+            .map(
+              (row) => {
+                const file = files.get(row.pathKey);
+                return [row.pathKey, {
+                  name: this.#names.get(row.pathKey)?.path,
+                  file: file && file.hash === row.version
+                    ? { path: file.diskPath, version: file.hash }
+                    : null,
+                }];
+              },
+            ),
         );
         this.#set("active", "remote_empty");
         return false;
@@ -432,7 +543,7 @@ export class DriverSession {
         return [{
           path: name,
           revision: null,
-          expectedVersion: hub.fileState(name)?.hash ?? null,
+          expectedVersion: hub.fileState(name, true)?.hash ?? null,
         }];
       });
       for (
@@ -451,7 +562,7 @@ export class DriverSession {
       // A confirmed missing uncertain object can be recreated, not blindly
       // replayed: the new create retains its endpoint-absent condition.
       if (complete && !uncertain) {
-        for (const row of rows) {
+        for (const row of scopedRows) {
           if (row.state === "uncertain" && !seen.has(row.pathKey)) {
             this.peers.drop(peer, row.pathKey);
           }
@@ -487,7 +598,20 @@ export class DriverSession {
       try {
         driverTarget(hub, entry.path);
       } catch (error) {
+        if (error instanceof VaultInspectionError) {
+          complete = false;
+          continue;
+        }
         this.#blocked.add(this.peers.key(entry.path));
+        // Keep retained state for a protected path discovered by the remote;
+        // its presence on the endpoint does not make it this vault's mapping.
+        if (
+          hub.ownership && !matchOwnership(hub.inspect(entry.path), {
+            owned: () => true,
+            denied: () => false,
+            unknown: failInspection,
+          })
+        ) continue;
         this.#mark(
           entry.path,
           "unsupported",
@@ -515,7 +639,7 @@ export class DriverSession {
         if (
           mapping?.revision === entry.revision &&
           mapping.state !== "uncertain" &&
-          !(mapping.state === "held" && hub.fileState(entry.path))
+          !(mapping.state === "held" && hub.fileState(entry.path, true))
         ) continue;
         if (mapping?.state === "unsupported" || mapping?.state === "excluded") {
           this.peers.drop(peer, mapping.pathKey);
@@ -552,7 +676,7 @@ export class DriverSession {
         this.#notices.add("group_split");
         await flush();
       }
-      const expectedVersion = hub.fileState(entry.path)?.hash ?? null;
+      const expectedVersion = hub.fileState(entry.path, true)?.hash ?? null;
       if (entry.state === "absent") {
         members.push({ path: entry.path, revision: null, expectedVersion });
         continue;
@@ -591,6 +715,15 @@ export class DriverSession {
         await flush();
       }
       const mapping = this.peers.file(peer, entry.path);
+      const ownership = hub.inspect(entry.path);
+      switch (ownership.ownershipStatus) {
+        case "unknown":
+          return false;
+        case "denied":
+          continue;
+        case "owned":
+          break;
+      }
       if (mapping?.state === "uncertain") {
         const hash = versionOf(result.bytes);
         if (hash === mapping.version || entry.revision === mapping.revision) {
@@ -620,14 +753,16 @@ export class DriverSession {
   }
   async #send(): Promise<void> {
     this.#assert();
+    this.#ownedEmptyMappings();
     if (this.#empty) return;
     const peer = this.instance.id,
       hub = this.adapters.hub,
       sync = this.peers.sync(peer);
+    const topology = hub.ownership?.capture();
     const considered = hub.sequence();
     const changes = hub.changesSince(sync.exportSeq);
     this.observe(changes.entries);
-    const files = hub.store.files(),
+    const files = hub.files(true),
       live = new Map(
         files.map((file) => [this.peers.key(file.diskPath), file]),
       );
@@ -642,6 +777,14 @@ export class DriverSession {
       }
     }
     for (const row of this.peers.files(peer)) {
+      if (
+        !live.has(row.pathKey) &&
+        !matchOwnership(this.#mappingOwnership(row.pathKey), {
+          owned: () => true,
+          denied: () => false,
+          unknown: () => false,
+        })
+      ) continue;
       // Imports can acknowledge different endpoint bytes without changing the
       // original hub path (a conflict copy or uncertain-send read-back). Its
       // mismatch is still an obligation even if export_seq passed that path.
@@ -666,9 +809,18 @@ export class DriverSession {
       if (this.#blocked.has(key)) continue;
       const file = live.get(key) ?? null,
         mapping = this.peers.fileByKey(peer, key);
+      const name = file?.diskPath ?? this.#names.get(key)?.path;
+      if (
+        hub.ownership &&
+        (name === undefined || !matchOwnership(hub.inspect(name), {
+          owned: () => true,
+          denied: () => false,
+          unknown: failInspection,
+        }))
+      ) continue;
       const result = planExport({
         pathKey: key,
-        path: this.#names.get(key)?.path,
+        path: name,
         file,
         mapping,
         batch,
@@ -709,6 +861,18 @@ export class DriverSession {
       const flush = async () => {
         if (!packet.length) return;
         this.#assert();
+        topology?.assertCurrent();
+        if (
+          packet.some(({ planned }) =>
+            matchOwnership(hub.inspect(planned.path), {
+              owned: () => false,
+              denied: () => true,
+              unknown: failInspection,
+            })
+          )
+        ) {
+          throw new Error("Driver export root ownership changed");
+        }
         const captured = packet;
         packet = [];
         total = 0;
@@ -888,6 +1052,7 @@ export class DriverSession {
     const assertDecision = () => {
       assertAuthority();
       this.#assert();
+      if (this.adapters.hub.ownership) this.#attention();
       if (
         input.instanceRevision !== this.instance.revision ||
         input.attentionRevision !== this.#view.attention.revision
@@ -924,32 +1089,43 @@ export class DriverSession {
     };
     try {
       if (input.action.startsWith("remote_empty")) {
-        if (!this.#empty || input.paths !== undefined) {
+        const emptyKeys = this.#ownedEmptyMappings();
+        if (!emptyKeys.length || input.paths !== undefined) {
           throw new PeerRevisionConflict();
         }
-        const members = this.#empty.map((file) => ({
-          path: file.path,
-          revision: null,
-          expectedVersion: file.version,
-        }));
-        if (input.action === "remote_empty_upload") {
-          for (const member of members) {
-            this.peers.drop(peer, this.peers.key(member.path));
-          }
-        } else {for (
+        if (emptyKeys.length !== this.#empty?.size) {
+          throw new PeerRevisionConflict();
+        }
+        const members = emptyKeys.flatMap((key) => {
+          const file = this.#empty?.get(key)?.file;
+          return file
+            ? [{
+              path: file.path,
+              revision: null,
+              expectedVersion: file.version,
+            }]
+            : [];
+        });
+        if (input.action === "remote_empty_delete") {
+          for (
             let start = 0;
             start < members.length;
             start += DRIVER_LIMITS.unitFiles
           ) {
             await apply(members.slice(start, start + DRIVER_LIMITS.unitFiles));
-          }}
-        // The fresh complete pass proved every old remote mapping absent. Locally
+          }
+        }
+        // The fresh complete pass proved the owned mappings absent. Locally
         // modified files survive the deletion choice and are recreated remotely.
-        for (const row of this.peers.files(peer)) {
-          if (row.state === "synced") this.peers.drop(peer, row.pathKey);
+        const currentKeys = new Set(this.#ownedEmptyMappings());
+        for (const key of emptyKeys) {
+          if (currentKeys.has(key)) {
+            this.peers.drop(peer, key);
+            this.#empty?.delete(key);
+          }
         }
         this.peers.setSync(peer, { ...this.peers.sync(peer), exportSeq: 0 });
-        this.#empty = null;
+        if (!this.#empty?.size) this.#empty = null;
       } else {
         const held = this.#view.attention.held.map(({ path }) => path);
         const selected = input.paths ?? held;
@@ -993,7 +1169,7 @@ export class DriverSession {
               path,
               revision: result.revision,
               bytes: result.bytes,
-              expectedVersion: hub.fileState(path)?.hash ?? null,
+              expectedVersion: hub.fileState(path, true)?.hash ?? null,
               restore: true,
             });
             bytes += result.bytes.byteLength;
