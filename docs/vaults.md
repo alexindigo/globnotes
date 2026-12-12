@@ -159,6 +159,16 @@ activation, not success of browser navigation. Registered results include
 actor may use `status` after a lost reply. Unknown IDs and another actor's IDs
 give the same 404. The current production command and endpoints are unchanged.
 
+The prepared browser controller keeps the form and original request in memory
+when a reply is lost. Reviewing the operation does not send another create or
+adopt; an explicit retry resends the original request. The controller resolves
+pending and dirty note/settings work before creating or adopting. After a
+confirmed registration it refreshes the layout, retains the old route by vault
+ID, and uses guarded navigation for the new vault if it is available. A vault
+that was registered but could not open, or that the browser could not navigate
+to, is not offered for creation again. The form and menu are not installed;
+the full picker and switcher are separate work.
+
 The separate instance identity transaction used by create-and-add binds the ACL
 of the persisted registry ID. Its journal and shared account publication must
 settle before admitting sessions. If its exact vault storage is missing, the
