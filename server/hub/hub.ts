@@ -6,6 +6,7 @@ import { config } from "../config/loader.ts";
 import { logger } from "../logger.ts";
 import type { StorageEffect } from "./effects.ts";
 import { pathKey, within } from "./paths.ts";
+import { ReservedRoots } from "./reserved_roots.ts";
 import { HubScanner, observeFile } from "./scanner.ts";
 import {
   HubStore,
@@ -21,8 +22,55 @@ import type {
 } from "./types.ts";
 
 export type Expectation = symbol;
+
+/** A recursive watch must never cover a known reserved subtree. */
+export function planDirectoryWatches(
+  root: string,
+  reserved: ReservedRoots,
+): Map<string, boolean> {
+  const planned = new Map<string, boolean>();
+  function visit(parent: string): void {
+    let entries: Deno.DirEntry[];
+    try {
+      entries = [...Deno.readDirSync(path.join(root, parent))];
+    } catch (error) {
+      if (
+        parent && (error instanceof Deno.errors.NotFound ||
+          error instanceof Deno.errors.PermissionDenied)
+      ) return;
+      throw error;
+    }
+    for (const entry of entries) {
+      if (
+        !entry.isDirectory || entry.isSymlink ||
+        (parent === "" && entry.name.startsWith("."))
+      ) {
+        continue;
+      }
+      const relative = path.join(parent, entry.name);
+      if (reserved.isReservedRelative(root, relative)) continue;
+      const recursive = !reserved.containsReservedDescendant(
+        path.join(root, relative),
+      );
+      planned.set(relative, recursive);
+      if (!recursive) visit(relative);
+    }
+  }
+  visit("");
+  return planned;
+}
+
+interface DirectoryWatch {
+  watcher: Deno.FsWatcher;
+  recursive: boolean;
+}
+
+type WatchDelay = (callback: () => void, milliseconds: number) => () => void;
+const WATCH_DEBOUNCE_MS = 300;
+
 export class VaultHub {
   readonly store: HubStore;
+  readonly reserved: ReservedRoots;
   readonly #scanner: HubScanner;
   readonly #expectations = new Map<Expectation, string[]>();
   readonly #subscribers = new Set<(entries: ChangeEntry[]) => void>();
@@ -34,9 +82,11 @@ export class VaultHub {
   readonly #stateRoot: string;
   readonly #configuredRoot: string;
   #timer?: ReturnType<typeof setInterval>;
-  #debounce?: ReturnType<typeof setTimeout>;
-  readonly #watchers = new Map<string, Deno.FsWatcher>();
-  #hints = new Set<string>();
+  #debounce?: ReturnType<typeof setTimeout> | (() => void);
+  readonly #watchDelay?: WatchDelay;
+  readonly #watchers = new Map<string, DirectoryWatch>();
+  readonly #hints = new Set<string>();
+  #watchesDirty = false;
   #started = false;
   #scanning = false;
   readonly root: string;
@@ -47,20 +97,27 @@ export class VaultHub {
     notesPath: string,
     statePath: string,
     settings: HubSettings = serviceSettings(config()).hub,
-    options: { changeLimit?: number } = {},
+    options: {
+      changeLimit?: number;
+      reservedRoots?: ReservedRoots;
+      watchDelay?: WatchDelay;
+    } = {},
   ) {
     this.#configuredRoot = path.resolve(notesPath);
     this.root = Deno.realPathSync(notesPath);
     this.#intervalMs = settings.scanIntervalMs;
+    this.#watchDelay = options.watchDelay;
     if (!(this.#intervalMs > 0) || !Number.isFinite(this.#intervalMs)) {
       throw new Error("Hub scanIntervalMs must be positive and finite");
     }
     this.#stateRoot = Deno.realPathSync(statePath);
+    this.reserved = options.reservedRoots?.withAdditional(this.#stateRoot) ??
+      ReservedRoots.fromStatePath(statePath);
     this.store = new HubStore(statePath, options);
     try {
       this.#scanner = new HubScanner(
         this.root,
-        this.#stateRoot,
+        this.reserved,
         this.store,
         (name) =>
           [...this.#expectations.values()].some((paths) =>
@@ -84,114 +141,192 @@ export class VaultHub {
   start(): void {
     if (this.#started) return;
     this.#started = true;
-    this.scanNow();
+    const result = this.scanNow();
     this.#timer = setInterval(() => this.#rescan(), this.#intervalMs);
     // Runtime event matching can open/close changed files before our filters run,
     // dropping process-owned SQLite locks. Never recursively watch the vault root:
     // top-level dot directories (especially .globnotes) must not be watched at all.
-    this.#addWatch("", false);
-    this.#syncDirectoryWatches();
+    if (!result.unknown.includes("")) this.#reconcileWatches();
   }
   stop(): void {
     this.#started = false;
     clearInterval(this.#timer);
-    clearTimeout(this.#debounce);
-    for (const watcher of this.#watchers.values()) watcher.close();
-    this.#watchers.clear();
-    this.#hints.clear();
+    this.#clearWatches();
     this.store.close();
   }
-  #addWatch(directory: string, recursive: boolean): void {
+  #clearWatches(): void {
+    this.#cancelWatchScan();
+    const watchers = [...this.#watchers.values()];
+    this.#watchers.clear();
+    this.#hints.clear();
+    this.#watchesDirty = false;
+    for (const { watcher } of watchers) watcher.close();
+  }
+  #cancelWatchScan(): void {
+    if (typeof this.#debounce === "function") this.#debounce();
+    else clearTimeout(this.#debounce);
+    this.#debounce = undefined;
+  }
+
+  #scheduleWatchScan(): void {
+    this.#cancelWatchScan();
+    const flush = () => {
+      this.#debounce = undefined;
+      const scopes = [...this.#hints];
+      this.#hints.clear();
+      this.#rescan(scopes);
+    };
+    if (this.#watchDelay) {
+      this.#debounce = this.#watchDelay(flush, WATCH_DEBOUNCE_MS);
+      return;
+    }
+    this.#debounce = setTimeout(() => {
+      flush();
+    }, WATCH_DEBOUNCE_MS);
+  }
+  #addWatch(directory: string, recursive: boolean): boolean {
     try {
       const watcher = Deno.watchFs(path.join(this.root, directory), {
         recursive,
       });
-      this.#watchers.set(directory, watcher);
+      this.#watchers.set(directory, { watcher, recursive });
       void this.#watch(directory, watcher);
+      return true;
     } catch (error) {
       logger.warning(
         `Hub watcher unavailable; periodic scans active: ${error}`,
       );
+      return false;
     }
   }
-  #syncDirectoryWatches(): void {
+  #syncDirectoryWatches(): boolean {
     try {
-      const directories = new Set(
-        [...Deno.readDirSync(this.root)]
-          .filter((entry) =>
-            entry.isDirectory && !entry.name.startsWith(".") &&
-            !within(this.#stateRoot, path.join(this.root, entry.name)) &&
-            !within(path.join(this.root, entry.name), this.#stateRoot)
-          )
-          .map((entry) => entry.name),
-      );
-      for (const [directory, watcher] of this.#watchers) {
-        if (directory && !directories.has(directory)) {
+      const planned = planDirectoryWatches(this.root, this.reserved);
+      for (const [directory, { watcher, recursive }] of this.#watchers) {
+        if (directory && planned.get(directory) !== recursive) {
           this.#watchers.delete(directory);
           watcher.close();
         }
       }
-      for (const directory of directories) {
-        if (!this.#watchers.has(directory)) this.#addWatch(directory, true);
+      let complete = true;
+      for (const [directory, recursive] of planned) {
+        if (
+          !this.#watchers.has(directory) &&
+          !this.#addWatch(directory, recursive)
+        ) {
+          complete = false;
+        }
       }
+      return complete;
     } catch (error) {
       logger.warning(
         `Hub watcher inventory failed; periodic scans active: ${error}`,
       );
+      return false;
+    }
+  }
+  #reconcileWatches(): void {
+    if (
+      !this.#watchers.has("") &&
+      !this.reserved.isReservedRelative(this.root, "")
+    ) {
+      this.#addWatch("", false);
+      this.#watchesDirty = true;
+    }
+    if (
+      this.#debounce === undefined && this.#watchesDirty &&
+      this.#syncDirectoryWatches()
+    ) {
+      this.#watchesDirty = false;
+    }
+  }
+  #affectsDirectoryWatches(watchDirectory: string, name: string): boolean {
+    if (
+      (watchDirectory === "" && !name.includes("/")) ||
+      this.#watchers.has(name)
+    ) return true;
+    try {
+      return Deno.lstatSync(path.join(this.root, name)).isDirectory;
+    } catch (error) {
+      if (
+        error instanceof Deno.errors.NotFound ||
+        error instanceof Deno.errors.NotADirectory
+      ) {
+        return false;
+      }
+      throw error;
+    }
+  }
+  #markWatchesDirty(name: string): void {
+    this.#watchesDirty = true;
+    if (!name) return;
+    // A renamed directory's old iterator can follow the stale inode. Retire
+    // that watch immediately; attach the replacement after the debounce.
+    for (const [directory, { watcher }] of this.#watchers) {
+      if (directory === name || directory.startsWith(name + "/")) {
+        this.#watchers.delete(directory);
+        watcher.close();
+      }
     }
   }
   async #watch(directory: string, watcher: Deno.FsWatcher): Promise<void> {
     try {
       for await (const event of watcher) {
-        if (!this.#started || this.#watchers.get(directory) !== watcher) break;
+        if (
+          !this.#started || this.#watchers.get(directory)?.watcher !== watcher
+        ) break;
         if (event.kind === "access") continue;
-        if (directory === "") {
-          // A removed/renamed directory may already have a replacement at the
-          // same path by this turn. Retire the old inode's watch before inventory.
-          if (["create", "remove", "rename"].includes(event.kind)) {
-            for (const absolute of event.paths) {
-              const name = this.relativePath(absolute);
-              if (!name || name.includes("/")) continue;
-              const previous = this.#watchers.get(name);
-              if (previous) {
-                this.#watchers.delete(name);
-                previous.close();
-              }
-            }
-          }
-          this.#syncDirectoryWatches();
-        }
+        const structure = ["create", "remove", "rename"].includes(event.kind);
+        let schedule = false;
         for (const absolute of event.paths) {
           const relative = this.relativePath(absolute);
-          if (
-            relative === null ||
-            within(this.#stateRoot, path.join(this.root, relative))
-          ) continue;
-          const directory = path.dirname(relative);
-          this.#hints.add(directory === "." ? "" : directory);
+          if (relative === null) continue;
+          const parent = path.dirname(relative);
+          const scope = parent === "." ? "" : parent;
+          if (this.reserved.isReservedRelative(this.root, relative)) {
+            // A reserved boundary can change coverage but cannot postpone a
+            // pending scan. If idle, the periodic scan will reconcile it.
+            if (
+              structure && relative &&
+              !this.reserved.isReservedRelative(this.root, scope)
+            ) {
+              this.#markWatchesDirty(relative);
+            }
+            continue;
+          }
+          if (structure && this.#affectsDirectoryWatches(directory, relative)) {
+            this.#markWatchesDirty(relative);
+            schedule = true;
+          }
+          if (!this.#hints.has(scope)) {
+            this.#hints.add(scope);
+            schedule = true;
+          }
         }
-        if (!this.#hints.size) continue;
-        clearTimeout(this.#debounce);
-        this.#debounce = setTimeout(() => {
-          const scopes = [...this.#hints];
-          this.#hints.clear();
-          this.#rescan(scopes);
-        }, 300);
+        if (schedule) this.#scheduleWatchScan();
       }
     } catch (error) {
       if (this.#started) {
         logger.warning(`Hub watcher failed; periodic scans active: ${error}`);
       }
     } finally {
-      if (this.#watchers.get(directory) === watcher) {
+      if (this.#watchers.get(directory)?.watcher === watcher) {
         this.#watchers.delete(directory);
+        if (this.#started && directory !== "") this.#watchesDirty = true;
         watcher.close();
       }
     }
   }
   #rescan(directories?: string[]): void {
     try {
-      this.scanNow(directories);
+      const result = this.scanNow(directories);
+      if (!this.#started) return;
+      if (result.unknown.includes("")) {
+        // The native iterator can remain open on an old inode indefinitely.
+        this.#clearWatches();
+        return;
+      }
+      this.#reconcileWatches();
     } catch (error) {
       logger.error(`Hub scan failed: ${error}`);
     }
@@ -204,6 +339,7 @@ export class VaultHub {
       const { mutations, stats, namespaceChanged } = this.#scanner.scan(
         targets,
       );
+      if (stats.unknown.includes("")) return stats;
       this.#publish(
         this.store.apply(mutations, "local", null),
         namespaceChanged,
@@ -224,6 +360,15 @@ export class VaultHub {
     this.#expectations.set(token, paths.map(pathKey));
     return token;
   }
+
+  #visiblePath(absolute: string): string | null {
+    const relative = this.relativePath(absolute);
+    return relative === null ||
+        this.reserved.isReservedRelative(this.root, relative)
+      ? null
+      : relative;
+  }
+
   record(
     token: Expectation,
     effects: readonly StorageEffect[],
@@ -241,15 +386,27 @@ export class VaultHub {
       // Fold repeated writes and rename+write to one resulting file observation.
       const mutations = new Map<string, Mutation>();
       for (const effect of effects) {
-        const relative = this.relativePath(effect.path);
-        if (relative === null) continue;
+        const relative = this.#visiblePath(effect.path);
+        const old = effect.kind === "rename" && effect.oldPath
+          ? this.#visiblePath(effect.oldPath) ?? undefined
+          : undefined;
+        if (relative === null) {
+          if (old) {
+            for (const file of this.store.files()) {
+              if (
+                file.diskPath === old || file.diskPath.startsWith(old + "/")
+              ) {
+                mutations.set(file.key, { path: file.diskPath });
+              }
+            }
+            namespaceChanged = true;
+          }
+          continue;
+        }
         if (effect.kind === "mkdir") {
           namespaceChanged = true;
           continue;
         }
-        const old = effect.oldPath
-          ? this.relativePath(effect.oldPath) ?? undefined
-          : undefined;
         if (effect.kind === "rename" && old) {
           // Directory attachment moves are represented by a single storage effect.
           const descendants = this.store.files().filter((f) =>
@@ -258,7 +415,15 @@ export class VaultHub {
           if (descendants.length) {
             for (const file of descendants) {
               const destination = relative + file.diskPath.slice(old.length);
-              const observed = observeFile(this.root, destination);
+              if (this.reserved.isReservedRelative(this.root, destination)) {
+                mutations.set(file.key, { path: file.diskPath });
+                continue;
+              }
+              const observed = observeFile(
+                this.root,
+                destination,
+                this.reserved,
+              );
               if (observed) {
                 mutations.set(pathKey(destination), {
                   path: destination,
@@ -272,7 +437,7 @@ export class VaultHub {
         }
         let file;
         try {
-          file = observeFile(this.root, relative);
+          file = observeFile(this.root, relative, this.reserved);
         } catch (error) {
           if (!(error instanceof Deno.errors.NotFound)) throw error;
         }

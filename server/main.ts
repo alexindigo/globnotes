@@ -18,6 +18,7 @@ import { FileServing } from "./files/file_serving.ts";
 import { FileSystemNotes } from "./notes/file_system.ts";
 import { NoteOperations } from "./notes/operations.ts";
 import { VaultHub } from "./hub/hub.ts";
+import { ReservedRoots } from "./hub/reserved_roots.ts";
 import { VaultEffects } from "./hub/effects.ts";
 import { HubGate } from "./hub/gate.ts";
 import { subscribeExternalFacts, subscribeIndex } from "./hub/subscribers.ts";
@@ -66,6 +67,9 @@ try {
   console.error((error as Error).message);
   Deno.exit(1);
 }
+const reservedRoots = new ReservedRoots({
+  stateRoots: [globalConfig.statePath, globalConfig.resolved.instancePath],
+});
 // One effects owner for the vault; vault effects run only inside the gate.
 const effects = new VaultEffects(globalConfig.notesPath);
 const notes = new FileSystemNotes(
@@ -73,6 +77,7 @@ const notes = new FileSystemNotes(
   {},
   services.notes,
   effects,
+  reservedRoots,
 );
 const plugins = new PluginManager(
   globalConfig.notesPath,
@@ -80,6 +85,7 @@ const plugins = new PluginManager(
   undefined,
   globalConfig.statePath,
   {
+    reservedRoots,
     // All worker roles (including legacy render replicas) go write:false
     // until initialized service ownership is available.
     renderWritable: () => state.lifecycle?.writable() ?? false,
@@ -114,12 +120,18 @@ try {
   console.error((error as Error).message);
   Deno.exit(1);
 }
+reservedRoots.refreshIdentities();
 const indexer = new Fts5Indexer(globalConfig.statePath, services.index);
-const fileServing = new FileServing(globalConfig.notesPath, effects);
+const fileServing = new FileServing(
+  globalConfig.notesPath,
+  effects,
+  reservedRoots,
+);
 const hub = new VaultHub(
   globalConfig.notesPath,
   globalConfig.statePath,
   services.hub,
+  { reservedRoots },
 );
 const gate = new HubGate({ hub, versioning: () => plugins.runtime });
 initState(globalConfig, identity, notes, indexer, fileServing, plugins, hub);
@@ -143,6 +155,7 @@ const actions = new PluginActions({
   runtime: () => plugins.runtime,
   vaultPath: globalConfig.notesPath,
   statePath: globalConfig.statePath,
+  reservedRoots,
 });
 state.version = appVersion;
 state.lifecycle = lifecycle;
@@ -165,6 +178,7 @@ state.pluginData = pluginData;
 const auxiliaryFilesystem = new AuxiliaryFilesystem({
   vaultPath: globalConfig.notesPath,
   statePath: globalConfig.statePath,
+  reservedRoots,
   operational: () => lifecycle.operational(),
   writable: () => lifecycle.writable(),
   settings: (manifest) =>
@@ -220,15 +234,17 @@ state.metadata = metadata;
 plugins.configureRuntime({
   hub,
   metadata,
+  reservedRoots,
   operational: () => lifecycle.operational(),
   writable: () => lifecycle.writable(),
   commit: (effect) => lifecycle.gate.run(effect),
   sanitizeFact: (manifest, fact) =>
-    lifecycle.applyReadGrants(manifest, fact as never),
+    lifecycle.applyReadGrants(manifest, fact as never, reservedRoots),
   changed: (domain) => lifecycle.notifyInvalidation(domain),
   rpc: servicePluginRpc({
     vaultPath: globalConfig.notesPath,
     statePath: globalConfig.statePath,
+    reservedRoots,
     actions: () => actions,
     filesystem: auxiliaryFilesystem,
     metadata,

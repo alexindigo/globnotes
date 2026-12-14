@@ -17,6 +17,56 @@ import { bootServer, type TestServer } from "./helpers/boot.ts";
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
 
+Deno.test("review round 2: HTTP file and note routes deny metadata aliases and serve ordinary aliases", async () => {
+  const server = await bootWithApp();
+  try {
+    const metadata = path.join(server.vault, ".globnotes");
+    await Deno.mkdir(metadata, { recursive: true });
+    assert((await Deno.stat(path.join(metadata, "access.json"))).isFile);
+    await Deno.writeTextFile(
+      path.join(metadata, "secret-note.md"),
+      "# Private fixture",
+    );
+    await Deno.symlink(metadata, path.join(server.vault, "alias"));
+    await Deno.writeTextFile(
+      path.join(server.vault, "ordinary.md"),
+      "# Visible note",
+    );
+    await Deno.symlink(
+      "ordinary.md",
+      path.join(server.vault, "ordinary-link.md"),
+    );
+    for (
+      const route of ["/alias/access.json", "/_/api/files/alias/access.json"]
+    ) {
+      const response = await fetch(server.baseUrl + route);
+      const body = await response.text();
+      assertEquals(
+        response.status,
+        404,
+        `${route}\n${server.logs().stderr}`,
+      );
+      assertEquals(
+        JSON.parse(body).detail,
+        "The specified file cannot be found.",
+      );
+    }
+    const hiddenNote = await fetch(
+      `${server.baseUrl}/_/api/notes/alias/secret-note`,
+    );
+    const hiddenBody = await hiddenNote.text();
+    assert([400, 404].includes(hiddenNote.status));
+    assertEquals(hiddenBody.includes("# Private fixture"), false);
+    const ordinary = await fetch(`${server.baseUrl}/ordinary-link.md?raw=1`);
+    assertEquals([ordinary.status, await ordinary.text()], [
+      200,
+      "# Visible note",
+    ]);
+  } finally {
+    await cleanup(server);
+  }
+});
+
 async function makeApp(): Promise<{ appDir: string; vault: string }> {
   const appDir = await Deno.makeTempDir({ prefix: "globnotes-app-" });
   const vault = await Deno.makeTempDir({ prefix: "globnotes-vault-" });

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-import { assert, assertEquals, assertRejects } from "@std/assert";
-import { PluginHost } from "../server/plugins/host.ts";
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
+import { PluginHost, type RpcAuthority } from "../server/plugins/host.ts";
 import { readManifest } from "../server/plugins/manifest.ts";
 import { servicePluginRpc } from "../server/plugins/rpc.ts";
-import { pluginFixture } from "./helpers/plugin_fixture.ts";
+import { pluginFixture, withPluginFixture } from "./helpers/plugin_fixture.ts";
 import { AuxiliaryFilesystem } from "../server/plugins/auxiliary_fs.ts";
 import { PluginDataStore } from "../server/plugins/data.ts";
 import {
@@ -14,7 +14,143 @@ import { assertFsCode, auxiliaryFixture } from "./helpers/auxiliary_fixture.ts";
 import { directoryNames } from "./helpers/directory_names.ts";
 import { LivenessClock } from "./helpers/worker_liveness.ts";
 import { ObservedClock } from "../server/observed_time.ts";
-import type { FsStat } from "../server/plugins/contracts.ts";
+import {
+  type ActionReceipt,
+  FsError,
+  type FsStat,
+  type OperationFact,
+} from "../server/plugins/contracts.ts";
+import { ReservedRoots } from "../server/hub/reserved_roots.ts";
+import { FileSystemNotes } from "../server/notes/file_system.ts";
+import { state } from "../server/state.ts";
+import { testEnvironment, testServices } from "./helpers/environment.ts";
+import {
+  classifyWriteTarget,
+  projectActionReceipt,
+  readGrantCovers,
+  requesterAuthority,
+} from "../server/plugins/lifecycle.ts";
+import { fixtureLifecycle, GlobalConfig } from "./helpers/config.ts";
+import { fixtureGate } from "./helpers/fixture_coordination.ts";
+
+for (
+  const grants of [
+    ["../external/.globnotes"],
+    ["../external/.globnotes", "../external"],
+    ["../external", "../external/.globnotes"],
+    ["../external/.globnotes/inner", "../external"],
+    ["../external", "../external/.globnotes/inner"],
+  ]
+) {
+  Deno.test(`review round 2: reserved external grant is denied in ${grants.join(", ")}`, async () => {
+    const fixture = await auxiliaryFixture({ read: grants });
+    try {
+      const hidden = `${fixture.root}/external/.globnotes/inner`;
+      const target = `${hidden}/private.json`;
+      await Deno.mkdir(hidden, { recursive: true });
+      await Deno.writeTextFile(target, "private fixture bytes");
+      const manifest = fixture.manifest();
+      manifest.capabilities.read = grants;
+      manifest.capabilities.write = grants;
+      const auxiliary = await fixture.call("readFile", target);
+      assertEquals({
+        auxiliary: auxiliary.error,
+        readable: readGrantCovers(
+          manifest,
+          fixture.vault,
+          fixture.statePath,
+          target,
+        ),
+      }, {
+        auxiliary: { code: "fs_denied", effect: "none" },
+        readable: false,
+      });
+      assertThrows(
+        () =>
+          classifyWriteTarget(
+            manifest,
+            fixture.vault,
+            fixture.statePath,
+            target,
+          ),
+        Error,
+        "reserved host/plugin state",
+      );
+      const ordinary = `${fixture.root}/external/ordinary.json`;
+      assertEquals(
+        readGrantCovers(manifest, fixture.vault, fixture.statePath, ordinary),
+        grants.includes("../external"),
+      );
+    } finally {
+      await fixture.close();
+    }
+  });
+}
+
+for (
+  const grants of [[".globnotes"], [".globnotes", "vault"], [
+    "vault",
+    ".globnotes",
+  ]]
+) {
+  Deno.test(`review round 3: reserved alias grant is unusable without vetoing direct access in ${grants.join(", ")}`, async (t) => {
+    const fixture = await auxiliaryFixture({ read: grants });
+    try {
+      const direct = "docs/note.md";
+      const alias = ".globnotes/note.md";
+      const externalAlias = `${fixture.root}/.globnotes/note.md`;
+      const reserved = "docs/child/.globnotes/state.md";
+      await Deno.mkdir(`${fixture.vault}/docs/child/.globnotes`, {
+        recursive: true,
+      });
+      await Deno.writeTextFile(`${fixture.vault}/${direct}`, "visible");
+      await Deno.writeTextFile(`${fixture.vault}/${reserved}`, "metadata");
+      await Deno.symlink("docs", `${fixture.vault}/.globnotes`);
+      await Deno.symlink(`${fixture.vault}/docs`, `${fixture.root}/.globnotes`);
+      const manifest = fixture.manifest();
+      manifest.capabilities.read = grants;
+      manifest.capabilities.write = grants;
+      const directAllowed = grants.includes("vault");
+      const denied = { error: { code: "fs_denied", effect: "none" } };
+      await t.step("auxiliary filesystem", async () => {
+        assertEquals(
+          await fixture.call("readFile", direct),
+          directAllowed
+            ? { value: new TextEncoder().encode("visible") }
+            : denied,
+        );
+        for (const target of [alias, externalAlias, reserved]) {
+          await assertFsCode(fixture.call("readFile", target), "fs_denied");
+        }
+      });
+      await t.step("lifecycle read and write", () => {
+        assertEquals(
+          [direct, alias, externalAlias, reserved].map((target) =>
+            readGrantCovers(manifest, fixture.vault, fixture.statePath, target)
+          ),
+          [directAllowed, false, false, false],
+        );
+        if (directAllowed) {
+          assertEquals(
+            classifyWriteTarget(
+              manifest,
+              fixture.vault,
+              fixture.statePath,
+              direct,
+            ),
+            {
+              kind: "note",
+              notePath: "docs/note",
+              absolutePath: `${fixture.vault}/${direct}`,
+            },
+          );
+        }
+      });
+    } finally {
+      await fixture.close();
+    }
+  });
+}
 
 Deno.test("backup FS: actual service Worker can await auxiliary publication", async () => {
   const fixture = await pluginFixture();
@@ -193,6 +329,263 @@ Deno.test("backup canonical root: authorized aliases, exact observations and und
     await b.close();
   }
 });
+
+for (const root of ["instance", "nested", "relocated", "alias"] as const) {
+  Deno.test(`reserved roots: auxiliary operations deny ${root} metadata`, () =>
+    withPluginFixture(async (fixture, scope) => {
+      const instance = `${fixture.root}/instance`;
+      const additionalBase = `${fixture.root}/relocated`;
+      const nested = `${fixture.vault}/child/.globnotes`;
+      for (const dir of [instance, additionalBase, nested]) {
+        Deno.mkdirSync(dir, { recursive: true });
+        Deno.writeTextFileSync(`${dir}/private.json`, "private");
+      }
+      const reservedRoots = new ReservedRoots({
+        stateRoots: [fixture.statePath, instance],
+        metadataBase: additionalBase,
+      });
+      const moved = `${fixture.root}/moved`;
+      Deno.renameSync(instance, moved);
+      Deno.mkdirSync(instance);
+      Deno.writeTextFileSync(`${instance}/private.json`, "private");
+      const alias = `${fixture.vault}/metadata-alias`;
+      Deno.symlinkSync(moved, alias);
+      const target =
+        { instance, nested, relocated: additionalBase, alias }[root];
+      const manifest = readManifest(
+        await fixture.install("metadata-test", {
+          runtime: { server: "service.js" },
+          capabilities: {
+            read: ["vault"],
+            filesystem: { read: [fixture.root], write: [fixture.root] },
+          },
+        }, { "service.js": "export function activate() {}" }),
+      );
+      const options = {
+        vaultPath: fixture.vault,
+        statePath: fixture.statePath,
+        reservedRoots,
+        operational: () => true,
+        writable: () => true,
+        settings: () => ({
+          sourceKey: "fixture",
+          codeFingerprint: "fixture",
+          values: {},
+          assertCurrent() {},
+        }),
+        commit: async <T>(effect: () => T | Promise<T>) => await effect(),
+      };
+      const filesystem = new AuxiliaryFilesystem(options);
+      const retire = fixtureGate(scope);
+      const authority: RpcAuthority = {
+        generation: "fixture",
+        role: "service",
+        pre: false,
+        current: () => true,
+        generationCurrent: () => true,
+        generationRetired: retire.promise,
+        release: Promise.resolve({ status: "settled" }),
+        source: {
+          key: "fixture",
+          codeFingerprint: "fixture",
+          revision: 0,
+          settingsRevision: 0,
+        },
+      };
+      const file = `${target}/private.json`;
+      const newFile = `${target}/new.json`;
+      const ordinary = `${fixture.vault}/.globnotes-backup/ordinary.json`;
+      Deno.mkdirSync(`${fixture.vault}/.globnotes-backup`);
+      Deno.writeTextFileSync(ordinary, "ordinary");
+      const absent = { kind: "absent" };
+      const invalidToken = "0".repeat(64);
+      try {
+        const { token } = await filesystem.rpc(
+          manifest,
+          "fs.stat",
+          [ordinary],
+          authority,
+        ) as FsStat;
+        for (
+          const [method, args] of [
+            ["stat", [file]],
+            ["realPath", [target]],
+            ["readFile", [file]],
+            ["writeFile", [newFile, new Uint8Array([1]), { expect: absent }]],
+            ["mkdir", [`${target}/new-directory`, { expect: absent }]],
+            ["remove", [file, { token: invalidToken }]],
+            ["rename", [
+              file,
+              `${ordinary}.moved`,
+              { sourceToken: invalidToken, destination: absent },
+            ]],
+            ["rename", [ordinary, newFile, {
+              sourceToken: token,
+              destination: absent,
+            }]],
+          ] as const
+        ) {
+          const error = await assertRejects(
+            () =>
+              filesystem.rpc(manifest, `fs.${method}`, [...args], authority),
+            FsError,
+            "fs_denied",
+          );
+          assertEquals([error.code, error.effect], ["fs_denied", "none"]);
+        }
+        assertEquals(directoryNames(target), ["private.json"]);
+        assertEquals(Deno.readTextFileSync(ordinary), "ordinary");
+      } finally {
+        retire.resolve();
+        await retire.promise;
+      }
+    }));
+}
+
+Deno.test("reserved roots: service listPaths projects only granted notes outside metadata", () =>
+  withPluginFixture(async (fixture, scope) => {
+    const notes = new FileSystemNotes(
+      fixture.vault,
+      {},
+      testServices(testEnvironment()).notes,
+    );
+    // Exercise result projection even when the source contains stale paths.
+    notes.getPaths =
+      () => ["child/.globnotes/private", "instance/private", "child/ordinary"];
+    const manifest = readManifest(
+      await fixture.install("list-test", {
+        runtime: { server: "service.js" },
+        capabilities: { read: ["vault"] },
+      }, { "service.js": "export function activate() {}" }),
+    );
+    const options = {
+      vaultPath: fixture.vault,
+      statePath: fixture.statePath,
+      reservedRoots: new ReservedRoots({
+        stateRoots: [fixture.statePath, `${fixture.vault}/instance`],
+      }),
+      actions: () => null,
+    };
+    const retire = fixtureGate(scope);
+    const authority: RpcAuthority = {
+      generation: "fixture",
+      role: "service",
+      pre: false,
+      current: () => true,
+      generationCurrent: () => true,
+      generationRetired: retire.promise,
+      release: Promise.resolve({ status: "settled" }),
+    };
+    const previous = state.notes;
+    state.notes = notes;
+    try {
+      const rpc = servicePluginRpc(options);
+      assertEquals(await rpc(manifest, "listPaths", [], authority), [
+        "child/ordinary",
+      ]);
+    } finally {
+      state.notes = previous;
+      retire.resolve();
+      await retire.promise;
+    }
+  }));
+
+Deno.test("reserved roots: lifecycle applies the same metadata boundary to grants, receipts and facts", () =>
+  withPluginFixture(async (fixture) => {
+    const instancePath = `${fixture.vault}/instance`;
+    const reserved = new ReservedRoots({
+      stateRoots: [fixture.statePath, instancePath],
+    });
+    const manifest = readManifest(
+      await fixture.install("lifecycle-test", {
+        runtime: { server: "service.js" },
+        capabilities: { read: ["vault"], write: ["vault"] },
+      }, { "service.js": "export function activate() {}" }),
+    );
+    const lifecycle = fixtureLifecycle(
+      new GlobalConfig(testEnvironment({
+        GLOBNOTES_GLOBNOTES_PATH: fixture.vault,
+        GLOBNOTES__METADATA_PATH: fixture.metadataBase,
+      })),
+    );
+    const requester = requesterAuthority(
+      manifest,
+      fixture.vault,
+      reserved,
+      "fixture",
+      () => true,
+    );
+    const hidden = ["child/.globnotes/private", "instance/private"];
+    const visible = "child/.globnotes-backup/ordinary.json";
+    assertEquals(
+      classifyWriteTarget(manifest, fixture.vault, reserved, visible),
+      {
+        kind: "file",
+        absolutePath: `${fixture.vault}/${visible}`,
+        requestedPath: visible,
+      },
+    );
+    assertEquals(requester.resolve(visible), `${fixture.vault}/${visible}`);
+    for (const target of hidden) {
+      assertEquals(
+        readGrantCovers(manifest, fixture.vault, reserved, `${target}.md`),
+        false,
+      );
+      assertThrows(
+        () =>
+          classifyWriteTarget(
+            manifest,
+            fixture.vault,
+            reserved,
+            `${target}.md`,
+          ),
+        Error,
+        "reserved host/plugin state is writable only through its owned data/settings service",
+      );
+      assertThrows(
+        () => requester.resolve(`${target}.md`),
+        Error,
+        "reserved state",
+      );
+      const receipt: ActionReceipt = {
+        requestId: "receipt",
+        status: "completed",
+        result: {
+          path: target,
+          content: "private",
+          title: "private",
+          version: "private",
+          movedFiles: [{ oldPath: `${target}.json`, newPath: visible }],
+        },
+      };
+      assertEquals(
+        projectActionReceipt(manifest, fixture.vault, reserved, receipt),
+        {
+          requestId: "receipt",
+          status: "completed",
+          result: { path: target, contentAvailable: false, movedFiles: [] },
+        },
+      );
+      const fact: OperationFact = {
+        operationId: "fact",
+        action: "save",
+        origin: "api",
+        timestamp: "2026-12-13T00:00:00Z",
+        after: { path: target, content: "private", contentAvailable: true },
+        changedPaths: [target, "child/ordinary"],
+        metadata: {
+          path: `${target}.md`,
+          effects: [{ kind: "write", path: visible }],
+        },
+      };
+      assertEquals(lifecycle.applyReadGrants(manifest, fact, reserved), {
+        ...fact,
+        after: { path: target, content: undefined, contentAvailable: false },
+        changedPaths: ["child/ordinary"],
+        metadata: { effects: [{ kind: "write", path: visible }] },
+      });
+    }
+  }));
 
 Deno.test("backup FS: post-hook completion has no self-release deadlock; pre-hook mutations denied", async () => {
   const b = await auxiliaryFixture();

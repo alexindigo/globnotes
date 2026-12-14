@@ -13,12 +13,15 @@ import {
   testEnvironment,
 } from "./helpers/environment.ts";
 
-function fixture(env: FixtureEnvironment = testEnvironment()) {
+function fixture(
+  env: FixtureEnvironment = testEnvironment(),
+  externalState = false,
+) {
   const root = Deno.makeTempDirSync();
   Deno.mkdirSync(`${root}/vault`);
   const hub = new VaultHub(
     `${root}/vault`,
-    testMetadata(`${root}/vault/.globnotes`),
+    testMetadata(externalState ? `${root}/state` : `${root}/vault/.globnotes`),
     testServices(env).hub,
   );
   const batches: ChangeEntry[][] = [];
@@ -143,6 +146,120 @@ Deno.test("hub scanner: equal size+mtime coalesces writes; either changed stat h
     f.close();
   }
 });
+
+Deno.test("reserved roots: scanner never traverses or hashes nested metadata", () => {
+  const f = fixture();
+  const files = [
+    "child/.globnotes/driver-secrets.sqlite",
+    "other/.GLOBNOTES/hub.sqlite",
+    "child/note.md",
+    "child/.obsidian/app.json",
+    "other/.globnotes-backup/readme.md",
+  ];
+  const directories: string[] = [];
+  const restore = observeDirectoryReads({
+    beforeRead: (name) => directories.push(String(name)),
+  });
+  try {
+    for (const name of files) {
+      Deno.mkdirSync(`${f.vault}/${name.slice(0, name.lastIndexOf("/"))}`, {
+        recursive: true,
+      });
+      Deno.writeTextFileSync(`${f.vault}/${name}`, name);
+    }
+    const { hashed, files: count } = f.hub.scanNow();
+    assertEquals({
+      hashed,
+      count,
+      inventory: f.hub.store.files().map((file) => file.diskPath).sort(),
+      metadataReads: directories.filter((name) =>
+        name.endsWith("/.globnotes") || name.endsWith("/.GLOBNOTES")
+      ),
+    }, {
+      hashed: 3,
+      count: 3,
+      inventory: files.slice(2).sort(),
+      metadataReads: [],
+    });
+  } finally {
+    restore();
+    f.close();
+  }
+});
+
+for (const outage of ["replaced", "missing", "mid-scan"] as const) {
+  Deno.test(`reserved roots: scanner preserves inventory when vault root is ${outage}`, () => {
+    const f = fixture(testEnvironment(), true);
+    const displaced = `${f.root}/displaced`;
+    let restoreRead = () => {};
+    let displacedRoot = false;
+    function displaceRoot() {
+      Deno.renameSync(f.vault, displaced);
+      displacedRoot = true;
+      if (outage !== "missing") Deno.mkdirSync(f.vault);
+    }
+    try {
+      Deno.writeTextFileSync(`${f.vault}/known.md`, "known");
+      f.hub.scanNow();
+      const inventory = f.hub.store.files();
+      const sequence = f.hub.sequence();
+      assertEquals(inventory.map((file) => file.diskPath), ["known.md"]);
+      if (outage === "mid-scan") {
+        Deno.removeSync(`${f.vault}/known.md`);
+        Deno.mkdirSync(`${f.vault}/trigger`);
+        restoreRead = observeDirectoryReads({
+          onEntry() {
+            if (!displacedRoot) displaceRoot();
+          },
+        });
+      } else displaceRoot();
+      const stats = f.hub.scanNow();
+      assertEquals(displacedRoot, true);
+      assertEquals({
+        unknown: stats.unknown,
+        sequence: f.hub.sequence(),
+        inventory: f.hub.store.files(),
+        publications: f.batches.flat().map((entry) => entry.kind),
+      }, {
+        unknown: [""],
+        sequence,
+        inventory,
+        publications: ["created"],
+      });
+    } finally {
+      restoreRead();
+      f.close();
+    }
+  });
+}
+
+for (const ErrorType of [Deno.errors.NotFound, Deno.errors.PermissionDenied]) {
+  Deno.test(`reserved roots: ${ErrorType.name} opening the root is an unknown scan`, () => {
+    const f = fixture(testEnvironment(), true);
+    let restoreRead = () => {};
+    try {
+      Deno.writeTextFileSync(`${f.vault}/known.md`, "known");
+      f.hub.scanNow();
+      const inventory = f.hub.store.files();
+      let triedRoot = false;
+      restoreRead = observeDirectoryReads({
+        beforeRead(name) {
+          if (name === f.vault) {
+            triedRoot = true;
+            throw new ErrorType("root enumeration fault");
+          }
+        },
+      });
+      assertEquals(f.hub.scanNow().unknown, [""]);
+      assertEquals(triedRoot, true);
+      assertEquals(f.hub.store.files(), inventory);
+      assertEquals(f.batches.flat().map((entry) => entry.kind), ["created"]);
+    } finally {
+      restoreRead();
+      f.close();
+    }
+  });
+}
 Deno.test("hub scanner: unreadable subtree is unknown, readable sibling still changes", () => {
   const f = fixture();
   let unlock = () => {};
@@ -428,6 +545,46 @@ Deno.test("hub scanner: expect preserves unknown subtrees and excludes state and
     assertEquals(f.hub.fileState("locked/keep.md"), null);
   } finally {
     unlock();
+    f.close();
+  }
+});
+
+Deno.test("review round 2: crossing the reserved boundary only publishes visible rename halves", () => {
+  const f = fixture();
+  try {
+    const state = `${f.vault}/.globnotes`;
+    Deno.mkdirSync(`${f.vault}/folder`);
+    Deno.writeTextFileSync(`${f.vault}/old.md`, "move into metadata");
+    Deno.writeTextFileSync(`${f.vault}/folder/child.md`, "move whole folder");
+    Deno.writeTextFileSync(`${state}/incoming.md`, "move out of metadata");
+    f.hub.scanNow();
+    const pairs = [
+      [`${f.vault}/old.md`, `${state}/old.md`],
+      [`${f.vault}/folder`, `${state}/folder`],
+      [`${state}/incoming.md`, `${f.vault}/new.md`],
+      [`${state}/old.md`, `${state}/internal.md`],
+    ];
+    const token = f.hub.expect(pairs.flat());
+    for (const [source, target] of pairs) Deno.renameSync(source, target);
+    f.hub.record(
+      token,
+      pairs.map(([oldPath, path]) => ({ kind: "rename", path, oldPath })),
+      "api",
+    );
+    assertEquals(
+      f.batches.at(-1)?.map(({ kind, path, oldPath }) => [kind, path, oldPath]),
+      [
+        ["deleted", "old.md", null],
+        ["deleted", "folder/child.md", null],
+        ["created", "new.md", null],
+      ],
+    );
+    assertEquals(f.hub.store.files().map((file) => file.diskPath), ["new.md"]);
+    assertEquals(
+      Deno.readTextFileSync(`${state}/folder/child.md`),
+      "move whole folder",
+    );
+  } finally {
     f.close();
   }
 });

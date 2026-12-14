@@ -126,12 +126,17 @@ export function readableConflict(
   context: ConflictContext,
   record: Conflict,
 ): boolean {
+  const reserved = context.hub.reserved.withAdditional(context.stateRoot);
   return !!readableVaultPath(
     context.hub.root,
-    context.stateRoot,
+    reserved,
     record.path,
   ) &&
-    !!readableVaultPath(context.hub.root, context.stateRoot, record.copyPath);
+    !!readableVaultPath(
+      context.hub.root,
+      reserved,
+      record.copyPath,
+    );
 }
 export function listConflicts(context: ConflictContext) {
   const conflicts = context.hub.conflicts().filter((record) =>
@@ -177,7 +182,11 @@ export function readConflictVersion(
   context: ConflictContext,
   name: string,
 ): ConflictVersion {
-  const filename = readableVaultPath(context.hub.root, context.stateRoot, name);
+  const filename = readableVaultPath(
+    context.hub.root,
+    context.hub.reserved.withAdditional(context.stateRoot),
+    name,
+  );
   if (!filename) throw new HttpError(404, "Conflict not found.");
   const handle = Deno.openSync(filename, { read: true });
   try {

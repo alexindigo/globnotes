@@ -5,6 +5,11 @@ import * as path from "@std/path";
 import { type StorageEffect, VaultEffects } from "../hub/effects.ts";
 import { HubGate } from "../hub/gate.ts";
 import {
+  hasReservedRequestedSegment,
+  hasReservedSegment,
+  ReservedRoots,
+} from "../hub/reserved_roots.ts";
+import {
   AUXILIARY_MUTATIONS,
   FS_LIMITS,
   type FsEffect,
@@ -28,6 +33,7 @@ export interface FsSettingsLease {
 export interface AuxiliaryFsAdapters {
   vaultPath: string;
   statePath: string;
+  reservedRoots?: ReservedRoots;
   operational(): boolean;
   writable(): boolean;
   settings(manifest: PluginManifest): FsSettingsLease;
@@ -55,6 +61,19 @@ interface Binding {
   invalidTraversal: boolean;
   directoryRequired: boolean;
 }
+interface GrantBinding {
+  configured: string;
+  root: Binding;
+}
+
+function observedNodes(binding: Binding) {
+  return binding.nodes.map(({ location, dev, ino }) => ({
+    path: location,
+    dev: dev ?? null,
+    ino: ino ?? null,
+  }));
+}
+
 interface Observation {
   stat: FsStat | null;
   binding: Binding;
@@ -267,9 +286,13 @@ export class AuxiliaryFilesystem {
   >();
   readonly #effects: VaultEffects;
   readonly #gate: HubGate;
+  readonly #reserved: ReservedRoots;
   constructor(private readonly adapters: AuxiliaryFsAdapters) {
     this.#effects = adapters.effects ?? new VaultEffects(adapters.vaultPath);
     this.#gate = adapters.gate ?? new HubGate();
+    this.#reserved =
+      adapters.reservedRoots?.withAdditional(adapters.statePath) ??
+        ReservedRoots.fromStatePath(adapters.statePath);
   }
 
   rpc(
@@ -401,8 +424,8 @@ export class AuxiliaryFilesystem {
     }
     const rooted = (target: string) =>
       path.isAbsolute(target) ? target : vault.canonical + "/" + target;
-    const grants = (kind: "read" | "write"): Binding[] =>
-      (manifest.capabilities.filesystem?.[kind] ?? []).flatMap(
+    const grants = (kind: "read" | "write"): (GrantBinding | null)[] =>
+      (manifest.capabilities.filesystem?.[kind] ?? []).map(
         (grant: FilesystemGrant) => {
           let value: string;
           if (typeof grant === "string") {
@@ -411,16 +434,28 @@ export class AuxiliaryFilesystem {
             const setting = lease.values[grant.settings.page]
               ?.[grant.settings.key];
             if (typeof setting !== "string") throw new FsError("fs_denied");
-            if (setting === "") return [];
+            if (setting === "") return null;
             value = setting;
           }
-          const binding = resolveBinding(rooted(validPath(value)));
-          if (binding.invalidTraversal) throw new FsError("fs_denied");
-          if (binding.canonical === "/") throw new FsError("fs_denied");
-          return [binding];
+          const configured = rooted(validPath(value));
+          if (this.#reserved.isReservedName(path.basename(configured))) {
+            return null;
+          }
+          const root = resolveBinding(configured);
+          if (
+            this.#reserved.isReservedGrantRoot(
+              configured,
+              root.canonical,
+              observedNodes(root),
+            )
+          ) return null;
+          if (root.invalidTraversal || root.canonical === "/") {
+            throw new FsError("fs_denied");
+          }
+          return { configured, root };
         },
       );
-    let roots: Binding[];
+    let roots: (GrantBinding | null)[];
     try {
       roots = grants(mutating ? "write" : "read");
     } catch (error) {
@@ -432,21 +467,50 @@ export class AuxiliaryFilesystem {
     }
     const witnesses = new Set<number>();
     const observe = (target: string): Observation => {
+      if (
+        hasReservedSegment(target, this.adapters.vaultPath) ||
+        hasReservedSegment(target, vault.canonical)
+      ) throw new FsError("fs_denied");
       const binding = resolveBinding(rooted(target));
-      const candidates = roots.map((root, index) => ({ root, index })).filter((
-        { root },
-      ) => inside(root.canonical, binding.canonical)).sort((a, b) =>
-        Number(b.root.canonical === vault.canonical) -
-          Number(a.root.canonical === vault.canonical) ||
-        a.root.nodes.length - b.root.nodes.length
-      );
-      if (!candidates.length || inside(state.canonical, binding.canonical)) {
+      const candidates = roots.flatMap((grant, index) =>
+        grant ? [{ ...grant, index }] : []
+      )
+        .filter((
+          { root },
+        ) => inside(root.canonical, binding.canonical)).sort((a, b) =>
+          Number(b.root.canonical === vault.canonical) -
+            Number(a.root.canonical === vault.canonical) ||
+          a.root.nodes.length - b.root.nodes.length
+        );
+      const candidate = candidates[0];
+      if (!candidate) throw new FsError("fs_denied");
+      const root = candidate.root;
+      if (
+        hasReservedRequestedSegment(target, [
+          this.adapters.vaultPath,
+          vault.canonical,
+          ...candidates.flatMap((
+            { configured, root },
+          ) => [configured, root.canonical]),
+        ]) ||
+        candidates.some(({ configured, root }) =>
+          hasReservedSegment(binding.canonical, root.canonical) ||
+          binding.nodes.some(({ location }) =>
+            hasReservedSegment(location, configured) ||
+            hasReservedSegment(location, root.canonical)
+          )
+        ) ||
+        this.#reserved.isReservedAbsolute(
+          binding.canonical,
+          observedNodes(binding),
+          vault.canonical,
+        )
+      ) {
         throw new FsError("fs_denied");
       }
-      witnesses.add(candidates[0].index);
+      witnesses.add(candidate.index);
       // The selected grant's root spelling can itself require a directory;
       // addressing its canonical name cannot erase that root constraint.
-      const root = candidates[0].root;
       const directoryRequired = binding.directoryRequired ||
         (binding.canonical === root.canonical && root.directoryRequired);
       if (binding.invalidTraversal) {

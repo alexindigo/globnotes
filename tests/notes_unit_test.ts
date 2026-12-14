@@ -8,9 +8,14 @@
  */
 
 import { currentBase } from "./helpers/storage.ts";
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertThrows } from "@std/assert";
 import * as path from "@std/path";
-import { NoteExistsError, NoteNotFoundError } from "../server/notes/models.ts";
+import {
+  InvalidPathError,
+  NoteExistsError,
+  NoteNotFoundError,
+} from "../server/notes/models.ts";
+import { directoryNames } from "./helpers/directory_names.ts";
 import {
   awaitIndexReady,
   setupState,
@@ -388,6 +393,26 @@ Deno.test("rewrite_refs updates referencing notes", () =>
     assert(other.content?.includes("cooking/soup.png"));
   }));
 
+Deno.test("reserved roots: reference rewriting leaves top-level and nested metadata untouched", () =>
+  withState(async ({ notes, vault }) => {
+    const paths = [
+      ".globnotes/plugins/readme.md",
+      "child/.globnotes/readme.md",
+      "child/other.md",
+    ];
+    const before = "![picture](/old.png)";
+    for (const name of paths) {
+      const file = path.join(vault, name);
+      Deno.mkdirSync(path.dirname(file), { recursive: true });
+      Deno.writeTextFileSync(file, before);
+    }
+    await notes.rewriteRefs("old.png", "new.png");
+    assertEquals(
+      paths.map((name) => Deno.readTextFileSync(path.join(vault, name))),
+      [before, before, "![picture](../new.png)"],
+    );
+  }));
+
 Deno.test("rename is mechanism only: wikilinks untouched", () =>
   withState(({ notes }) => {
     notes.create({
@@ -573,4 +598,76 @@ Deno.test("rename strategy: move never overwrites; taken names get macOS-style f
       notes.previewRename("b/note", "c/note").map((ref) => ref.path).sort(),
       ["b/doc 1.pdf", "b/img 2.png", "b/img 2.png"],
     );
+  }));
+
+for (const phase of ["preparation", "commit"] as const) {
+  Deno.test(`review round 3: note move rejects a directory attachment containing metadata at ${phase}`, () =>
+    withState(({ notes, vault }) => {
+      const assets = path.join(vault, "source", "assets");
+      const metadata = path.join(assets, ".globnotes");
+      const destination = path.join(vault, "destination");
+      Deno.mkdirSync(assets, { recursive: true });
+      Deno.mkdirSync(destination);
+      Deno.writeTextFileSync(path.join(vault, "source", "image.png"), "image");
+      const content = "![image](image.png) and [assets](assets)";
+      notes.create({ path: "source/note", content });
+      const prepare = () =>
+        notes.prepareUpdate(
+          "source/note",
+          { newPath: "destination/note" },
+          "move",
+        );
+      const prepared = phase === "commit" ? prepare() : undefined;
+      Deno.mkdirSync(metadata);
+      Deno.writeTextFileSync(path.join(metadata, "fixture.json"), "metadata");
+      assertThrows(
+        () => prepared ? notes.commitUpdate(prepared) : prepare(),
+        InvalidPathError,
+        "Cannot move a directory attachment containing reserved vault data.",
+      );
+      assertEquals(notes.get("source/note").content, content);
+      assertEquals(directoryNames(path.join(vault, "source")), [
+        "assets",
+        "image.png",
+        "note.md",
+      ]);
+      assertEquals(directoryNames(destination), []);
+      assertEquals(
+        Deno.readTextFileSync(path.join(metadata, "fixture.json")),
+        "metadata",
+      );
+    }));
+}
+
+Deno.test("review round 4: moving a directory attachment symlink leaves its target metadata in place", () =>
+  withState(({ notes, vault }) => {
+    const shared = path.join(vault, "shared");
+    const metadata = path.join(shared, ".globnotes", "fixture.json");
+    const source = path.join(vault, "source");
+    const destination = path.join(vault, "destination");
+    Deno.mkdirSync(path.dirname(metadata), { recursive: true });
+    Deno.mkdirSync(source);
+    Deno.writeTextFileSync(metadata, "metadata");
+    Deno.writeTextFileSync(path.join(source, "keep.txt"), "stays in source");
+    Deno.symlinkSync(shared, path.join(source, "assets"));
+    const content = "[assets](assets)";
+    notes.create({ path: "source/note", content });
+    const prepared = notes.prepareUpdate(
+      "source/note",
+      { newPath: "destination/note" },
+      "move",
+    );
+    assertEquals(
+      prepared.attachments.map((
+        { oldPath, directory },
+      ) => [oldPath, directory]),
+      [
+        ["source/assets", true],
+      ],
+    );
+    assertEquals(notes.commitUpdate(prepared).content, "[assets](./assets)");
+    assertEquals(directoryNames(source), ["keep.txt"]);
+    assertEquals(directoryNames(destination), ["assets", "note.md"]);
+    assertEquals(Deno.readLinkSync(path.join(destination, "assets")), shared);
+    assertEquals(Deno.readTextFileSync(metadata), "metadata");
   }));

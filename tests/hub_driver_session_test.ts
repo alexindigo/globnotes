@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-import { assert, assertEquals, assertRejects } from "@std/assert";
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
+import { driverTarget } from "../server/hub/drivers/paths.ts";
 import type {
   DiscoverRequest,
   DiscoveryPage,
@@ -149,6 +150,24 @@ async function sessionFixture() {
 function disk(f: Awaited<ReturnType<typeof sessionFixture>>, path: string) {
   return Deno.readTextFileSync(`${f.vault}/${path}`);
 }
+
+Deno.test("reserved roots: driver denies metadata but accepts ordinary dotfiles", async () => {
+  const f = await hubOperationsFixture();
+  try {
+    assertEquals(
+      driverTarget(f.hub, "child/.obsidian/app.json"),
+      `${f.hub.root}/child/.obsidian/app.json`,
+    );
+    for (
+      const name of [
+        "child/.globnotes/access.json",
+        "child/.GLOBNOTES/x",
+      ]
+    ) assertThrows(() => driverTarget(f.hub, name), TypeError, "invalid_path");
+  } finally {
+    await f.close();
+  }
+});
 
 Deno.test("driver session: only real file movement emits activity, coalesced across a multi-file cycle", async () => {
   const f = await sessionFixture();

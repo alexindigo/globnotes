@@ -18,6 +18,7 @@ import type { NoteOperations } from "../notes/operations.ts";
 import type { PluginRuntime } from "./runtime.ts";
 import type { ReleaseOutcome } from "./execution_context.ts";
 import { parseBase, parseOnStale } from "../hub/gate.ts";
+import type { ReservedRoots } from "../hub/reserved_roots.ts";
 import { baseRequired } from "./errors.ts";
 
 /** Actions a plugin may request (the writer registry in
@@ -35,6 +36,7 @@ export interface ActionAdapters {
   runtime(): PluginRuntime | null;
   vaultPath: string;
   statePath: string;
+  reservedRoots?: ReservedRoots;
   limits?: { receipts?: number; causalDepth?: number };
 }
 
@@ -111,7 +113,7 @@ export class PluginActions {
     const authority = requesterAuthority(
       manifest,
       this.#adapters.vaultPath,
-      this.#adapters.statePath,
+      this.#adapters.reservedRoots ?? this.#adapters.statePath,
       ctx.generation,
       ctx.current,
       ctx.viewer,
@@ -145,7 +147,7 @@ export class PluginActions {
       classifyWriteTarget(
         manifest,
         this.#adapters.vaultPath,
-        this.#adapters.statePath,
+        this.#adapters.reservedRoots ?? this.#adapters.statePath,
         input.path as string,
       );
     } else {
@@ -268,7 +270,7 @@ export class PluginActions {
       const requester = requesterAuthority(
         manifest,
         this.#adapters.vaultPath,
-        this.#adapters.statePath,
+        this.#adapters.reservedRoots ?? this.#adapters.statePath,
         ctx.generation,
         ctx.current,
         ctx.viewer,
@@ -309,7 +311,7 @@ export class PluginActions {
         const target = classifyWriteTarget(
           manifest,
           this.#adapters.vaultPath,
-          this.#adapters.statePath,
+          this.#adapters.reservedRoots ?? this.#adapters.statePath,
           a.path as string,
         );
         const bytes = a.bytes instanceof Uint8Array
@@ -417,7 +419,7 @@ export class PluginActions {
     const disclosed = projectActionReceipt(
       manifest,
       this.#adapters.vaultPath,
-      this.#adapters.statePath,
+      this.#adapters.reservedRoots ?? this.#adapters.statePath,
       receipt,
     );
     try {
@@ -457,7 +459,7 @@ export class PluginActions {
       return projectActionReceipt(
         ring.manifest,
         this.#adapters.vaultPath,
-        this.#adapters.statePath,
+        this.#adapters.reservedRoots ?? this.#adapters.statePath,
         receipt,
       );
     }

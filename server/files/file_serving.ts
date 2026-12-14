@@ -19,6 +19,7 @@ import {
 import { logger } from "../logger.ts";
 import { guessType } from "./mimetypes.ts";
 import { VaultEffects } from "../hub/effects.ts";
+import { ReservedRoots } from "../hub/reserved_roots.ts";
 
 const MARKDOWN_EXT = ".md";
 
@@ -97,10 +98,12 @@ export class FileServing {
   readonly storagePath: string;
   /** Vault effects run only inside the hub gate (server/hub/gate.ts). */
   readonly effects: VaultEffects;
+  private readonly reservedRoots: ReservedRoots;
 
   constructor(
     storagePath: string,
     effects: VaultEffects = new VaultEffects(storagePath),
+    reservedRoots?: ReservedRoots,
   ) {
     this.storagePath = storagePath;
     this.effects = effects;
@@ -113,6 +116,8 @@ export class FileServing {
         `'${this.storagePath}' is not a valid directory.`,
       );
     }
+    this.reservedRoots = reservedRoots ??
+      ReservedRoots.fromStatePath(path.join(storagePath, ".globnotes"));
   }
 
   get(relPath: string, assertCurrent: () => void = () => {}): ServedFile {
@@ -127,6 +132,9 @@ export class FileServing {
       filepath = resolveReadableInRoot(this.storagePath, relPath);
     } catch {
       throw new ValueError(`'${relPath}' resolves outside the root directory`);
+    }
+    if (this.reservedRoots.isReservedVaultPath(this.storagePath, filepath)) {
+      throw new FileNotFoundError(`'${relPath}' not found.`);
     }
     try {
       if (!Deno.statSync(filepath).isFile) {
@@ -183,6 +191,7 @@ export class FileServing {
     const targetDir = this.resolveCreateDirectory(directory);
     const filename = FileServing.validatedFilename(rawFilename);
     let filepath = path.join(targetDir, filename);
+    this.#assertUploadPath(filepath);
     let resolved = filename;
     try {
       if (Deno.statSync(filepath).isFile) {
@@ -192,16 +201,28 @@ export class FileServing {
     } catch {
       // Path doesn't exist yet — fine.
     }
+    if (resolved !== filename) this.#assertUploadPath(filepath);
     return { directory, filename: resolved, filepath };
   }
 
   private resolveCreateDirectory(directory: string): string {
+    let target: string;
     try {
-      return directory
+      target = directory
         ? resolveInRoot(this.storagePath, directory)
         : Deno.realPathSync(this.storagePath);
     } catch {
       throw new ValueError(`Invalid directory '${directory}'.`);
+    }
+    if (this.reservedRoots.isReservedVaultPath(this.storagePath, target)) {
+      throw new ValueError(`Invalid directory '${directory}'.`);
+    }
+    return target;
+  }
+
+  #assertUploadPath(filepath: string): void {
+    if (this.reservedRoots.isReservedVaultPath(this.storagePath, filepath)) {
+      throw new ValueError("Invalid upload path.");
     }
   }
 
@@ -213,6 +234,7 @@ export class FileServing {
       this.resolveCreateDirectory(prepared.directory),
       prepared.filename,
     );
+    this.#assertUploadPath(current);
     if (current !== prepared.filepath) {
       throw new ValueError("Canonical upload destination changed.");
     }

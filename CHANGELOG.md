@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Keep vault and instance metadata out of sync, recursive watches, plugin
+  grants, and note reference rewrites, including nested `.globnotes` folders.
+  A `.globnotes` folder above a vault or a plugin's granted root does not by
+  itself reserve the files inside that root.
+- Preserve the hub inventory, remote sync, and hub-driven incremental search
+  updates when a vault root disappears or changes identity. Restore its root
+  watch when the original directory returns. The independent startup search
+  scan will use the hub inventory in Phase 4b and is outside this guard.
+
 ## v3.0.1 (2026-12-03)
 
 ### Docs

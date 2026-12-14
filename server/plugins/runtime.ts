@@ -16,6 +16,7 @@ import {
 } from "./contracts.ts";
 import { PluginDataStore } from "./data.ts";
 import type { VaultHub } from "../hub/hub.ts";
+import type { ReservedRoots } from "../hub/reserved_roots.ts";
 import type { LogFollower } from "../hub/follower.ts";
 import { changesAuthority, followPluginChanges } from "./changes.ts";
 import { MetadataWatches } from "../metadata/service.ts";
@@ -72,6 +73,7 @@ export interface RuntimeSource {
 export interface RuntimeAdapters {
   vaultPath: string;
   statePath: string;
+  reservedRoots?: ReservedRoots;
   operational(): boolean;
   writable(): boolean;
   commit<T>(effect: () => Promise<T>): Promise<T>;
@@ -1108,7 +1110,8 @@ export class PluginRuntime implements Versioning {
       readGrantCovers(
         manifest,
         this.adapters.vaultPath,
-        this.adapters.statePath,
+        this.adapters.reservedRoots ?? this.adapters.hub?.reserved ??
+          this.adapters.statePath,
         path,
       );
   }

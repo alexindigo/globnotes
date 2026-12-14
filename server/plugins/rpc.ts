@@ -7,6 +7,7 @@ import { state } from "../state.ts";
 import type { PluginActions } from "./actions.ts";
 import type { RpcAuthority } from "./host.ts";
 import { readGrantCovers, resolveGrantedPath } from "./lifecycle.ts";
+import type { ReservedRoots } from "../hub/reserved_roots.ts";
 import type { PluginManifest } from "./manifest.ts";
 import { readManagedFile } from "../notes/operations.ts";
 import type { AuxiliaryFilesystem } from "./auxiliary_fs.ts";
@@ -78,9 +79,7 @@ function writeOptions(value: unknown): Record<string, unknown> {
   };
 }
 
-export interface ServiceRpcDeps {
-  vaultPath: string;
-  statePath: string;
+export interface ServiceRpcDeps extends ReadRpcDeps {
   actions(): PluginActions | null;
   filesystem?: AuxiliaryFilesystem;
   metadata?: MetadataProjection;
@@ -89,6 +88,7 @@ export interface ServiceRpcDeps {
 interface ReadRpcDeps {
   vaultPath: string;
   statePath: string;
+  reservedRoots?: ReservedRoots;
 }
 const readMethods = new Set([
   "search",
@@ -108,7 +108,12 @@ function projectedRead(
   role: "render" | "service",
 ): unknown {
   const covers = (target: string) =>
-    readGrantCovers(manifest, deps.vaultPath, deps.statePath, target);
+    readGrantCovers(
+      manifest,
+      deps.vaultPath,
+      deps.reservedRoots ?? deps.statePath,
+      target,
+    );
   const eligible = (note: string) => covers(note + ".md");
   const check = (target: string) => {
     if (!covers(target)) {

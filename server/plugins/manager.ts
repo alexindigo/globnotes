@@ -97,6 +97,7 @@ export interface PluginManagerOptions {
   settingsEnvironment?: PluginSettingsEnvironment;
   internalRoot?: string;
   persistence?: PersistenceAdapters;
+  reservedRoots?: RuntimeAdapters["reservedRoots"];
   /** Evaluated at pool start/respawn: all worker roles get write:false
    * while setup is pending or the vault is read-only. */
   renderWritable?: () => boolean;
@@ -142,6 +143,7 @@ export class PluginManager {
     this.renderRpc = renderPluginRpc({
       vaultPath: this.vaultPath,
       statePath: this.statePath,
+      reservedRoots: options.reservedRoots,
     });
     this.workerCount = workerCount ?? settings.renderWorkers;
     this.internalRoot = options.internalRoot ?? INTERNAL_PLUGINS_DIR;

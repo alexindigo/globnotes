@@ -23,24 +23,15 @@ export function metadataRead(
 ): unknown {
   if (!current()) throw new Error("metadata owner retired");
   if (args.length !== 1) throw new Error("metadata expects one argument");
-  const currentGrant = (path: string) =>
-    readGrantCovers(
+  const requested = method === "metadata.get" ? metadataPath(args[0]) : null;
+  if (
+    requested !== null && !readGrantCovers(
       manifest,
       projection.hub.root,
-      projection.hub.stateRoot,
-      path,
-    );
-  if (method === "metadata.get") {
-    const path = metadataPath(args[0]);
-    if (!currentGrant(path)) {
-      throw new Error("path is outside the plugin's declared read grants");
-    }
-    const record = getMetadata(projection, path);
-    if (record && !currentGrant(record.path)) {
-      throw new Error("path is outside the plugin's declared read grants");
-    }
-    return record;
-  }
+      projection.hub.reserved,
+      requested,
+    )
+  ) throw new Error("path is outside the plugin's declared read grants");
   // Pagination also expires when canonical read roots change without a source edit.
   const roots = manifest.capabilities.read.map((grant) => {
     try {
@@ -53,21 +44,27 @@ export function metadataRead(
       return null;
     }
   });
+  // The projection's safe namespace is canonical and vault-contained. Resolve
+  // grant roots once for counts and for the freshly observed delivery paths.
+  const coversCanonical = (filename: string) =>
+    roots.some((root) => root !== null && within(root, filename));
+  if (requested !== null) {
+    return getMetadata(projection, requested, (canonical) => {
+      if (!coversCanonical(canonical)) {
+        throw new Error("path is outside the plugin's declared read grants");
+      }
+      return true;
+    });
+  }
   const fingerprint = createHash("sha256").update(JSON.stringify(roots)).digest(
     "hex",
   );
-  // The projection's safe namespace is canonical and vault-contained. Resolve
-  // grant roots once, then classify/count candidates without per-note realpaths.
-  const eligible = (name: string) =>
-    roots.some((root) =>
-      root !== null && within(root, path.join(projection.hub.root, name))
-    );
   return queryMetadata(
     projection,
     metadataQuery(args[0]),
-    eligible,
+    (name) => coversCanonical(path.join(projection.hub.root, name)),
     () => projection.revision + ":" + fingerprint,
-    (record) => currentGrant(record.path),
+    coversCanonical,
   );
 }
 

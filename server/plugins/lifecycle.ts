@@ -8,6 +8,12 @@ import * as path from "@std/path";
 import type { GlobalConfig } from "../config.ts";
 import type { ActionReceipt, OperationFact } from "./contracts.ts";
 import type { PluginManifest } from "./manifest.ts";
+import {
+  asReservedRoots,
+  hasReservedRequestedSegment,
+  hasReservedSegment,
+  type ReservedRoots,
+} from "../hub/reserved_roots.ts";
 import { OperationError } from "./errors.ts";
 import type { ViewerAuthority } from "../auth/authority.ts";
 import {
@@ -38,26 +44,21 @@ export interface RequesterAuthority {
 export function requesterAuthority(
   manifest: PluginManifest,
   vaultPath: string,
-  statePath: string,
+  statePath: string | ReservedRoots,
   generation: string,
   current: () => boolean,
   viewer?: ViewerAuthority,
 ): RequesterAuthority {
   const grants = structuredClone(manifest.capabilities.write);
-  const covers = (target: string) => {
-    const resolved = resolveGrantedPath(vaultPath, target, grants);
-    if (isSubpath(realpathLoose(statePath), resolved)) {
-      throw new Error("reserved state");
-    }
-  };
+  const covers = (target: string) =>
+    resolveMediatedGrant(vaultPath, target, grants, statePath).resolved;
   return Object.freeze({
     pluginId: manifest.id,
     generation,
     viewer,
     current,
     resolve(target: string) {
-      covers(target);
-      return resolveGrantedPath(vaultPath, target, grants);
+      return covers(target);
     },
     authorize(paths: readonly string[], operationId?: string) {
       viewer?.assertCurrent("editNotes");
@@ -96,7 +97,7 @@ export function requesterAuthority(
 export function projectActionReceipt(
   manifest: PluginManifest,
   vaultPath: string,
-  statePath: string,
+  statePath: string | ReservedRoots,
   receipt: ActionReceipt,
 ): ActionReceipt {
   const clone = structuredClone(receipt);
@@ -316,6 +317,7 @@ export class PluginLifecycle {
   applyReadGrants(
     manifest: PluginManifest,
     fact: OperationFact,
+    statePath: string | ReservedRoots = this.config.statePath,
   ): OperationFact {
     const clone = structuredClone(fact);
     for (const key of ["before", "proposed", "after"] as const) {
@@ -325,7 +327,7 @@ export class PluginLifecycle {
         !readGrantCovers(
           manifest,
           this.config.notesPath,
-          this.config.statePath,
+          statePath,
           snapshot.path + ".md",
         )
       ) {
@@ -337,7 +339,7 @@ export class PluginLifecycle {
       readGrantCovers(
         manifest,
         this.config.notesPath,
-        this.config.statePath,
+        statePath,
         target,
       );
     if (clone.changedPaths) {
@@ -384,6 +386,17 @@ export function resolveGrantedPath(
   target: string,
   grants: string[],
 ): string {
+  const binding = resolveGrantBinding(vaultPath, target, grants);
+  requireMatchingGrant(binding);
+  return binding.resolved;
+}
+
+function resolveGrantBinding(
+  vaultPath: string,
+  target: string,
+  grants: string[],
+  reserved?: ReservedRoots,
+) {
   if (!target || target.includes("\0")) {
     throw new Error("invalid file path");
   }
@@ -392,15 +405,56 @@ export function resolveGrantedPath(
     ? target
     : path.join(vaultRoot, target);
   const resolved = realpathLoose(candidate);
-  const roots = grants.map((grant) =>
-    grant === "vault"
-      ? vaultRoot
-      : realpathLoose(path.resolve(vaultRoot, grant))
-  );
-  if (!roots.some((root) => isSubpath(root, resolved))) {
+  const matching = grants.flatMap((grant) => {
+    const configured = grant === "vault"
+      ? path.resolve(vaultPath)
+      : path.resolve(vaultRoot, grant);
+    if (reserved?.isReservedName(path.basename(configured))) return [];
+    const canonical = grant === "vault" ? vaultRoot : realpathLoose(configured);
+    if (reserved?.isReservedGrantRoot(configured, canonical)) return [];
+    return isSubpath(canonical, resolved) ? [{ configured, canonical }] : [];
+  });
+  return { resolved, vaultRoot, matching };
+}
+
+function requireMatchingGrant(
+  binding: ReturnType<typeof resolveGrantBinding>,
+): void {
+  if (!binding.matching.length) {
     throw new Error("path is outside the plugin's declared grants");
   }
-  return resolved;
+}
+
+function resolveMediatedGrant(
+  vaultPath: string,
+  target: string,
+  grants: string[],
+  statePath: string | ReservedRoots,
+  reservedMessage = "reserved state",
+) {
+  const reserved = asReservedRoots(statePath);
+  const binding = resolveGrantBinding(vaultPath, target, grants, reserved);
+  const { resolved, vaultRoot, matching } = binding;
+  // The broadest usable match defines the external namespace regardless of grant order.
+  const below = isSubpath(vaultRoot, resolved)
+    ? vaultRoot
+    : matching.reduce<string | undefined>((broadest, { canonical }) =>
+      broadest === undefined || canonical.length < broadest.length
+        ? canonical
+        : broadest, undefined);
+  if (
+    hasReservedRequestedSegment(target, [
+      vaultPath,
+      vaultRoot,
+      ...matching.flatMap((
+        { configured, canonical },
+      ) => [configured, canonical]),
+    ]) ||
+    matching.some(({ canonical }) => hasReservedSegment(resolved, canonical)) ||
+    reservedStatePath(reserved, resolved, below)
+  ) throw new Error(reservedMessage);
+  requireMatchingGrant(binding);
+  return binding;
 }
 
 /** The reserved state root (config, plugin data, another plugin's data) is
@@ -408,16 +462,17 @@ export function resolveGrantedPath(
 export function readGrantCovers(
   manifest: PluginManifest,
   vaultPath: string,
-  statePath: string,
+  statePath: string | ReservedRoots,
   vaultRelativeOrAbsolute: string,
 ): boolean {
   try {
-    const resolved = resolveGrantedPath(
+    resolveMediatedGrant(
       vaultPath,
       vaultRelativeOrAbsolute,
       manifest.capabilities.read,
+      statePath,
     );
-    return !reservedStatePath(statePath, resolved);
+    return true;
   } catch {
     return false;
   }
@@ -425,10 +480,15 @@ export function readGrantCovers(
 
 /** Canonical host state exclusion shared by mediated reads, independent of raw grants. */
 export function reservedStatePath(
-  statePath: string,
+  statePath: string | ReservedRoots,
   absoluteTarget: string,
+  below?: string,
 ): boolean {
-  return isSubpath(realpathLoose(statePath), realpathLoose(absoluteTarget));
+  return asReservedRoots(statePath).isReservedAbsolute(
+    absoluteTarget,
+    undefined,
+    below,
+  );
 }
 
 export type WriteTarget =
@@ -442,21 +502,16 @@ export type WriteTarget =
 export function classifyWriteTarget(
   manifest: PluginManifest,
   vaultPath: string,
-  statePath: string,
+  statePath: string | ReservedRoots,
   target: string,
 ): WriteTarget {
-  const vaultRoot = realpathLoose(vaultPath);
-  const stateRoot = realpathLoose(statePath);
-  const resolved = resolveGrantedPath(
+  const { vaultRoot, resolved } = resolveMediatedGrant(
     vaultPath,
     target,
     manifest.capabilities.write,
+    statePath,
+    "reserved host/plugin state is writable only through its owned data/settings service",
   );
-  if (isSubpath(stateRoot, resolved)) {
-    throw new Error(
-      "reserved host/plugin state is writable only through its owned data/settings service",
-    );
-  }
   if (isSubpath(vaultRoot, resolved)) {
     if (resolved.endsWith(".md")) {
       const rel = path.relative(vaultRoot, resolved).replace(/\\/g, "/");

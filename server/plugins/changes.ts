@@ -13,7 +13,7 @@ export function changesAuthority(
   manifest: PluginManifest,
   hub: VaultHub,
 ): string {
-  if (!readGrantCovers(manifest, hub.root, hub.stateRoot, hub.root)) {
+  if (!readGrantCovers(manifest, hub.root, hub.reserved, hub.root)) {
     throw new PluginContractError(
       403,
       "changes_read_grant_required",

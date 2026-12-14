@@ -15,7 +15,7 @@ export function queryMetadata(
   q: MetadataQuery,
   eligible: (path: string) => boolean,
   revision: string | (() => string) = () => projection.revision,
-  disclose: (record: MetadataRecord) => boolean = () => true,
+  permits?: (canonical: string) => boolean,
 ): MetadataPage {
   const candidates = projection.records(q.prefix).filter((r) =>
     eligible(r.path)
@@ -39,7 +39,7 @@ export function queryMetadata(
   let index = q.offset, inspected = 0;
   while (index < candidates.length && inspected++ < q.limit) {
     const candidate = candidates[index];
-    if (!projection.disclose(candidate) || !disclose(candidate)) {
+    if (!projection.disclose(candidate, permits)) {
       candidates.splice(index, 1);
       continue;
     }
@@ -74,6 +74,7 @@ export function queryMetadata(
 export function getMetadata(
   projection: MetadataProjection,
   path: string,
+  permits?: (canonical: string) => boolean,
 ): MetadataRecord | null {
-  return projection.record(path);
+  return projection.record(path, permits);
 }

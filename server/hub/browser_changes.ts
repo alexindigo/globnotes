@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { resolveReadableInRoot } from "../helpers.ts";
 import * as path from "@std/path";
-import { within } from "./paths.ts";
+import { asReservedRoots, type ReservedRoots } from "./reserved_roots.ts";
 import type { ChangeEntry } from "./types.ts";
 
 /** The shared browser read namespace, including missing event targets. A
  * configured root alias is allowed; no descendant symlink is a readable member. */
 export function readableVaultPath(
   root: string,
-  stateRoot: string,
+  stateRoot: string | ReservedRoots,
   name: string | null,
 ): string | null {
   if (!name) return null;
@@ -18,8 +18,15 @@ export function readableVaultPath(
   } catch {
     return null;
   }
-  if (within(stateRoot, resolved)) return null;
-  let current = Deno.realPathSync(root);
+  const reserved = asReservedRoots(stateRoot);
+  const boundary = Deno.realPathSync(root);
+  if (
+    reserved.isReservedRelative(root, name) ||
+    reserved.isReservedAbsolute(resolved, undefined, boundary)
+  ) {
+    return null;
+  }
+  let current = boundary;
   const components = name.split("/");
   for (const [index, component] of components.entries()) {
     current = path.join(current, component);
@@ -42,12 +49,13 @@ export function readableVaultPath(
 export function browserChange(
   entry: ChangeEntry,
   root: string,
-  stateRoot: string,
+  stateRoot: string | ReservedRoots,
 ) {
+  const reserved = asReservedRoots(stateRoot);
   const visible = (name: string | null) => {
     if (!name) return false;
     try {
-      return readableVaultPath(root, stateRoot, name) !== null;
+      return readableVaultPath(root, reserved, name) !== null;
     } catch {
       return false;
     }

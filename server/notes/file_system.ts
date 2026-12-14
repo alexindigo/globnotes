@@ -38,6 +38,7 @@ import {
 import { freeName, occupied } from "../hub/gate.ts";
 export type { StorageEffect } from "../hub/effects.ts";
 import { versionOf } from "../hub/merge.ts";
+import { hasReservedSegment, ReservedRoots } from "../hub/reserved_roots.ts";
 
 const MARKDOWN_EXT = ".md";
 
@@ -142,6 +143,9 @@ export class FileSystemNotes {
     probes: StorageProbes = {},
     settings: NotesSettings = serviceSettings(config()).notes,
     effects: VaultEffects = new VaultEffects(storagePath),
+    private readonly reservedRoots = ReservedRoots.fromStatePath(
+      nodePath.join(storagePath, ".globnotes"),
+    ),
   ) {
     this.storagePath = storagePath;
     this.effects = effects;
@@ -270,7 +274,7 @@ export class FileSystemNotes {
             newPath: destinationPath,
             source,
             destination,
-            directory: Deno.statSync(source).isDirectory,
+            directory: this.#checkAttachmentMove(ref.path),
           });
           predicted[ref.path] = destinationPath;
         }
@@ -432,6 +436,9 @@ export class FileSystemNotes {
             // Exactly the moves prepared (and revalidated) for this commit;
             // destinations are free names, so nothing is overwritten.
             for (const planned of prepared!.attachments) {
+              this.#checkAttachmentMove(planned.oldPath);
+            }
+            for (const planned of prepared!.attachments) {
               this.#mkdirParents(planned.destination);
               this.effects.move(planned.source, planned.destination);
               movedFiles[planned.oldPath] = planned.newPath;
@@ -556,6 +563,10 @@ export class FileSystemNotes {
     for await (
       const entry of walk(root, { includeDirs: false, exts: [".md"] })
     ) {
+      if (
+        hasReservedSegment(nodePath.relative(root, entry.path)) ||
+        this.reservedRoots.isReservedAbsolute(entry.path, undefined, root)
+      ) continue;
       let content = this.#readFile(entry.path);
       // URL spelling need not contain the raw filename (including escape case).
       const noteDir = nodePath.dirname(entry.path);
@@ -683,11 +694,7 @@ export class FileSystemNotes {
   // region private helpers
 
   #pathFromPath(path: string): string {
-    try {
-      return resolveInRoot(this.storagePath, path + MARKDOWN_EXT);
-    } catch (e) {
-      throw new InvalidPathError((e as Error).message);
-    }
+    return this.#resolveContentPath(path + MARKDOWN_EXT, resolveInRoot);
   }
 
   /** isValidNotePath at the storage boundary: helpers throw plain Error,
@@ -715,19 +722,27 @@ export class FileSystemNotes {
    * (existing folders may hold characters a new name can't), same
    * containment check. */
   #folderPath(path: string): string {
-    try {
-      return resolveReadableInRoot(this.storagePath, path);
-    } catch (e) {
-      throw new InvalidPathError((e as Error).message);
-    }
+    return this.#resolveContentPath(path, resolveReadableInRoot);
   }
 
   #readablePath(path: string): string {
+    return this.#resolveContentPath(path + MARKDOWN_EXT, resolveReadableInRoot);
+  }
+
+  #resolveContentPath(
+    relative: string,
+    resolve: (root: string, path: string) => string,
+  ): string {
+    let resolved: string;
     try {
-      return resolveReadableInRoot(this.storagePath, path + MARKDOWN_EXT);
+      resolved = resolve(this.storagePath, relative);
     } catch (e) {
       throw new InvalidPathError((e as Error).message);
     }
+    if (this.reservedRoots.isReservedVaultPath(this.storagePath, resolved)) {
+      throw new InvalidPathError("Invalid vault path.");
+    }
+    return resolved;
   }
 
   #noteFromFile(path: string, filepath: string): Note {
@@ -815,6 +830,22 @@ export class FileSystemNotes {
     this.#scanCache = null;
   }
 
+  #checkAttachmentMove(relative: string): boolean {
+    const resolved = this.#resolveContentPath(relative, resolveReadableInRoot);
+    const source = Deno.lstatSync(nodePath.join(this.storagePath, relative));
+    // Moving a symlink renames the link; its target and descendants stay put.
+    if (
+      source.isDirectory &&
+      this.reservedRoots.containsReservedDescendant(resolved)
+    ) {
+      throw new InvalidPathError(
+        "Cannot move a directory attachment containing reserved vault data.",
+      );
+    }
+    return source.isDirectory ||
+      (source.isSymlink && Deno.statSync(resolved).isDirectory);
+  }
+
   #scanLocalRefs(
     content: string,
     oldDir: string,
@@ -823,11 +854,10 @@ export class FileSystemNotes {
     const refs: FileRef[] = [];
     const allMd = content.matchAll(new RegExp(LOCAL_REF_MD.source, "g"));
     for (const m of allMd) {
-      FileSystemNotes.#classifyRef(
+      this.#classifyRef(
         m[2],
         oldDir,
         refs,
-        this.storagePath,
         checkExistence,
       );
     }
@@ -835,29 +865,33 @@ export class FileSystemNotes {
       new RegExp(LOCAL_REF_HTML.source, "g"),
     );
     for (const m of allHtml) {
-      FileSystemNotes.#classifyRef(
+      this.#classifyRef(
         m[1],
         oldDir,
         refs,
-        this.storagePath,
         checkExistence,
       );
     }
     return refs;
   }
 
-  static #classifyRef(
+  #classifyRef(
     url: string,
     oldDir: string,
     out: FileRef[],
-    root: string,
     checkExistence: boolean,
   ): void {
-    const oldRel = nodePath.relative(root, oldDir).replace(/\\/g, "/");
+    const oldRel = nodePath.relative(this.storagePath, oldDir).replace(
+      /\\/g,
+      "/",
+    );
     const ref = FileSystemNotes.#localRef(url, oldRel);
     if (!ref) return;
     try {
-      const resolved = resolveReadableInRoot(root, ref.path);
+      const resolved = this.#resolveContentPath(
+        ref.path,
+        resolveReadableInRoot,
+      );
       if (checkExistence) Deno.statSync(resolved);
     } catch {
       return;

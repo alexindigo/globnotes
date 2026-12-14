@@ -51,11 +51,9 @@ export function createIdentityVaultChanges(
     ) {
       throw new HttpError(400, "Invalid change cursor");
     }
-    const hub = services.hub,
-      root = services.root,
-      stateRoot = Deno.realPathSync(services.stateRoot);
+    const hub = services.hub, root = services.root;
     const project = (entries: ChangeEntry[]) =>
-      entries.map((e) => browserChange(e, root, stateRoot)).filter((e) =>
+      entries.map((e) => browserChange(e, root, hub.reserved)).filter((e) =>
         e !== null
       ).map((entry) => {
         if (access.canManageVault) return entry;

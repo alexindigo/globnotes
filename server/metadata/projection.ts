@@ -188,29 +188,35 @@ export class MetadataProjection {
     return safe;
   }
   /** Direct current-key lookup. A get never constructs the vault catalogue. */
-  record(path: string): MetadataRecord | null {
+  record(
+    path: string,
+    permits?: (canonical: string) => boolean,
+  ): MetadataRecord | null {
     if (this.#stopped) throw new Error("metadata projection stopped");
     const base = this.#base(path);
     if (!base || !base.path.endsWith(".md")) return null;
     const record = this.#candidate(base);
-    return this.disclose(record) ? record : null;
+    return this.disclose(record, permits) ? record : null;
   }
   /** Recheck only disclosed routes. Collision inventory belongs to the current
    * publication, but symlink/type/state/seq checks remain fresh at dispatch. */
-  disclose(record: MetadataRecord): boolean {
+  disclose(
+    record: MetadataRecord,
+    permits: (canonical: string) => boolean = () => true,
+  ): boolean {
     if (this.#stopped) return false;
     const current = this.hub.fileState(record.path);
     if (
       !current || current.seq !== record.seq || current.hash !== record.version
     ) return false;
+    let canonical: string;
     try {
-      this.#paths.target(record.path);
+      canonical = this.#paths.observe(record.path).canonical;
       if (this.#safe.get(record.pathKey)?.safe === false) {
         this.#safe.set(record.pathKey, { seq: record.seq, safe: true });
         this.#catalog = null;
         this.#changed();
       }
-      return true;
     } catch {
       const changed = this.#safe.get(record.pathKey)?.safe !== false;
       this.#safe.set(record.pathKey, { seq: record.seq, safe: false });
@@ -218,6 +224,7 @@ export class MetadataProjection {
       if (changed) this.#changed();
       return false;
     }
+    return permits(canonical);
   }
   /** Binary-search the NFC-sorted observed namespace before grant/filter work. */
   #window(prefix?: string): readonly MetadataRecord[] {

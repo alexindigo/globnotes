@@ -1104,10 +1104,10 @@ export class NoteOperations {
       const pair = detail;
       const original = readableVaultPath(
         hub.root,
-        hub.stateRoot,
+        hub.reserved,
         pair.original.path,
       )!;
-      const copy = readableVaultPath(hub.root, hub.stateRoot, pair.copy.path)!;
+      const copy = readableVaultPath(hub.root, hub.reserved, pair.copy.path)!;
       if (original === copy) throw new HttpError(404, "Conflict not found.");
       const replacing = request.action === "copy" || request.action === "merge";
       if (
@@ -1200,9 +1200,9 @@ export class NoteOperations {
           if (
             fresh.original.path !== pair.original.path ||
             fresh.copy.path !== pair.copy.path ||
-            readableVaultPath(hub.root, hub.stateRoot, fresh.original.path) !==
+            readableVaultPath(hub.root, hub.reserved, fresh.original.path) !==
               original ||
-            readableVaultPath(hub.root, hub.stateRoot, fresh.copy.path) !== copy
+            readableVaultPath(hub.root, hub.reserved, fresh.copy.path) !== copy
           ) throw new ConflictStaleError(id);
         },
         () => {
