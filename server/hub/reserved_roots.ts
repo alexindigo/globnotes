@@ -29,6 +29,11 @@ export function hasReservedSegment(pathValue: string, below?: string): boolean {
   return pathValue.split(/[/\\]/).some(isReservedSegment);
 }
 
+/** Tracked paths use POSIX separators; a backslash is part of the filename. */
+export function hasReservedTrackedSegment(relative: string): boolean {
+  return relative.split("/").some(isReservedSegment);
+}
+
 /** Strip trusted namespace prefixes only when the requested route uses one. */
 export function hasReservedRequestedSegment(
   target: string,
@@ -183,7 +188,16 @@ export class ReservedRoots {
   }
 
   isReservedRelative(vaultRoot: string, relative: string): boolean {
-    if (hasReservedSegment(relative)) return true;
+    return hasReservedSegment(relative) ||
+      this.#isRecordedRelative(vaultRoot, relative);
+  }
+
+  isReservedTrackedRelative(vaultRoot: string, relative: string): boolean {
+    return hasReservedTrackedSegment(relative) ||
+      this.#isRecordedRelative(vaultRoot, relative);
+  }
+
+  #isRecordedRelative(vaultRoot: string, relative: string): boolean {
     const absolute = path.join(vaultRoot, relative);
     return this.containsCanonical(absolute) ||
       this.#matchesRoute(vaultRoot, path.relative(vaultRoot, absolute));

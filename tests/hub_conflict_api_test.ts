@@ -10,6 +10,7 @@ import { listConflicts, readConflict } from "../server/hub/conflicts.ts";
 import { versionOf } from "../server/hub/merge.ts";
 import { hubOperationsFixture } from "./helpers/hub_fixture.ts";
 import { VaultHub } from "../server/hub/hub.ts";
+import { VaultStorageIoError } from "../server/hub/vault_fs.ts";
 import { bootServer } from "./helpers/boot.ts";
 
 function pair(
@@ -201,11 +202,13 @@ Deno.test("conflict reads: an unreadable member propagates I/O failure without o
     pair(f, "pair", "original.md", "locked/copy.md");
     Deno.chmodSync(`${f.vault}/locked`, 0);
     try {
-      assertThrows(
+      const error = assertThrows(
         () =>
           readConflict({ hub: f.hub, stateRoot: f.config.statePath }, "pair"),
-        Deno.errors.PermissionDenied,
+        VaultStorageIoError,
+        "Could not inspect vault path",
       );
+      assert(error.cause instanceof Deno.errors.PermissionDenied);
       assertEquals(f.hub.conflict("pair")?.state, "open");
       assertEquals(f.hub.conflict("pair")?.revision, 1);
     } finally {

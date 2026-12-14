@@ -15,6 +15,7 @@ import { HubGate } from "../hub/gate.ts";
 import { VaultHub } from "../hub/hub.ts";
 import { ReservedRoots } from "../hub/reserved_roots.ts";
 import { subscribeExternalFacts, subscribeIndex } from "../hub/subscribers.ts";
+import { VaultRoot } from "../hub/vault_fs.ts";
 import { logger } from "../logger.ts";
 import { MetadataProjection } from "../metadata/projection.ts";
 import { FileSystemNotes } from "../notes/file_system.ts";
@@ -50,7 +51,11 @@ export function prepareVaultServices(config: GlobalConfig, options: {
     index,
     pathPrefix = () => config.pathPrefix,
   } = options;
-  const effects = new VaultEffects(vaultPath, { protectedRoots });
+  const root = new VaultRoot(
+    vaultPath,
+    reservedRoots.withAdditional(statePath),
+  );
+  const effects = new VaultEffects(root, { protectedRoots });
   const notes = new FileSystemNotes(
     vaultPath,
     {},
@@ -106,9 +111,7 @@ export function prepareVaultServices(config: GlobalConfig, options: {
       });
       custody.defer(() => indexer.close());
       const files = new FileServing(vaultPath, effects, reservedRoots);
-      const hub = new VaultHub(vaultPath, statePath, settings.hub, {
-        reservedRoots,
-      });
+      const hub = new VaultHub(root, statePath, settings.hub);
       custody.defer(() => hub.stop());
       const gate = new HubGate({ hub, versioning: () => plugins.runtime });
       const operationLock = new AsyncLock();

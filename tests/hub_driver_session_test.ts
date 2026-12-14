@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
-import { driverTarget } from "../server/hub/drivers/paths.ts";
+import { DriverPathIndex, driverTarget } from "../server/hub/drivers/paths.ts";
+import { VaultHub } from "../server/hub/hub.ts";
 import type {
   DiscoverRequest,
   DiscoveryPage,
@@ -21,8 +22,51 @@ import { driverRedactor } from "../server/hub/drivers/redact.ts";
 import { versionOf } from "../server/hub/merge.ts";
 import { driverCapabilities } from "./helpers/driver_fixture.ts";
 import { hubOperationsFixture } from "./helpers/hub_fixture.ts";
+import { testServices } from "./helpers/environment.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
+
+Deno.test("driver paths preserve protocol limits and exact route errors over tracked paths", () => {
+  const root = Deno.makeTempDirSync();
+  const vault = `${root}/vault`;
+  const metadata = `${vault}/recorded-state`;
+  let hub: VaultHub | undefined;
+  try {
+    Deno.mkdirSync(metadata, { recursive: true });
+    Deno.writeTextFileSync(`${vault}/draft\\copy.md`, "draft");
+    Deno.writeTextFileSync(`${vault}/café.md`, "collision");
+    Deno.symlinkSync(`${vault}/café.md`, `${vault}/alias.md`);
+    const owner = hub = new VaultHub(vault, metadata, testServices().hub);
+    const indexed = new DriverPathIndex(owner);
+    for (
+      const target of [
+        (name: string) => driverTarget(owner, name),
+        (name: string) => indexed.target(name),
+      ]
+    ) {
+      for (
+        const [name, code] of [
+          ["draft\\copy.md", "invalid_path"],
+          ["é".repeat(2049), "invalid_path"],
+          ["cafe\u0301.md", "name_collision"],
+          ["alias.md", "invalid_kind"],
+          ["café.md/child", "invalid_kind"],
+          ["dir/.globnotes/file", "invalid_path"],
+          ["recorded-state", "invalid_kind"],
+          ["recorded-state/child", "invalid_path"],
+        ]
+      ) assertThrows(() => target(name), TypeError, code);
+      assertEquals(target("absent/child"), `${owner.root}/absent/child`);
+    }
+  } finally {
+    try {
+      hub?.stop();
+    } finally {
+      Deno.removeSync(root, { recursive: true });
+    }
+  }
+});
+
 class NativeRemote implements Driver {
   files = new Map<string, { bytes: Uint8Array; revision: string }>();
   writes: ExportItem[][] = [];

@@ -5,7 +5,7 @@ import { serviceSettings } from "../config/consumers.ts";
 import { config } from "../config/loader.ts";
 import { logger } from "../logger.ts";
 import type { StorageEffect } from "./effects.ts";
-import { pathKey, within } from "./paths.ts";
+import { pathKey } from "./paths.ts";
 import { ReservedRoots } from "./reserved_roots.ts";
 import { HubScanner, observeFile } from "./scanner.ts";
 import {
@@ -20,40 +20,57 @@ import type {
   Peer,
   ScanStats,
 } from "./types.ts";
+import {
+  isAbsenceError,
+  VaultFs,
+  VaultPathError,
+  VaultRoot,
+  VaultStorageIoError,
+} from "./vault_fs.ts";
 
 export type Expectation = symbol;
 
 /** A recursive watch must never cover a known reserved subtree. */
 export function planDirectoryWatches(
-  root: string,
-  reserved: ReservedRoots,
+  ...route: [fs: VaultFs] | [root: string, reserved: ReservedRoots]
 ): Map<string, boolean> {
+  const fs = route.length === 1
+    ? route[0]
+    : new VaultFs(new VaultRoot(route[0], route[1]));
   const planned = new Map<string, boolean>();
   function visit(parent: string): void {
-    let entries: Deno.DirEntry[];
+    let entries: ReturnType<VaultFs["listDir"]>;
     try {
-      entries = [...Deno.readDirSync(path.join(root, parent))];
+      entries = fs.listDir(parent);
     } catch (error) {
+      if (error instanceof VaultPathError && error.kind === "refused") return;
+      const cause = error instanceof VaultStorageIoError ? error.cause : error;
       if (
-        parent && (error instanceof Deno.errors.NotFound ||
-          error instanceof Deno.errors.PermissionDenied)
+        parent && (isAbsenceError(cause) ||
+          cause instanceof Deno.errors.PermissionDenied)
       ) return;
       throw error;
     }
     for (const entry of entries) {
       if (
-        !entry.isDirectory || entry.isSymlink ||
+        entry.kind !== "directory" ||
         (parent === "" && entry.name.startsWith("."))
       ) {
         continue;
       }
-      const relative = path.join(parent, entry.name);
-      if (reserved.isReservedRelative(root, relative)) continue;
-      const recursive = !reserved.containsReservedDescendant(
-        path.join(root, relative),
+      try {
+        if (fs.inspect(entry.relative)?.kind !== "directory") continue;
+      } catch (error) {
+        if (error instanceof VaultPathError && error.kind === "refused") {
+          continue;
+        }
+        throw error;
+      }
+      const recursive = !fs.root.reserved.containsReservedDescendant(
+        entry.absolute,
       );
-      planned.set(relative, recursive);
-      if (!recursive) visit(relative);
+      planned.set(entry.relative, recursive);
+      if (!recursive) visit(entry.relative);
     }
   }
   visit("");
@@ -71,6 +88,7 @@ const WATCH_DEBOUNCE_MS = 300;
 export class VaultHub {
   readonly store: HubStore;
   readonly reserved: ReservedRoots;
+  readonly fs: VaultFs;
   readonly #scanner: HubScanner;
   readonly #expectations = new Map<Expectation, string[]>();
   readonly #subscribers = new Set<(entries: ChangeEntry[]) => void>();
@@ -80,7 +98,6 @@ export class VaultHub {
   readonly #conflictSubscribers = new Set<(revision: number) => void>();
   readonly #intervalMs: number;
   readonly #stateRoot: string;
-  readonly #configuredRoot: string;
   #timer?: ReturnType<typeof setInterval>;
   #debounce?: ReturnType<typeof setTimeout> | (() => void);
   readonly #watchDelay?: WatchDelay;
@@ -95,7 +112,7 @@ export class VaultHub {
     return this.#stateRoot;
   }
   constructor(
-    notesPath: string,
+    notesPath: string | VaultRoot,
     statePath: string,
     settings: HubSettings = serviceSettings(config()).hub,
     options: {
@@ -104,21 +121,26 @@ export class VaultHub {
       watchDelay?: WatchDelay;
     } = {},
   ) {
-    this.#configuredRoot = path.resolve(notesPath);
-    this.root = Deno.realPathSync(notesPath);
     this.#intervalMs = settings.scanIntervalMs;
     this.#watchDelay = options.watchDelay;
     if (!(this.#intervalMs > 0) || !Number.isFinite(this.#intervalMs)) {
       throw new Error("Hub scanIntervalMs must be positive and finite");
     }
     this.#stateRoot = Deno.realPathSync(statePath);
-    this.reserved = options.reservedRoots?.withAdditional(this.#stateRoot) ??
-      ReservedRoots.fromStatePath(statePath);
+    const binding = typeof notesPath === "string"
+      ? new VaultRoot(
+        notesPath,
+        options.reservedRoots ?? ReservedRoots.fromStatePath(statePath),
+      )
+      : notesPath;
+    const root = binding.withReservedState(this.#stateRoot);
+    this.fs = new VaultFs(root);
+    this.root = root.canonical;
+    this.reserved = root.reserved;
     this.store = new HubStore(statePath, options);
     try {
       this.#scanner = new HubScanner(
-        this.root,
-        this.reserved,
+        this.fs,
         this.store,
         (name) =>
           [...this.#expectations.values()].some((paths) =>
@@ -210,7 +232,7 @@ export class VaultHub {
   }
   #syncDirectoryWatches(): boolean {
     try {
-      const planned = planDirectoryWatches(this.root, this.reserved);
+      const planned = planDirectoryWatches(this.fs);
       for (const [directory, { watcher, recursive }] of this.#watchers) {
         if (directory && planned.get(directory) !== recursive) {
           this.#watchers.delete(directory);
@@ -237,7 +259,7 @@ export class VaultHub {
   #reconcileWatches(): void {
     if (
       !this.#watchers.has("") &&
-      !this.reserved.isReservedRelative(this.root, "")
+      !this.reserved.isReservedTrackedRelative(this.root, "")
     ) {
       this.#addWatch("", false);
       this.#watchesDirty = true;
@@ -255,11 +277,10 @@ export class VaultHub {
       this.#watchers.has(name)
     ) return true;
     try {
-      return Deno.lstatSync(path.join(this.root, name)).isDirectory;
+      return this.fs.inspect(name)?.kind === "directory";
     } catch (error) {
       if (
-        error instanceof Deno.errors.NotFound ||
-        error instanceof Deno.errors.NotADirectory
+        error instanceof VaultPathError && error.kind === "refused"
       ) {
         return false;
       }
@@ -292,12 +313,12 @@ export class VaultHub {
           if (relative === null) continue;
           const parent = path.dirname(relative);
           const scope = parent === "." ? "" : parent;
-          if (this.reserved.isReservedRelative(this.root, relative)) {
+          if (this.reserved.isReservedTrackedRelative(this.root, relative)) {
             // A reserved boundary can change coverage but cannot postpone a
             // pending scan. If idle, the periodic scan will reconcile it.
             if (
               structure && relative &&
-              !this.reserved.isReservedRelative(this.root, scope)
+              !this.reserved.isReservedTrackedRelative(this.root, scope)
             ) {
               this.#markWatchesDirty(relative);
             }
@@ -373,7 +394,7 @@ export class VaultHub {
   #visiblePath(absolute: string): string | null {
     const relative = this.relativePath(absolute);
     return relative === null ||
-        this.reserved.isReservedRelative(this.root, relative)
+        this.reserved.isReservedTrackedRelative(this.root, relative)
       ? null
       : relative;
   }
@@ -424,32 +445,26 @@ export class VaultHub {
           if (descendants.length) {
             for (const file of descendants) {
               const destination = relative + file.diskPath.slice(old.length);
-              if (this.reserved.isReservedRelative(this.root, destination)) {
-                mutations.set(file.key, { path: file.diskPath });
-                continue;
-              }
-              const observed = observeFile(
-                this.root,
-                destination,
-                this.reserved,
-              );
+              const observed = this.reserved.isReservedTrackedRelative(
+                  this.root,
+                  destination,
+                )
+                ? null
+                : observeFile(this.fs, destination);
               if (observed) {
                 mutations.set(pathKey(destination), {
                   path: destination,
                   oldPath: file.diskPath,
                   file: observed,
                 });
+              } else {
+                mutations.set(file.key, { path: file.diskPath });
               }
             }
           }
           mutations.delete(pathKey(old));
         }
-        let file;
-        try {
-          file = observeFile(this.root, relative, this.reserved);
-        } catch (error) {
-          if (!(error instanceof Deno.errors.NotFound)) throw error;
-        }
+        const file = observeFile(this.fs, relative);
         if (file) {
           const previous = this.store.fileState(relative);
           if (previous && previous.diskPath !== relative && !old) {
@@ -560,15 +575,7 @@ export class VaultHub {
   }
   /** One vault coordinate system for canonical storage effects and configured-root walks. */
   relativePath(absolute: string): string | null {
-    const resolved = path.resolve(absolute);
-    // A configured alias can itself live inside the real root and point to an
-    // ancestor. Prefer that explicit root spelling before the enclosing real one.
-    for (const root of [this.#configuredRoot, this.root]) {
-      if (within(root, resolved)) {
-        return path.relative(root, resolved).split(path.SEPARATOR).join("/");
-      }
-    }
-    return null;
+    return this.fs.root.relativePath(absolute);
   }
   collisions() {
     return this.#scanner.collisions();

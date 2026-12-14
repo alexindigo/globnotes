@@ -51,15 +51,14 @@ export function createIdentityVaultChanges(
     ) {
       throw new HttpError(400, "Invalid change cursor");
     }
-    const hub = services.hub, root = services.root;
+    const hub = services.hub;
     const project = (entries: ChangeEntry[]) =>
-      entries.map((e) => browserChange(e, root, hub.reserved)).filter((e) =>
-        e !== null
-      ).map((entry) => {
-        if (access.canManageVault) return entry;
-        const { peer: _peer, ...visible } = entry;
-        return visible;
-      });
+      entries.map((e) => browserChange(e, hub.fs)).filter((e) => e !== null)
+        .map((entry) => {
+          if (access.canManageVault) return entry;
+          const { peer: _peer, ...visible } = entry;
+          return visible;
+        });
     // Driver metadata is administrative; readers never read or subscribe to it.
     const drivers = access.canManageVault ? services.drivers?.() ?? null : null;
     if (

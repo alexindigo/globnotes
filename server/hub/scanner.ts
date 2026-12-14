@@ -1,95 +1,36 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-import { createHash } from "node:crypto";
-import * as path from "@std/path";
 import { logger } from "../logger.ts";
-import { isStagingName } from "./effects.ts";
-import { pathKey, within } from "./paths.ts";
-import {
-  asReservedRoots,
-  hasReservedSegment,
-  type ReservedRoots,
-} from "./reserved_roots.ts";
+import { pathKey } from "./paths.ts";
+import { ReservedRoots } from "./reserved_roots.ts";
 import type { HubStore } from "./store.ts";
 import type { Collision, Mutation, Observation, ScanStats } from "./types.ts";
-
-/** Check the whole relative route before opening a file or walking a target. */
-function routeInfo(root: string, relative: string): Deno.FileInfo | null {
-  let current = root;
-  let info = Deno.lstatSync(root);
-  for (const component of relative.split("/").filter(Boolean)) {
-    current = path.join(current, component);
-    info = Deno.lstatSync(current);
-    if (info.isSymlink) return null;
-  }
-  return info;
-}
+import {
+  VaultFs,
+  VaultPathError,
+  VaultRoot,
+  VaultUnstableReadError,
+} from "./vault_fs.ts";
+export { verifyHealthyRoot } from "./vault_fs.ts";
 
 /** Stream bytes; never keep note contents in hub state. No symlink traversal. */
 export function observeFile(
-  root: string,
+  root: string | VaultFs,
   relative: string,
   reserved?: ReservedRoots,
 ): Observation | null {
-  if (
-    hasReservedSegment(relative) || reserved?.isReservedRelative(root, relative)
-  ) {
-    return null;
-  }
-  const filename = path.join(root, relative);
-  if (!routeInfo(root, relative)?.isFile) return null;
-  const handle = Deno.openSync(filename, { read: true });
+  const fs = typeof root === "string"
+    ? new VaultFs(
+      new VaultRoot(root, reserved ?? new ReservedRoots({ stateRoots: [] })),
+    )
+    : root;
   try {
-    const info = handle.statSync();
-    if (!info.isFile) return null;
-    const hash = createHash("sha256"), buffer = new Uint8Array(64 * 1024);
-    let length;
-    while ((length = handle.readSync(buffer)) !== null) {
-      hash.update(buffer.subarray(0, length));
-    }
-    const after = handle.statSync();
-    if (
-      info.size !== after.size ||
-      info.mtime?.getTime() !== after.mtime?.getTime()
-    ) {
-      throw new Error("File changed during hub observation");
-    }
-    return {
-      key: pathKey(relative),
-      diskPath: relative,
-      hash: hash.digest("hex"),
-      size: info.size,
-      mtimeMs: info.mtime?.getTime() ?? 0,
-    };
-  } finally {
-    handle.close();
-  }
-}
-
-type RootIdentity = { dev: number | null; ino: number | null };
-
-export function verifyHealthyRoot(
-  root: string,
-  expected: RootIdentity | null,
-): { ok: true; identity: RootIdentity } | { ok: false; reason: string } {
-  try {
-    const info = Deno.statSync(root);
-    if (!info.isDirectory) {
-      return { ok: false, reason: "Vault root is not a directory" };
-    }
-    const identity = { dev: info.dev ?? null, ino: info.ino ?? null };
-    if (
-      expected && expected.dev !== null && expected.ino !== null &&
-      (identity.dev !== expected.dev || identity.ino !== expected.ino)
-    ) return { ok: false, reason: "Vault root identity changed" };
-    return { ok: true, identity };
+    return fs.hashFile(relative);
   } catch (error) {
-    return { ok: false, reason: String(error) };
+    if (error instanceof VaultPathError && error.kind === "refused") {
+      return null;
+    }
+    throw error;
   }
-}
-
-function captureRootIdentity(root: string): RootIdentity | null {
-  const check = verifyHealthyRoot(root, null);
-  return check.ok ? check.identity : null;
 }
 
 export class HubScanner {
@@ -97,21 +38,11 @@ export class HubScanner {
   readonly #unknownWarnings = new Set<string>();
   #collisions: Collision[] = [];
   #namespace = new Map<string, string>();
-  #rootIdentity: RootIdentity | null;
-  readonly reserved: ReservedRoots;
-  readonly statePath: string;
   constructor(
-    readonly root: string,
-    statePath: string | ReservedRoots,
+    readonly fs: VaultFs,
     readonly store: HubStore,
     readonly expected: (name: string) => boolean,
-  ) {
-    this.reserved = asReservedRoots(statePath);
-    this.statePath = typeof statePath === "string"
-      ? statePath
-      : statePath.statePath;
-    this.#rootIdentity = captureRootIdentity(this.root);
-  }
+  ) {}
   collisions(): Collision[] {
     return structuredClone(this.#collisions);
   }
@@ -132,7 +63,7 @@ export class HubScanner {
         logger.warning(`Hub scan could not read '${relative}': ${error}`);
       }
     };
-    const rootCheck = verifyHealthyRoot(this.root, this.#rootIdentity);
+    const rootCheck = this.fs.root.verifyHealthy();
     if (!rootCheck.ok) {
       unknown("", rootCheck.reason);
       return { mutations: [], stats, namespaceChanged: false };
@@ -155,67 +86,22 @@ export class HubScanner {
       names.set(key, matches);
       stats.files++;
     };
-    const walk = (relative: string) => {
-      const absolute = path.join(this.root, relative);
-      if (!within(this.root, absolute)) return;
-      try {
-        if (this.reserved.isReservedRelative(this.root, relative)) return;
-        const info = routeInfo(this.root, relative);
-        if (!info) {
-          stats.symlinks++;
-          return;
-        }
-        if (info.isFile) {
-          if (!isStagingName(relative)) addFile(relative);
-          return;
-        }
-        if (!info.isDirectory) return;
-        namespace.set(relative, "directory");
-        const entries = [...Deno.readDirSync(absolute)].sort((a, b) =>
-          a.name < b.name ? -1 : a.name > b.name ? 1 : 0
-        );
-        for (const entry of entries) {
-          // Gate staging files are not vault content (hub/effects.ts).
-          if (
-            this.reserved.isReservedName(entry.name) ||
-            isStagingName(entry.name)
-          ) continue;
-          const name = relative ? `${relative}/${entry.name}` : entry.name;
-          if (entry.isSymlink) {
-            namespace.set(name, "symlink");
-            stats.symlinks++;
-            continue;
-          }
-          try {
-            if (this.reserved.isReservedRelative(this.root, name)) continue;
-          } catch (error) {
-            if (!(error instanceof Deno.errors.NotFound)) unknown(name, error);
-            continue;
-          }
-          if (entry.isDirectory) {
-            namespace.set(name, "directory");
-            walk(name);
-            continue;
-          }
-          if (!entry.isFile) {
-            namespace.set(name, "other");
-            continue;
-          }
-          addFile(name);
-        }
-      } catch (error) {
-        if (!relative || !(error instanceof Deno.errors.NotFound)) {
-          unknown(relative, error);
-        }
-      }
-    };
     // Collapse overlapping scopes so watcher hints cannot double-observe a file.
     const scopes = [...new Set(targets)].filter((dir, i, all) =>
       !all.some((parent, j) =>
         j !== i && (parent === "" || dir.startsWith(parent + "/"))
       )
     );
-    for (const dir of scopes) walk(dir);
+    const walked = this.fs.walk(scopes);
+    for (const issue of walked.unknown) unknown(issue.path, issue.error);
+    if (unreadable.includes("")) {
+      return { mutations: [], stats, namespaceChanged: false };
+    }
+    stats.symlinks = walked.symlinks;
+    for (const { relative, kind } of walked.entries) {
+      if (kind === "file") addFile(relative);
+      else namespace.set(relative, kind);
+    }
     const inScope = (name: string) =>
       scopes.some((d) => !d || name === d || name.startsWith(d + "/"));
     // Choose one owner only after collecting the normalized namespace. Two
@@ -225,11 +111,7 @@ export class HubScanner {
       if (paths.some((name) => this.expected(name))) continue;
       if (previous && !paths.includes(previous.diskPath)) {
         try {
-          const owner = observeFile(
-            this.root,
-            previous.diskPath,
-            this.reserved,
-          );
+          const owner = observeFile(this.fs, previous.diskPath);
           if (owner) {
             paths.unshift(previous.diskPath);
             found.set(key, owner);
@@ -237,42 +119,45 @@ export class HubScanner {
             continue;
           }
         } catch (error) {
-          if (!(error instanceof Deno.errors.NotFound)) {
-            unknown(previous.diskPath, error);
-            continue;
-          }
+          unknown(previous.diskPath, error);
+          continue;
         }
       }
       const name = previous && paths.includes(previous.diskPath)
         ? previous.diskPath
         : paths[0];
       try {
-        const info = Deno.lstatSync(path.join(this.root, name));
+        const info = this.fs.inspect(name);
+        if (!info) {
+          unknown(name, "File disappeared during hub observation");
+          continue;
+        }
         if (
-          previous?.diskPath === name && previous.size === info.size &&
-          previous.mtimeMs === (info.mtime?.getTime() ?? 0)
+          info.kind === "file" && previous?.diskPath === name &&
+          previous.size === info.size && previous.mtimeMs === info.mtimeMs
         ) {
           found.set(key, previous);
-        } else {
-          const file = observeFile(this.root, name, this.reserved);
+        } else if (info.kind === "file") {
+          const file = this.fs.hashFile(name);
           stats.hashed++;
           if (file) found.set(key, file);
+          else unknown(name, "File disappeared during hub observation");
+        } else {
+          stats.hashed++;
         }
       } catch (error) {
+        if (error instanceof VaultUnstableReadError) stats.hashed++;
         unknown(name, error);
       }
     }
-    const postCheck = verifyHealthyRoot(
-      this.root,
-      this.#rootIdentity ?? rootCheck.identity,
-    );
+    const postCheck = this.fs.root.verifyHealthy();
     if (!postCheck.ok && !unreadable.includes("")) {
+      unreadable.length = 0;
       unknown("", postCheck.reason);
     }
     if (unreadable.includes("")) {
       return { mutations: [], stats, namespaceChanged: false };
     }
-    this.#rootIdentity ??= rootCheck.identity;
     this.#collisions = this.#collisions.filter((c) =>
       !names.has(c.key) && !c.paths.some(inScope)
     );

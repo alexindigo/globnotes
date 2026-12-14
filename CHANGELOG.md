@@ -14,6 +14,8 @@
   metadata roots can safely share an instance.
 - Prepare independently owned vault services and background work while keeping
   single-vault routing.
+- Use one filesystem reader for tracked vault paths. Browser change notices
+  no longer report a deletion when a rename target cannot be inspected.
 
 ## v3.0.1 (2026-12-03)
 

@@ -25,11 +25,17 @@ watcher leaves periodic scans active. Scans are synchronous and serialized
 with the synchronous managed storage effects/recording on the server thread.
 `scanNow()` is an in-process test seam, not an HTTP endpoint.
 
-Dot folders and all file types are included, except the canonical host state
-directory (including hub DB/WAL files). Symlinks are counted but not followed.
+`VaultRoot` binds the configured and canonical paths and verifies the directory's
+identity. Its `VaultFs` owns inspection and reads for the tracked hub namespace.
+Regular files in dot folders are included; reserved metadata roots, `.globnotes`
+segments and staging names are excluded. Symlinks are counted but not followed.
 Unchanged size+mtime skips hashing; SHA-256 is streamed otherwise. Unreadable
 subtrees are unknown, never interpreted as deletion. Only an unambiguous
 one-source/one-destination content-hash match in a scan is a rename.
+Browser changes and conflict comparisons apply their existing read visibility
+checks to tracked paths. A storage error does not become a deletion notice or
+close a conflict. Browser delivery withholds the affected entry and continues
+with any later readable changes.
 
 The log records observed content states, not individual outside writes. Same-size
 writes sharing the recorded mtime are indistinguishable to a scan; intermediate
@@ -62,11 +68,14 @@ back as a local change on the next scan. Callers must always settle expectations
 including a no-effect failure. This does not change save semantics or provide
 filesystem CAS against outside programs.
 
-If actual storage effects occurred but hub reconciliation cannot be verified,
-the operation reports `operation_partial` rather than acknowledging an unrecorded
-version as success. The public HTTP error's `partial` object contains
-`completedPaths` and an optional `failedPath`; detailed storage-effect journals
-are attached to lifecycle fact metadata instead.
+The tracked reader observes the regular file it opens after checking the route.
+Confirmed disappearance at open is an absence. If the open file changes during
+reading, the reader retries from a fresh handle, then fails if all three reads
+are unstable. The scanner treats that file as unknown and continues scanning
+its siblings. If observation fails during journal reconciliation after storage
+effects occurred, the operation reports `operation_partial`. The HTTP error's
+`partial` object contains `completedPaths` and an optional `failedPath`;
+detailed storage-effect journals are attached to lifecycle fact metadata instead.
 
 Derived projections are isolated per entry: a failed index update or fact read
 is logged without dropping the remaining entries and their sync boundary.

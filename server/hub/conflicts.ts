@@ -2,11 +2,12 @@
 import { HttpError } from "@pathfinder/pathfinder";
 import { createHash } from "node:crypto";
 import { guessType } from "../files/mimetypes.ts";
-import { readableVaultPath } from "./browser_changes.ts";
+import { isBrowserPath, readableTrackedPath } from "./browser_changes.ts";
 import type { VaultHub } from "./hub.ts";
 import type { Conflict } from "./types.ts";
 import { type Base, checkBase, parseBase } from "./gate.ts";
 import { baseRequired, OperationError } from "../plugins/errors.ts";
+import { VaultPathError, VaultStorageIoError } from "./vault_fs.ts";
 
 export type ConflictAction = "original" | "copy" | "both" | "merge";
 export interface ConflictResolution {
@@ -127,16 +128,8 @@ export function readableConflict(
   record: Conflict,
 ): boolean {
   const reserved = context.hub.reserved.withAdditional(context.stateRoot);
-  return !!readableVaultPath(
-    context.hub.root,
-    reserved,
-    record.path,
-  ) &&
-    !!readableVaultPath(
-      context.hub.root,
-      reserved,
-      record.copyPath,
-    );
+  return !!readableTrackedPath(context.hub.fs, record.path, reserved) &&
+    !!readableTrackedPath(context.hub.fs, record.copyPath, reserved);
 }
 export function listConflicts(context: ConflictContext) {
   const conflicts = context.hub.conflicts().filter((record) =>
@@ -182,35 +175,45 @@ export function readConflictVersion(
   context: ConflictContext,
   name: string,
 ): ConflictVersion {
-  const filename = readableVaultPath(
-    context.hub.root,
-    context.hub.reserved.withAdditional(context.stateRoot),
-    name,
-  );
-  if (!filename) throw new HttpError(404, "Conflict not found.");
-  const handle = Deno.openSync(filename, { read: true });
+  if (!isBrowserPath(name)) throw new HttpError(404, "Conflict not found.");
+  let opened: ReturnType<VaultHub["fs"]["openRead"]>;
   try {
-    const info = handle.statSync();
-    if (!info.isFile) throw new HttpError(404, "Conflict not found.");
+    opened = context.hub.fs.openRead(
+      name,
+      context.hub.reserved.withAdditional(context.stateRoot),
+    );
+  } catch (error) {
+    if (error instanceof VaultPathError) {
+      throw new HttpError(404, "Conflict not found.");
+    }
+    throw error;
+  }
+  const { handle, info } = opened;
+  try {
     const markdown = name.endsWith(".md");
     const bytes = markdown && info.size <= INLINE_BYTES
       ? new Uint8Array(info.size)
       : null;
     const hash = createHash("sha256"), buffer = new Uint8Array(64 * 1024);
     let size = 0, length;
-    while ((length = handle.readSync(buffer)) !== null) {
-      hash.update(buffer.subarray(0, length));
-      if (bytes && size + length <= bytes.length) {
-        bytes.set(buffer.subarray(0, length), size);
+    let after: Deno.FileInfo;
+    try {
+      while ((length = handle.readSync(buffer)) !== null) {
+        hash.update(buffer.subarray(0, length));
+        if (bytes && size + length <= bytes.length) {
+          bytes.set(buffer.subarray(0, length), size);
+        }
+        size += length;
       }
-      size += length;
+      after = handle.statSync();
+    } catch (cause) {
+      throw new VaultStorageIoError("Could not read conflict file", { cause });
     }
-    const after = handle.statSync();
     if (
       size !== info.size || info.size !== after.size ||
       info.mtime?.getTime() !== after.mtime?.getTime()
     ) {
-      throw new Error("File changed during conflict comparison");
+      throw new VaultStorageIoError("File changed during conflict comparison");
     }
     const result: ConflictVersion = {
       path: name,

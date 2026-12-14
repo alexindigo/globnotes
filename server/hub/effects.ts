@@ -114,12 +114,13 @@ export class VaultEffects {
   readonly #roots: string[];
   readonly #protectedRoots?: () => readonly string[];
   constructor(
-    vaultRoot: string,
+    vaultRoot: string | { configured: string; canonical: string },
     options: { protectedRoots?: () => readonly string[] } = {},
   ) {
-    this.#roots = [
-      ...new Set([path.resolve(vaultRoot), canonicalLoose(vaultRoot)]),
-    ];
+    const roots = typeof vaultRoot === "string"
+      ? [path.resolve(vaultRoot), canonicalLoose(vaultRoot)]
+      : [vaultRoot.configured, vaultRoot.canonical];
+    this.#roots = [...new Set(roots)];
     this.#protectedRoots = options.protectedRoots;
   }
 

@@ -104,6 +104,24 @@ Deno.test("hub watcher: state writes have no covering watch or delivered events"
   assert(f.watches.every((watch) => watch.closed), "stop closes every watch");
 });
 
+Deno.test("hub watcher: a backslash-delimited spelling is an ordinary filename", async () => {
+  const f = fixture();
+  try {
+    Deno.mkdirSync(`${f.vault}/notes/.globnotes`, { recursive: true });
+    f.hub.start();
+    const name = "notes\\.globnotes\\draft.md";
+    Deno.writeTextFileSync(`${f.vault}/${name}`, "tracked");
+    Deno.writeTextFileSync(`${f.vault}/notes/.globnotes/draft.md`, "private");
+    await waitUntil(
+      () => f.hub.fileState(name) ? done() : pending(f.hub.sequence()),
+      { label: "watcher publishes the literal filename" },
+    );
+    assertEquals(f.hub.store.files().map(({ diskPath }) => diskPath), [name]);
+  } finally {
+    f.close();
+  }
+});
+
 Deno.test("reserved roots: live watchers do not cover a nested metadata directory", async () => {
   const f = fixture();
   try {

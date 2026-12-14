@@ -1,8 +1,11 @@
 import { testMetadata, testServices } from "./helpers/environment.ts";
 // SPDX-License-Identifier: LGPL-3.0-only
 import { assert, assertEquals } from "@std/assert";
-import { VaultHub } from "../server/hub/hub.ts";
+import { planDirectoryWatches, VaultHub } from "../server/hub/hub.ts";
 import { contentVersion } from "../server/hub/merge.ts";
+import { ReservedRoots } from "../server/hub/reserved_roots.ts";
+import { VaultRoot } from "../server/hub/vault_fs.ts";
+import { readableTrackedPath } from "../server/hub/browser_changes.ts";
 import type { ChangeEntry } from "../server/hub/types.ts";
 import {
   directoryNames,
@@ -16,6 +19,7 @@ import {
 function fixture(
   env: FixtureEnvironment = testEnvironment(),
   externalState = false,
+  options?: ConstructorParameters<typeof VaultHub>[3],
 ) {
   const root = Deno.makeTempDirSync();
   Deno.mkdirSync(`${root}/vault`);
@@ -23,6 +27,7 @@ function fixture(
     `${root}/vault`,
     testMetadata(externalState ? `${root}/state` : `${root}/vault/.globnotes`),
     testServices(env).hub,
+    options,
   );
   const batches: ChangeEntry[][] = [];
   hub.subscribe((entries) => batches.push(entries));
@@ -142,6 +147,310 @@ Deno.test("hub scanner: equal size+mtime coalesces writes; either changed stat h
       "modified",
     ]);
     assertEquals(f.hub.scanNow().hashed, 0);
+  } finally {
+    f.close();
+  }
+});
+
+Deno.test("hub scanner: tracked path components use slash separators, including managed changes", () => {
+  const f = fixture();
+  try {
+    const name = "notes\\.globnotes\\draft.md";
+    const reserved = "notes/.globnotes/draft.md";
+    Deno.mkdirSync(`${f.vault}/notes/.globnotes`, { recursive: true });
+    Deno.writeTextFileSync(`${f.vault}/${reserved}`, "private");
+    Deno.writeTextFileSync(`${f.vault}/${name}`, "first");
+    assertEquals(f.hub.scanNow().hashed, 1);
+    const original = f.hub.fileState(name)!;
+    assertEquals([original.diskPath, original.hash], [
+      name,
+      contentVersion("first"),
+    ]);
+    assertEquals(f.hub.scanNow([name, reserved]).hashed, 0);
+    Deno.writeTextFileSync(`${f.vault}/${name}`, "second version");
+    assertEquals(f.hub.scanNow([name]).hashed, 1);
+    assertEquals(f.hub.fileState(name)?.hash, contentVersion("second version"));
+    assertEquals(f.hub.fileState(reserved), null);
+    const token = f.hub.expect([
+      `${f.vault}/${name}`,
+      `${f.vault}/${reserved}`,
+    ]);
+    Deno.writeTextFileSync(`${f.vault}/${name}`, "managed version");
+    f.hub.record(token, [
+      { kind: "write", path: `${f.vault}/${name}` },
+      { kind: "write", path: `${f.vault}/${reserved}` },
+    ], "api");
+    assertEquals(
+      f.hub.fileState(name)?.hash,
+      contentVersion("managed version"),
+    );
+    assertEquals(readableTrackedPath(f.hub.fs, name), null);
+    assertEquals(
+      f.batches.flat().map(({ path, kind, peer }) => [path, kind, peer]),
+      [
+        [name, "created", "local"],
+        [name, "modified", "local"],
+        [name, "modified", "globnotes"],
+      ],
+    );
+  } finally {
+    f.close();
+  }
+});
+
+Deno.test("hub scanner: a supplied VaultRoot also reserves the HubStore path before scanning or watching", () => {
+  const root = Deno.makeTempDirSync();
+  const vault = `${root}/vault`;
+  const state = `${vault}/work/metadata`;
+  let hub: VaultHub | undefined;
+  try {
+    Deno.mkdirSync(state, { recursive: true });
+    Deno.writeTextFileSync(`${vault}/work/ordinary.md`, "visible");
+    Deno.writeTextFileSync(`${state}/private.md`, "private");
+    const reserved = new ReservedRoots({ stateRoots: [] });
+    const binding = new VaultRoot(vault, reserved);
+    hub = new VaultHub(binding, state, testServices().hub);
+    assert(hub.reserved.containsCanonical(`${state}/hub.sqlite`));
+    assert(hub.fs.root.reserved === hub.reserved);
+    assertEquals(hub.fs.root.verifyHealthy(), binding.verifyHealthy());
+    assertEquals(hub.scanNow().files, 1);
+    assertEquals(hub.store.files().map(({ diskPath }) => diskPath), [
+      "work/ordinary.md",
+    ]);
+    assertEquals(planDirectoryWatches(hub.fs), new Map([["work", false]]));
+  } finally {
+    try {
+      hub?.stop();
+    } finally {
+      Deno.removeSync(root, { recursive: true });
+    }
+  }
+});
+
+for (const site of ["direct file", "renamed directory"] as const) {
+  Deno.test(`hub journal: ${site} disappearing at open preserves sibling observations`, () => {
+    const f = fixture();
+    const originalOpen = Deno.openSync;
+    const inDirectory = site === "renamed directory";
+    const oldName = inDirectory ? "from/gone.md" : "gone.md";
+    const name = inDirectory ? "to/gone.md" : oldName;
+    const destination = `${Deno.realPathSync(f.vault)}/${name}`;
+    let disappeared = false;
+    try {
+      if (inDirectory) {
+        Deno.mkdirSync(`${f.vault}/from`);
+        Deno.writeTextFileSync(`${f.vault}/from/stays.md`, "move this too");
+      }
+      Deno.writeTextFileSync(`${f.vault}/${oldName}`, "currently tracked");
+      f.hub.scanNow();
+      const token = f.hub.expect([f.vault]);
+      Deno.writeTextFileSync(`${f.vault}/first.md`, "observed before the race");
+      Deno.writeTextFileSync(`${f.vault}/last.md`, "observed after the race");
+      if (inDirectory) Deno.renameSync(`${f.vault}/from`, `${f.vault}/to`);
+      Deno.openSync = (target, options) => {
+        if (target === destination && !disappeared) {
+          Deno.removeSync(destination);
+          disappeared = true;
+        }
+        return originalOpen(target, options);
+      };
+      f.hub.record(token, [
+        { kind: "write", path: `${f.vault}/first.md` },
+        inDirectory
+          ? {
+            kind: "rename",
+            oldPath: `${f.vault}/from`,
+            path: `${f.vault}/to`,
+          }
+          : { kind: "write", path: destination },
+        { kind: "write", path: `${f.vault}/last.md` },
+      ], "api");
+      assert(
+        disappeared,
+        "the file was present until the observation opened it",
+      );
+      assertEquals(
+        f.batches.at(-1)?.map(({ path, oldPath, kind, peer }) => [
+          path,
+          oldPath,
+          kind,
+          peer,
+        ]),
+        [
+          ["first.md", null, "created", "globnotes"],
+          [oldName, null, "deleted", "globnotes"],
+          ...(inDirectory
+            ? [["to/stays.md", "from/stays.md", "renamed", "globnotes"]]
+            : []),
+          ["last.md", null, "created", "globnotes"],
+        ],
+      );
+      assertEquals(f.hub.fileState(oldName), null);
+      assertEquals(f.hub.fileState(name), null);
+    } finally {
+      Deno.openSync = originalOpen;
+      f.close();
+    }
+  });
+}
+
+Deno.test("hub journal: a replaced conflict member is recorded immediately and follows the next rename", () => {
+  const f = fixture();
+  const open = Deno.openSync;
+  const from = `${f.hub.root}/from`;
+  const middle = `${f.hub.root}/middle`;
+  const to = `${f.hub.root}/to`;
+  const replacement = "edited copy";
+  try {
+    Deno.mkdirSync(from);
+    Deno.writeTextFileSync(`${from}/copy.md`, "initial copy");
+    Deno.writeTextFileSync(`${f.vault}/original.md`, "original");
+    f.hub.scanNow();
+    f.hub.recordConflict({
+      id: "pair",
+      path: "original.md",
+      copyPath: "from/copy.md",
+      peer: "import-peer",
+      reason: "concurrent",
+      state: "open",
+      createdAt: "now",
+      resolvedAt: null,
+    });
+    const first = f.hub.expect([from, middle]);
+    Deno.renameSync(from, middle);
+    let opens = 0;
+    Deno.openSync = (target, options) => {
+      if (target === `${middle}/copy.md` && ++opens === 1) {
+        Deno.renameSync(`${middle}/copy.md`, `${f.root}/displaced`);
+        Deno.writeTextFileSync(`${middle}/copy.md`, replacement);
+      }
+      return open(target, options);
+    };
+    const acknowledged: Array<readonly ChangeEntry[]> = [];
+    const batches = f.batches.length;
+    f.hub.record(
+      first,
+      [{ kind: "rename", oldPath: from, path: middle }],
+      "api",
+      "import-peer",
+      (entries) => acknowledged.push(entries),
+    );
+    Deno.openSync = open;
+    assertEquals(opens, 1);
+    assertEquals(acknowledged, [f.batches[batches]]);
+    assertEquals(f.hub.conflict("pair")?.copyPath, "middle/copy.md");
+    assertEquals(
+      f.hub.fileState("middle/copy.md")?.hash,
+      contentVersion(replacement),
+    );
+
+    const second = f.hub.expect([middle, to]);
+    Deno.renameSync(middle, to);
+    f.hub.record(
+      second,
+      [{ kind: "rename", oldPath: middle, path: to }],
+      "api",
+    );
+    Deno.mkdirSync(from);
+    Deno.writeTextFileSync(`${from}/copy.md`, "new source file");
+    f.hub.scanNow();
+    const conflict = f.hub.conflict("pair")!;
+    assertEquals([conflict.state, conflict.path, conflict.copyPath], [
+      "open",
+      "original.md",
+      "to/copy.md",
+    ]);
+    assertEquals(
+      f.batches.slice(batches).map((entries) =>
+        entries.map(({ kind, path, oldPath }) => [kind, path, oldPath])
+      ),
+      [
+        [["renamed", "middle/copy.md", "from/copy.md"]],
+        [["renamed", "to/copy.md", "middle/copy.md"]],
+        [["created", "from/copy.md", null]],
+      ],
+    );
+    assertEquals(
+      f.hub.fileState("to/copy.md")?.hash,
+      contentVersion(replacement),
+    );
+    assertEquals(f.hub.fileState("from/copy.md")?.vector, { local: 1 });
+  } finally {
+    Deno.openSync = open;
+    f.close();
+  }
+});
+
+Deno.test("hub scanner: a sustained in-place edit is unknown and does not block a sibling", () => {
+  const f = fixture();
+  const open = Deno.openSync;
+  const racing = `${f.hub.root}/racing.md`;
+  try {
+    Deno.writeTextFileSync(racing, "previous");
+    f.hub.scanNow();
+    const previous = f.hub.fileState("racing.md");
+    assert(previous);
+    let body = "new contents";
+    Deno.writeTextFileSync(racing, body);
+    Deno.writeTextFileSync(`${f.vault}/sibling.md`, "new sibling");
+    let reads = 0;
+    Deno.openSync = (target, options) => {
+      const handle = open(target, options);
+      if (target !== racing) return handle;
+      const nativeRead = handle.readSync.bind(handle);
+      let edited = false;
+      handle.readSync = (buffer) => {
+        const length = nativeRead(buffer);
+        if (!edited && length !== null) {
+          edited = true;
+          reads++;
+          body += "x";
+          Deno.writeTextFileSync(racing, body);
+        }
+        return length;
+      };
+      return handle;
+    };
+    assertEquals(f.hub.scanNow().unknown, ["racing.md"]);
+    assertEquals(reads, 3);
+    assertEquals(f.hub.fileState("racing.md"), previous);
+    assertEquals(
+      f.batches.at(-1)?.map(({ kind, path }) => [kind, path]),
+      [["created", "sibling.md"]],
+    );
+    Deno.openSync = open;
+    assertEquals(f.hub.scanNow().unknown, []);
+    assertEquals(f.hub.fileState("racing.md")?.hash, contentVersion(body));
+  } finally {
+    Deno.openSync = open;
+    f.close();
+  }
+});
+
+Deno.test("hub scanner: full and scoped scans agree on an unchanged symlink", () => {
+  const f = fixture();
+  try {
+    Deno.mkdirSync(`${f.vault}/dir`);
+    Deno.writeTextFileSync(`${f.vault}/dir/note.md`, "tracked");
+    Deno.symlinkSync(`${f.vault}/dir`, `${f.vault}/alias`);
+    assertEquals(f.hub.scanNow().symlinks, 1);
+    const invalidations: boolean[][] = [];
+    const dispose = f.hub.subscribeNamespace((files, structure) =>
+      invalidations.push([files, structure])
+    );
+    try {
+      assertEquals(f.hub.scanNow(["alias"]).symlinks, 1);
+      assertEquals(f.hub.scanNow().symlinks, 1);
+      assertEquals(invalidations, []);
+      const full = f.hub.fs.walk().entries.filter(({ relative }) =>
+        relative === "alias"
+      );
+      assertEquals(full.length, 1);
+      assertEquals(f.hub.fs.walk(["alias"]).entries, full);
+      assertEquals(f.hub.fs.walk(["alias/note.md"]).entries, []);
+    } finally {
+      dispose();
+    }
   } finally {
     f.close();
   }

@@ -10,6 +10,7 @@ import { createUuid } from "../shared/uuid.ts";
 import { signIn } from "./helpers/session_delivery.ts";
 import { done, pending, waitUntil } from "./helpers/wait.ts";
 import { OperationError } from "../server/plugins/errors.ts";
+import { browserChange } from "../server/hub/browser_changes.ts";
 
 const fixture = () => hubOperationsFixture({}, { httpEverybody: "edit" });
 
@@ -61,6 +62,53 @@ const subscriptionsGone = (count: () => number) =>
     const observed = count();
     return observed === 0 ? done() : pending(observed);
   }, { label: "stream subscriptions released" });
+
+Deno.test("hub changes: withhold an unreadable rename and deliver the next entry in the same poll", async () => {
+  const f = await fixture();
+  const lstat = Deno.lstatSync;
+  try {
+    Deno.writeTextFileSync(`${f.vault}/before.md`, "original");
+    f.hub.scanNow();
+    const seq = f.hub.sequence();
+    Deno.renameSync(`${f.vault}/before.md`, `${f.vault}/after.md`);
+    Deno.writeTextFileSync(`${f.vault}/later.md`, "readable");
+    f.hub.scanNow();
+    const entries = f.hub.changesSince(seq).entries;
+    assertEquals(
+      entries.map(({ kind, path, oldPath }) => [kind, path, oldPath]),
+      [
+        ["renamed", "after.md", "before.md"],
+        ["created", "later.md", null],
+      ],
+    );
+    const [rename, later] = entries;
+    assertEquals(rename.batch, later.batch);
+    const canonicalVault = Deno.realPathSync(f.vault);
+    for (const name of ["after.md", "before.md"]) {
+      const fault = new Deno.errors.PermissionDenied("rename route denied");
+      Deno.lstatSync = (target) => {
+        if (target === `${canonicalVault}/${name}`) throw fault;
+        return lstat(target);
+      };
+      assertEquals(browserChange(rename, f.hub.fs), null);
+      const response = await changes(request(`?since=${seq}&poll=1`));
+      assertEquals(response.status, 200);
+      assertEquals(await response.json(), {
+        entries: [{
+          seq: later.seq,
+          path: "later.md",
+          kind: "created",
+          hash: later.afterHash,
+        }],
+        next: later.seq,
+        conflictRevision: 0,
+      });
+    }
+  } finally {
+    Deno.lstatSync = lstat;
+    await f.close();
+  }
+});
 
 Deno.test("hub changes: polling filters hidden/state paths and returns a resumable cursor", async () => {
   const f = await fixture();

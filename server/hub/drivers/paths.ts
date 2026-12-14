@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import * as path from "@std/path";
 import { isStagingName } from "../effects.ts";
-import { pathKey, within } from "../paths.ts";
+import { pathKey } from "../paths.ts";
 import { isReservedSegment } from "../reserved_roots.ts";
 import type { VaultHub } from "../hub.ts";
+import {
+  isAbsenceError,
+  VaultPathError,
+  VaultReservedEntryError,
+  VaultStorageIoError,
+  VaultSymlinkError,
+} from "../vault_fs.ts";
 
 /** Drivers see all regular vault files, including dotfiles, but never host state. */
 export function driverTarget(hub: VaultHub, name: string): string {
   return checkedTarget(hub, name, (directory, part) => {
-    for (const entry of Deno.readDirSync(directory)) {
+    for (const entry of hub.fs.listDir(directory)) {
       if (pathKey(entry.name) === pathKey(part) && entry.name !== part) {
         return true;
       }
@@ -33,7 +40,7 @@ export class DriverPathIndex {
       let names = this.#directories.get(directory);
       if (!names) {
         names = new Map();
-        for (const entry of Deno.readDirSync(directory)) {
+        for (const entry of this.hub.fs.listDir(directory)) {
           const key = pathKey(entry.name);
           names.set(
             key,
@@ -63,61 +70,41 @@ function checkedTarget(
     )
   ) throw new TypeError("invalid_path");
   const full = path.join(hub.root, ...parts);
-  if (!within(hub.root, full)) {
-    throw new TypeError("invalid_path");
-  }
-  let directory = hub.root, canonical = hub.root;
+  const target = { path: full, canonical: full };
+  let directory = "";
   try {
-    canonical = Deno.realPathSync(directory);
-  } catch (error) {
-    if (!(error instanceof Deno.errors.NotFound)) throw error;
-  }
-  const boundary = canonical;
-  for (let i = 0; i < parts.length; i++) {
-    try {
-      if (collision(directory, parts[i])) throw new TypeError("name_collision");
-      directory = path.join(directory, parts[i]);
-      const info = Deno.lstatSync(directory);
-      if (
-        info.isSymlink ||
-        (i === parts.length - 1 ? !info.isFile : !info.isDirectory)
-      ) throw new TypeError("invalid_kind");
-      const observed = Deno.realPathSync(directory);
-      // Earlier components (including the root's ancestors) were already
-      // checked. Use this component's lstat rather than restatting the route.
-      if (
-        (i === 0 &&
-          hub.reserved.isReservedAbsolute(boundary, undefined, boundary)) ||
-        hub.reserved.isReservedAbsolute(observed, [{
-          path: directory,
-          dev: info.dev,
-          ino: info.ino,
-        }], boundary)
-      ) {
-        throw new TypeError("invalid_path");
-      }
-      canonical = observed;
-    } catch (error) {
-      if (error instanceof Deno.errors.NotFound) {
-        const missing = path.join(canonical, ...parts.slice(i));
-        if (
-          (i === 0 &&
-            hub.reserved.isReservedAbsolute(boundary, undefined, boundary)) ||
-          hub.reserved.containsCanonical(full) ||
-          hub.reserved.containsCanonical(missing)
-        ) {
-          throw new TypeError("invalid_path");
+    for (let i = 0; i < parts.length; i++) {
+      try {
+        if (collision(directory, parts[i])) {
+          throw new TypeError("name_collision");
         }
-        return {
-          path: full,
-          canonical: missing,
-        };
+      } catch (error) {
+        const cause = error instanceof VaultStorageIoError
+          ? error.cause
+          : error;
+        if (!directory || !isAbsenceError(cause)) throw error;
+        hub.fs.inspect(name);
+        return target;
       }
-      if (error instanceof Deno.errors.NotADirectory) {
+      directory = directory ? `${directory}/${parts[i]}` : parts[i];
+      const entry = hub.fs.inspect(directory);
+      if (!entry) {
+        // Validate the missing suffix against reserved roots too.
+        if (i !== parts.length - 1) hub.fs.inspect(name);
+        return target;
+      }
+      if (entry.kind !== (i === parts.length - 1 ? "file" : "directory")) {
         throw new TypeError("invalid_kind");
       }
-      throw error;
     }
+  } catch (error) {
+    if (
+      error instanceof VaultSymlinkError ||
+      (error instanceof VaultReservedEntryError &&
+        error.entryKind !== (error.relative === name ? "file" : "directory"))
+    ) throw new TypeError("invalid_kind");
+    if (error instanceof VaultPathError) throw new TypeError("invalid_path");
+    throw error;
   }
-  return { path: full, canonical };
+  return target;
 }
