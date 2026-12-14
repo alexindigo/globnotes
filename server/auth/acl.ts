@@ -19,7 +19,11 @@ import {
   record,
 } from "./records.ts";
 import type { Principal } from "./sessions.ts";
-import type { OperationLease } from "../operation_lease.ts";
+import {
+  assertOperationLease,
+  createOperationLease,
+  type OperationLease,
+} from "../operation_lease.ts";
 import {
   authorityRead,
   registerAuthorityReader,
@@ -119,12 +123,18 @@ export class AclRepository {
   readonly #file: IdentityFile<AclState>;
   readonly #accounts: AccountRepository;
   readonly #adminLogin: string | null;
+  readonly #lifetime?: OperationLease<"live">;
   constructor(
     root: string,
     readonly vaultId: string,
-    options: { accounts: AccountRepository; declaredAdmin?: string },
+    options: {
+      accounts: AccountRepository;
+      declaredAdmin?: string;
+      lifetime?: OperationLease<"live">;
+    },
   ) {
     this.#accounts = options.accounts;
+    this.#lifetime = options.lifetime;
     this.#adminLogin = options.declaredAdmin
       ? normalizeLogin(options.declaredAdmin)
       : null;
@@ -170,6 +180,7 @@ export class AclRepository {
     return this.#file.capture();
   }
   prepareParents(): void {
+    this.#assertOwner();
     this.#file.prepareParents();
   }
   assertUnchanged(expected = this.capture()): void {
@@ -245,17 +256,40 @@ export class AclRepository {
       declaredAdmin,
     });
   }
+  #assertOwner(): void {
+    if (this.#lifetime) assertOperationLease(this.#lifetime, "live");
+  }
+
+  #commit(value: AclState, expected: AclSnapshot, guard: () => void): AclState {
+    return this.#file.commit(
+      value,
+      expected,
+      guard,
+      this.#lifetime ? [this.#lifetime] : [],
+    );
+  }
+
+  #participantLease(lease: OperationLease<"live">): OperationLease<"live"> {
+    // Keep the caller's authority and the repository owner on the staged write
+    // through its eventual application, not just while preparing the bytes.
+    return this.#lifetime
+      ? createOperationLease("live", [() => undefined], [lease, this.#lifetime])
+        .lease
+      : lease;
+  }
+
   save(
     values: AclValues,
     expected = this.capture(),
     options: { updateId: string; actorId: string | null },
     guard: () => void = () => {},
   ): AclState {
+    this.#assertOwner();
     validateValues(values);
     assertKnownAclGrantees(this.#accounts, values.grants);
     // Byte signature is checked by the workflow's view, and the bound capture
     // always rechecks exact bytes/inodes, including same-byte replacement.
-    return this.#file.commit(
+    return this.#commit(
       {
         ...expected.value,
         ...values,
@@ -273,13 +307,14 @@ export class AclRepository {
     expected = this.capture(),
     guard: () => void = () => {},
   ): AclState {
+    this.#assertOwner();
     const current = this.#accounts.byId(creator.id);
     if (
       expected.persistence.raw !== null || !current ||
       current.credentialRevision !== creator.credentialRevision ||
       current.passwordChangeRequired
     ) throw new StoredConfigConflict();
-    return this.#file.commit(
+    return this.#commit(
       prepareInitialAcl(this.vaultId, creator, everybody),
       expected,
       guard,
@@ -293,6 +328,7 @@ export class AclRepository {
     lease: OperationLease<"live">,
     setId: string,
   ) {
+    this.#assertOwner();
     const creator = Object.freeze(
       validateAccountIdentity(structuredClone(input)),
     );
@@ -301,7 +337,7 @@ export class AclRepository {
     const participant = this.#file.prepareParticipant(
       next,
       expected,
-      lease,
+      this.#participantLease(lease),
       setId,
       "access",
     );
@@ -326,6 +362,7 @@ export class AclRepository {
     lease: OperationLease<"live">,
     setId: string,
   ) {
+    this.#assertOwner();
     const recipient = Object.freeze(
       validateAccountIdentity(structuredClone(input)),
     );
@@ -344,7 +381,7 @@ export class AclRepository {
     const participant = this.#file.prepareParticipant(
       next,
       expected,
-      lease,
+      this.#participantLease(lease),
       setId,
       "access",
     );
@@ -366,6 +403,7 @@ export class AclRepository {
     setId: string,
     decision: "prepared" | "decided",
   ) {
+    this.#assertOwner();
     const participant = this.#file.recoverParticipant(
       record,
       authority,
@@ -382,11 +420,12 @@ export class AclRepository {
     expected = this.capture(),
     guard: () => void = () => {},
   ): AclState {
+    this.#assertOwner();
     validateAcl(value, this.vaultId);
     if (expected.persistence.raw !== null) throw new StoredConfigConflict();
     for (const id of Object.keys(value.grants)) {
       if (!this.#accounts.byId(id)) throw new IdentityStateError();
     }
-    return this.#file.commit(value, expected, guard);
+    return this.#commit(value, expected, guard);
   }
 }

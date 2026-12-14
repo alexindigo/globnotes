@@ -11,7 +11,9 @@
 
 import * as path from "@std/path";
 import { createUuid } from "../../shared/uuid.ts";
+import { containsDirectoryPath } from "../vaults/layout.ts";
 import { within } from "./paths.ts";
+import { hasReservedSegment } from "./reserved_roots.ts";
 
 export interface StorageEffect {
   kind: "write" | "rename" | "remove" | "mkdir";
@@ -36,6 +38,28 @@ export class UngatedVaultWrite extends Error {
     super(`Vault write outside the hub gate: '${target}'`);
     this.name = "UngatedVaultWrite";
   }
+}
+
+export class ProtectedVaultRootError extends Error {
+  constructor() {
+    super(
+      "Cannot move or remove a directory containing a protected vault or metadata root",
+    );
+  }
+}
+
+export function assertNotProtectingSubtree(
+  target: string,
+  protectedRoots: readonly string[],
+  vaultRoots: readonly string[],
+): void {
+  const resolved = path.resolve(target);
+  if (
+    vaultRoots.some((root) => hasReservedSegment(resolved, root)) ||
+    // Check all path reservations before attempting any filesystem inspection.
+    protectedRoots.some((root) => within(resolved, path.resolve(root))) ||
+    protectedRoots.some((root) => containsDirectoryPath(resolved, root))
+  ) throw new ProtectedVaultRootError();
 }
 
 interface Pass {
@@ -88,10 +112,15 @@ export function withGatePass<T>(
  * external roots) need no pass; targets inside it need a live pass. */
 export class VaultEffects {
   readonly #roots: string[];
-  constructor(vaultRoot: string) {
+  readonly #protectedRoots?: () => readonly string[];
+  constructor(
+    vaultRoot: string,
+    options: { protectedRoots?: () => readonly string[] } = {},
+  ) {
     this.#roots = [
       ...new Set([path.resolve(vaultRoot), canonicalLoose(vaultRoot)]),
     ];
+    this.#protectedRoots = options.protectedRoots;
   }
 
   /** Whether `target` lies inside this vault (either root spelling). */
@@ -115,6 +144,16 @@ export class VaultEffects {
   }
   #record(effect: StorageEffect): void {
     active?.journal.push(effect);
+  }
+
+  #admitMove(from: string, to: string): void {
+    this.#admit(from);
+    this.#admit(to);
+    if (this.#protectedRoots) {
+      const roots = this.#protectedRoots();
+      assertNotProtectingSubtree(from, roots, this.#roots);
+      assertNotProtectingSubtree(to, roots, this.#roots);
+    }
   }
 
   /** Create-exclusive write. */
@@ -171,8 +210,7 @@ export class VaultEffects {
   }
   /** Move without replacing: the destination must be absent. */
   move(from: string, to: string): void {
-    this.#admit(from);
-    this.#admit(to);
+    this.#admitMove(from, to);
     let occupied = false;
     try {
       Deno.lstatSync(to);
@@ -194,8 +232,7 @@ export class VaultEffects {
   }
   /** Move that replaces an existing destination file the gate checked. */
   replaceByMove(from: string, to: string): void {
-    this.#admit(from);
-    this.#admit(to);
+    this.#admitMove(from, to);
     const committed = active?.capture?.([
       { kind: "move", file: from, destination: to },
       { kind: "replace", file: to },
@@ -206,6 +243,9 @@ export class VaultEffects {
   }
   remove(file: string): void {
     this.#admit(file);
+    if (this.#protectedRoots) {
+      assertNotProtectingSubtree(file, this.#protectedRoots(), this.#roots);
+    }
     const committed = active?.capture?.([{ kind: "delete", file }]);
     Deno.removeSync(file);
     this.#record({ kind: "remove", path: file });
@@ -214,6 +254,13 @@ export class VaultEffects {
   /** Remove an empty directory (pruning). */
   removeEmptyDirectory(directory: string): void {
     this.#admit(directory, true);
+    if (this.#protectedRoots) {
+      assertNotProtectingSubtree(
+        directory,
+        this.#protectedRoots(),
+        this.#roots,
+      );
+    }
     Deno.removeSync(directory);
     this.#record({ kind: "remove", path: directory });
   }

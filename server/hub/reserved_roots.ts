@@ -82,19 +82,32 @@ export function matchesDirectoryIdentity(
     info.dev === identity.dev && info.ino === identity.ino;
 }
 
+type ReservedDirectory = DirectoryIdentity & { readonly refreshOnUse: boolean };
+
 export class ReservedRoots {
-  readonly #roots = new Map<string, DirectoryIdentity>();
+  readonly #roots = new Map<string, ReservedDirectory>();
 
   constructor(options: {
-    stateRoots: readonly string[];
-    metadataBase?: string;
+    stateRoots: readonly (string | DirectoryIdentity)[];
+    metadataBase?: string | DirectoryIdentity;
   }) {
     for (const root of [...options.stateRoots, options.metadataBase]) {
       if (!root) continue;
-      const configured = path.resolve(root);
-      if (!this.#roots.has(configured)) {
-        this.#roots.set(configured, captureDirectoryIdentity(configured));
-      }
+      const configured = path.resolve(
+        typeof root === "string" ? root : root.configured,
+      );
+      if (this.#roots.has(configured)) continue;
+      this.#roots.set(
+        configured,
+        typeof root === "string"
+          ? { ...captureDirectoryIdentity(configured), refreshOnUse: true }
+          : {
+            ...root,
+            configured,
+            canonical: path.resolve(root.canonical),
+            refreshOnUse: false,
+          },
+      );
     }
   }
 
@@ -115,7 +128,10 @@ export class ReservedRoots {
     ) return this;
     const combined = new ReservedRoots({ stateRoots: [] });
     for (const [name, root] of this.#roots) combined.#roots.set(name, root);
-    combined.#roots.set(configured, captureDirectoryIdentity(configured));
+    combined.#roots.set(configured, {
+      ...captureDirectoryIdentity(configured),
+      refreshOnUse: true,
+    });
     return combined;
   }
 
@@ -126,7 +142,10 @@ export class ReservedRoots {
   /** Bind roots created after configuration; a captured identity survives a move. */
   refreshIdentities(): void {
     for (const root of this.#roots.values()) {
-      if (root.dev !== null && root.ino !== null) continue;
+      // A supplied observation is refreshed by its owner, after layout validation.
+      if (!root.refreshOnUse || (root.dev !== null && root.ino !== null)) {
+        continue;
+      }
       try {
         const current = captureDirectoryIdentity(root.configured);
         if (current.dev !== null && current.ino !== null) {

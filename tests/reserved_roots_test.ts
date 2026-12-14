@@ -166,6 +166,62 @@ Deno.test("reserved roots: configured, canonical, and observed ancestor identiti
     ], [true, false, true, false, true, true, false, true, true, true, false]);
   }));
 
+Deno.test("reserved roots: pre-observed entries retain their paths and identities without inspecting storage", () =>
+  withPluginFixture(({ root }) => {
+    const observed = `${root}/observed`, configured = `${root}/offline/state`;
+    const canonical = `${root}/saved`, metadataBase = `${root}/external`;
+    Deno.mkdirSync(observed);
+    const info = Deno.statSync(observed);
+    const realPath = Deno.realPathSync, stat = Deno.statSync;
+    const denied = () => {
+      throw new Deno.errors.PermissionDenied();
+    };
+    Deno.realPathSync = denied;
+    Deno.statSync = denied;
+    let reserved: ReservedRoots;
+    try {
+      reserved = new ReservedRoots({
+        stateRoots: [
+          {
+            configured: `${configured}/.`,
+            canonical: `${canonical}/.`,
+            dev: null,
+            ino: null,
+          },
+          {
+            configured: observed,
+            canonical: observed,
+            dev: info.dev,
+            ino: info.ino,
+          },
+        ],
+        metadataBase: {
+          configured: metadataBase,
+          canonical: metadataBase,
+          dev: null,
+          ino: null,
+        },
+      });
+    } finally {
+      Deno.realPathSync = realPath;
+      Deno.statSync = stat;
+    }
+    const returned = `${root}/returned`;
+    Deno.mkdirSync(returned);
+    Deno.mkdirSync(path.dirname(configured), { recursive: true });
+    Deno.symlinkSync(returned, configured);
+    assertEquals(reserved.statePath, configured);
+    assertEquals([
+      reserved.matchesIdentity(Deno.statSync(returned)),
+      reserved.containsCanonical(`${configured}/access.json`),
+      reserved.containsCanonical(`${canonical}/access.json`),
+      reserved.containsCanonical(`${metadataBase}/accounts.json`),
+      reserved.containsCanonical(`${root}/notes/note.md`),
+      reserved.matchesIdentity(info),
+      reserved.matchesIdentity({ dev: null, ino: null }),
+    ], [false, true, true, true, false, true, false]);
+  }));
+
 Deno.test("reserved roots: single-vault composition preserves notes under the relocated parent", () => {
   const metadataBase = Deno.makeTempDirSync();
   try {
