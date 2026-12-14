@@ -49,6 +49,8 @@ export const OPERATION_OWNERSHIP: OwnershipRules = {
     [OPERATION_LEASE_OWNER]: [
       "server/vaults/registry.ts",
       "server/auth/acl.ts",
+      "server/vaults/services.ts",
+      "tests/helpers/vault_services.ts",
       "server/auth/provisioning.ts",
       "tests/helpers/identity_workflows.ts",
       "tests/identity_provisioning_test.ts",
@@ -353,6 +355,7 @@ export const PREPARATION_OWNERSHIP: OwnershipRules = {
     [ACCOUNT_REPOSITORY]: [
       ...PROOF_OWNERSHIP.modules[ACCOUNT_REPOSITORY],
       "tests/vault_registry_test.ts",
+      "tests/helpers/vault_services.ts",
       PREPARATION_HELPER,
       "tests/credential_preparation_test.ts",
       "tests/credential_directory_test.ts",
@@ -371,6 +374,7 @@ export const PREPARATION_OWNERSHIP: OwnershipRules = {
     ],
     [PREPARATION_HELPER]: [
       "tests/vault_registry_test.ts",
+      "tests/helpers/vault_services.ts",
       "tests/helpers/identity_workflows.ts",
       "tests/identity_provisioning_test.ts",
       "tests/identity_fixture_preparation_test.ts",
@@ -434,6 +438,9 @@ export const ADOPTION_OWNERSHIP: OwnershipRules = {
     ],
     [IDENTITY_HELPER]: [
       "tests/vault_registry_test.ts",
+      "tests/helpers/vault_services.ts",
+      "tests/vault_services_test.ts",
+      "tests/vault_rpc_isolation_test.ts",
       "tests/identity_token_handler_test.ts",
       "tests/identity_fixture_preparation_test.ts",
       "tests/identity_instance_startup_test.ts",

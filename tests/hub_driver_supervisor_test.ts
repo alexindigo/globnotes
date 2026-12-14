@@ -12,6 +12,7 @@ import { VaultHub } from "../server/hub/hub.ts";
 import { pathfinder, type PathfinderRequest } from "@pathfinder/pathfinder";
 import { DriverSupervisor } from "../server/hub/drivers/supervisor.ts";
 import { DriverSecrets } from "../server/hub/drivers/secrets.ts";
+import { DriverSession } from "../server/hub/drivers/session.ts";
 import { ObservedClock } from "../server/observed_time.ts";
 import { PluginDataStore } from "../server/plugins/data.ts";
 import { validateSettingsPages } from "../server/plugins/settings.ts";
@@ -21,6 +22,7 @@ import { driverDeclaration, minimalDriver } from "./helpers/driver_fixture.ts";
 import { hubOperationsFixture } from "./helpers/hub_fixture.ts";
 import { bounded, LivenessClock } from "./helpers/worker_liveness.ts";
 import { heldOperation } from "./helpers/owned_operation.ts";
+import { fixtureGate } from "./helpers/fixture_coordination.ts";
 import { fixtureScope } from "./helpers/fixture_scope.ts";
 import { done, pending, waitUntil } from "./helpers/wait.ts";
 import { fixturePage } from "./helpers/plugin_fixture.ts";
@@ -847,6 +849,58 @@ Deno.test("driver supervisor: closing fences Workers before key storage closes",
     await f.close();
   }
 });
+
+Deno.test("driver supervisor: a failed slot cannot close secrets before another slot settles", () =>
+  fixtureScope(async (scope) => {
+    const f = (await scope.acquire(() => fixture(), (f) => f.close())).value;
+    const failed = await f.create("Failing");
+    const held = await f.create("Held");
+    for (const instance of [failed, held]) {
+      await f.key(instance.id);
+      await f.enable(instance.id);
+    }
+    const release = fixtureGate(scope);
+    const events: string[] = [];
+    const fault = new Error("fixture slot settlement failure");
+    const settle = DriverSession.prototype.settle;
+    const close = DriverSecrets.prototype.close;
+    const filename = `${f.config.statePath}/driver-secrets.sqlite`;
+    const heldSettlement = release.promise.then(() => {
+      events.push("held slot settled");
+    });
+    DriverSession.prototype.settle = function () {
+      if (this.adapters.hub === f.hub) {
+        if (this.instance.id === failed.id) return Promise.reject(fault);
+        if (this.instance.id === held.id) return heldSettlement;
+      }
+      return settle.call(this);
+    };
+    DriverSecrets.prototype.close = function () {
+      close.call(this);
+      if (this.filename === filename) events.push("secrets closed");
+    };
+    const closing = f.supervisor.close();
+    closing.catch(() => {});
+    try {
+      // The I/O completion follows the ready rejection jobs, while the second
+      // slot's settlement still depends on the explicit release below.
+      assert((await Deno.stat(filename)).isFile);
+      assertEquals(events, [], "Secrets closed while a slot was still held");
+      release.resolve();
+      const error = await assertRejects(
+        () => bounded(closing, "both driver slots settled"),
+        Error,
+        fault.message,
+      );
+      assertStrictEquals(error, fault);
+      assertEquals(events, ["held slot settled", "secrets closed"]);
+    } finally {
+      release.resolve();
+      await closing.catch(() => {});
+      DriverSession.prototype.settle = settle;
+      DriverSecrets.prototype.close = close;
+    }
+  }));
 
 Deno.test("driver API: original settings authority crosses a held request body", async () => {
   const f = await fixture(undefined, undefined, undefined, true);

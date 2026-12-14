@@ -88,6 +88,7 @@ async function serviceBundle(opts: {
       vaultPath: fixture.vault,
       statePath: fixture.statePath,
       actions: () => actions,
+      reads: { notes, indexer, files, pathPrefix: () => config.pathPrefix },
     }),
   });
   await runtime.reconcile();

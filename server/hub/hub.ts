@@ -88,6 +88,7 @@ export class VaultHub {
   readonly #hints = new Set<string>();
   #watchesDirty = false;
   #started = false;
+  #closed = false;
   #scanning = false;
   readonly root: string;
   get stateRoot(): string {
@@ -139,7 +140,7 @@ export class VaultHub {
     }
   }
   start(): void {
-    if (this.#started) return;
+    if (this.#started || this.#closed) return;
     this.#started = true;
     const result = this.scanNow();
     this.#timer = setInterval(() => this.#rescan(), this.#intervalMs);
@@ -148,10 +149,18 @@ export class VaultHub {
     // top-level dot directories (especially .globnotes) must not be watched at all.
     if (!result.unknown.includes("")) this.#reconcileWatches();
   }
-  stop(): void {
+  retireBackground(): void {
     this.#started = false;
     clearInterval(this.#timer);
     this.#clearWatches();
+  }
+  stop(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.retireBackground();
+    this.#subscribers.clear();
+    this.#namespaceSubscribers.clear();
+    this.#conflictSubscribers.clear();
     this.store.close();
   }
   #clearWatches(): void {

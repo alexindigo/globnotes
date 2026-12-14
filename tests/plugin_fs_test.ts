@@ -21,8 +21,8 @@ import {
   type OperationFact,
 } from "../server/plugins/contracts.ts";
 import { ReservedRoots } from "../server/hub/reserved_roots.ts";
+import { FileServing } from "../server/files/file_serving.ts";
 import { FileSystemNotes } from "../server/notes/file_system.ts";
-import { state } from "../server/state.ts";
 import { testEnvironment, testServices } from "./helpers/environment.ts";
 import {
   classifyWriteTarget,
@@ -465,6 +465,12 @@ Deno.test("reserved roots: service listPaths projects only granted notes outside
         stateRoots: [fixture.statePath, `${fixture.vault}/instance`],
       }),
       actions: () => null,
+      reads: {
+        notes,
+        indexer: null,
+        files: new FileServing(fixture.vault),
+        pathPrefix: () => "",
+      },
     };
     const retire = fixtureGate(scope);
     const authority: RpcAuthority = {
@@ -476,15 +482,12 @@ Deno.test("reserved roots: service listPaths projects only granted notes outside
       generationRetired: retire.promise,
       release: Promise.resolve({ status: "settled" }),
     };
-    const previous = state.notes;
-    state.notes = notes;
     try {
       const rpc = servicePluginRpc(options);
       assertEquals(await rpc(manifest, "listPaths", [], authority), [
         "child/ordinary",
       ]);
     } finally {
-      state.notes = previous;
       retire.resolve();
       await retire.promise;
     }

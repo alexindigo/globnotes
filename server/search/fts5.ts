@@ -20,6 +20,13 @@ import { state } from "@server/state.ts";
 import { translateQuery } from "@server/search/query.ts";
 import { extractTags } from "@server/search/tags.ts";
 import { resolveTitleInfo } from "@server/search/titles.ts";
+import type { OperationFact } from "../plugins/contracts.ts";
+
+interface IndexVault {
+  readonly notesPath: string;
+  listAllNoteFilenames(): string[];
+  syncCompleted(fact: OperationFact): void;
+}
 
 const MARKDOWN_EXT = ".md";
 const INDEX_FORMAT = 11;
@@ -76,11 +83,15 @@ export class Fts5Indexer implements Indexer {
   #erasurePending = false;
   #rebuilt: string | undefined;
   #rebuildBlocked = false;
+  #background?: Promise<void>;
+  #closing?: Promise<void>;
+  #retired = false;
 
   constructor(
     stateDir: string,
     settings: IndexSettings = serviceSettings(config()).index,
     adapters: Partial<IndexerAdapters> = {},
+    private readonly vault?: IndexVault,
   ) {
     this.#settings = settings;
     this.#adapters = { ...fileAdapters, ...adapters };
@@ -294,7 +305,7 @@ export class Fts5Indexer implements Indexer {
    * note API can't address (`?`, `:`, `*`…), and Python indexes them just
    * the same (its sync reads by filename, not via the validated path). */
   #indexFile(filename: string): void {
-    const filepath = path.join(state.config.notesPath, filename);
+    const filepath = this.#filepath(filename);
     const content = this.#adapters.readText(filepath);
     const mtime = (Deno.statSync(filepath).mtime?.getTime() ?? 0) / 1000;
     const { contentExTags, tagSet } = extractTags(content);
@@ -325,7 +336,8 @@ export class Fts5Indexer implements Indexer {
       initial,
       changedPaths,
     };
-    state.lifecycle?.syncCompleted(fact);
+    if (this.vault) this.vault.syncCompleted(fact);
+    else state.lifecycle?.syncCompleted(fact);
   }
 
   /** Run `fn` as one unit of index writes: a savepoint, which outside a
@@ -469,19 +481,35 @@ export class Fts5Indexer implements Indexer {
 
   #fileExists(filename: string): boolean {
     try {
-      return Deno.statSync(path.join(state.config.notesPath, filename))
-        .isFile;
+      return Deno.statSync(this.#filepath(filename)).isFile;
     } catch {
       return false;
     }
+  }
+
+  #filepath(filename: string): string {
+    return path.join(this.vault?.notesPath ?? state.config.notesPath, filename);
   }
 
   /** Kick off the batched full-index sync in the background
    * (Python: start_background_sync, daemon thread).
    * Two phases: prune/update (one transaction), then add-new (batched). */
   startBackgroundSync(): void {
-    if (this.#status.syncing) return;
-    this.#runBackgroundSync();
+    if (this.#retired || this.#status.syncing) return;
+    this.#background = this.#runBackgroundSync();
+  }
+
+  settle(): Promise<void> {
+    return this.#background ?? Promise.resolve();
+  }
+
+  retire(): void {
+    this.#retired = true;
+  }
+
+  close(): Promise<void> {
+    this.retire();
+    return this.#closing ??= this.settle().finally(() => this.#db.close());
   }
 
   async #runBackgroundSync(): Promise<void> {
@@ -494,7 +522,9 @@ export class Fts5Indexer implements Indexer {
       failed: 0,
     };
     try {
-      const fsFiles = new Set(state.notes.listAllNoteFilenames());
+      const fsFiles = new Set(
+        (this.vault ?? state.notes).listAllNoteFilenames(),
+      );
       // All indexed mtimes in one scan: a lookup per file by filename is a
       // full scan of the FTS5 table each, quadratic in the vault size.
       const indexedMtimes = this.#indexedMtimes();
@@ -502,8 +532,7 @@ export class Fts5Indexer implements Indexer {
       // Full-precision mtimes (Python compares datetimes exactly; floored
       // seconds miss same-second external writes).
       const fsMtime = (filename: string) =>
-        (Deno.statSync(path.join(state.config.notesPath, filename)).mtime
-          ?.getTime() ?? 0) / 1000;
+        (Deno.statSync(this.#filepath(filename)).mtime?.getTime() ?? 0) / 1000;
 
       // Retry a prior process's obligation separately from inventory work. A
       // pinned WAL must not stop indexing new notes or publishing sync progress.
@@ -536,6 +565,7 @@ export class Fts5Indexer implements Indexer {
       const batchDelay = this.#settings.batchDelayMs;
       const added: string[] = [];
       for (let i = 0; i < newFiles.length; i += batchSize) {
+        if (this.#retired) return;
         const batch = newFiles.slice(i, i + batchSize);
         const batchAdded: string[] = [];
         this.#transaction(() => {
@@ -553,6 +583,7 @@ export class Fts5Indexer implements Indexer {
         this.#status.failed += batch.length - batchAdded.length;
         if (batchDelay > 0) await this.#adapters.pace(batchDelay);
       }
+      if (this.#retired) return;
       if (newFiles.length > 0) {
         logger.info(
           `Initial index sync complete (${this.#status.done} indexed, ${this.#status.failed} failed of ${newFiles.length} notes)`,

@@ -48,8 +48,8 @@ async function readCurrent(path: string): Promise<Uint8Array> {
  * the shared follower performs all reads/parsing later, outside the writer stack. */
 export class MetadataProjection {
   readonly #follower: LogFollower;
-  readonly #unsubscribe: () => void;
-  readonly #unsubscribeNamespace: () => void;
+  #unsubscribe?: () => void;
+  #unsubscribeNamespace?: () => void;
   readonly #listeners = new Set<() => void>();
   readonly #records = new Map<string, MetadataRecord>();
   readonly #staged = new Map<string, MetadataRecord>();
@@ -68,29 +68,10 @@ export class MetadataProjection {
       read?(path: string): Promise<Uint8Array>;
       parse?(text: string): ParsedMetadata | Promise<ParsedMetadata>;
       clock?: ObservedClock;
+      deferred?: boolean;
     } = {},
   ) {
     this.#paths = new DriverPathIndex(hub);
-    this.#unsubscribeNamespace = hub.subscribeNamespace(
-      (_hasFileEntries, structureChanged) => {
-        this.#invalidateNamespace();
-        if (structureChanged) {
-          this.#namespaceEpoch++;
-          this.#follower.wake();
-        }
-        this.#changed();
-      },
-    );
-    this.#unsubscribe = hub.subscribe((entries) => {
-      for (const entry of entries) {
-        this.#records.delete(entry.pathKey);
-        this.#staged.delete(entry.pathKey);
-        if (entry.oldPathKey) {
-          this.#records.delete(entry.oldPathKey);
-          this.#staged.delete(entry.oldPathKey);
-        }
-      }
-    });
     const authorityKey = () => this.#authorityKey();
     this.#follower = new LogFollower({
       hub,
@@ -112,7 +93,32 @@ export class MetadataProjection {
       changed: () => {
         if (!this.#stopped) this.#changed();
       },
+    }, true);
+    if (!adapters.deferred) this.start();
+  }
+  start(): void {
+    if (this.#stopped || this.#unsubscribeNamespace) return;
+    this.#unsubscribeNamespace = this.hub.subscribeNamespace(
+      (_hasFileEntries, structureChanged) => {
+        this.#invalidateNamespace();
+        if (structureChanged) {
+          this.#namespaceEpoch++;
+          this.#follower.wake();
+        }
+        this.#changed();
+      },
+    );
+    this.#unsubscribe = this.hub.subscribe((entries) => {
+      for (const entry of entries) {
+        this.#records.delete(entry.pathKey);
+        this.#staged.delete(entry.pathKey);
+        if (entry.oldPathKey) {
+          this.#records.delete(entry.oldPathKey);
+          this.#staged.delete(entry.oldPathKey);
+        }
+      }
     });
+    this.#follower.start();
   }
   get revision(): string {
     return `${this.#identity}:${this.#revision}`;
@@ -150,13 +156,16 @@ export class MetadataProjection {
   stop(): void {
     this.#stopped = true;
     this.#follower.stop();
-    this.#unsubscribe();
-    this.#unsubscribeNamespace();
+    this.#unsubscribe?.();
+    this.#unsubscribeNamespace?.();
     this.#listeners.clear();
     this.#records.clear();
     this.#staged.clear();
     this.#invalidateNamespace();
     this.#reset = null;
+  }
+  settle(): Promise<void> {
+    return this.#follower.settle();
   }
   #base(path: string): Omit<MetadataRecord, "status"> | null {
     const file = this.hub.fileState(path);

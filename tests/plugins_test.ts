@@ -513,7 +513,7 @@ Deno.test("plugins: app.js endpoint serves the browser runtime entry for enabled
   }
 });
 
-Deno.test("plugins: pluginRpc resolves against real state", async () => {
+Deno.test("plugins: pluginRpc resolves against injected vault stores", async () => {
   const vault = await Deno.makeTempDir();
   try {
     const env = testEnvironment({
@@ -532,15 +532,21 @@ Deno.test("plugins: pluginRpc resolves against real state", async () => {
     const files = new FileServing(vault);
     initState(config, null, notes, indexer, files);
 
-    const note = await pluginRpc("readNote", ["hello"]) as {
+    const reads = {
+      notes,
+      files,
+      indexer,
+      pathPrefix: () => config.pathPrefix,
+    };
+    const note = await pluginRpc(reads, "readNote", ["hello"]) as {
       content: string;
     };
     assertEquals(note.content, "hi there");
 
-    const titles = await pluginRpc("listPaths", []);
+    const titles = await pluginRpc(reads, "listPaths", []);
     assertEquals(titles, ["hello"]);
 
-    const file = await pluginRpc("readFile", ["data.bin"]) as {
+    const file = await pluginRpc(reads, "readFile", ["data.bin"]) as {
       mediaType: string;
       body: Uint8Array;
     };
@@ -548,10 +554,8 @@ Deno.test("plugins: pluginRpc resolves against real state", async () => {
 
     // Search needs the initial index build; subsequent changes follow the hub.
     indexer.startBackgroundSync();
-    while (indexer.indexStatus.syncing) {
-      await new Promise((r) => setTimeout(r, 10));
-    }
-    const hits = await pluginRpc("search", ["hi"]) as { path: string }[];
+    await indexer.settle();
+    const hits = await pluginRpc(reads, "search", ["hi"]) as { path: string }[];
     assertEquals(hits.length, 1);
     assertEquals(hits[0].path, "hello");
 

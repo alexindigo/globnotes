@@ -201,6 +201,34 @@ function observedBinding(
   });
 }
 
+/** Permission probe only, including for a not-yet-created metadata directory. */
+export function checkMetadataLocation(root: string): void {
+  const { binding } = observeRoot(root);
+  if (!binding) throw new VaultRegistryError();
+  for (let at = binding.target;; at = dirname(at)) {
+    const saved = binding.nodes.find((node) => node.location === at)?.identity;
+    if (saved?.kind === "directory") {
+      Deno.statSync(`${at}/.`);
+      Deno.openSync(at, { read: true }).close();
+      // Refuse obviously unusable modes without writing a probe file. The
+      // writable open, not preflight, settles ACLs, mounts and later changes.
+      const mode = saved.mode;
+      if (
+        (mode !== null &&
+          [0, 3, 6].every((shift) => ((mode >> shift) & 3) !== 3)) ||
+        Deno.permissions.querySync({ name: "write", path: binding.target })
+            .state !== "granted"
+      ) {
+        throw new Deno.errors.PermissionDenied(
+          "Vault metadata is not writable",
+        );
+      }
+      return;
+    }
+    if (dirname(at) === at) throw new VaultRegistryError();
+  }
+}
+
 /** The caller owns the exclusive instance lock, including recovery custody,
  * for the lifetime of this prepared composition. */
 export function openVaultRegistry(options: {
@@ -730,6 +758,45 @@ export function openVaultRegistry(options: {
     }
   }
 
+  function prepareUi(input: UiRegistration, expectedRevision: number): void {
+    assertLive();
+    const { id, name, origin } = input;
+    if (
+      !identity(id) || typeof name !== "string" || !isVaultName(name) ||
+      (origin !== "created" && origin !== "adopted") ||
+      !integer(expectedRevision) || expectedRevision < 0
+    ) return invalid();
+    if (
+      state.revision !== expectedRevision ||
+      state.vaults.some((vault) => vault.name === name || vault.id === id)
+    ) throw new StoredConfigConflict();
+    const candidate = prepareRecord(name, join(base, name), origin, id);
+    if (
+      entries[name] &&
+      !matchesSavedBinding(
+        observeRoot(entries[name].path),
+        candidate.binding.notes,
+      )
+    ) return invalid();
+    if (!candidate.available) return invalid();
+    const future = new VaultLayout(
+      state.revision + 1,
+      instance,
+      metadata || null,
+      [
+        ...state.vaults,
+        {
+          ...candidate.binding,
+          notesWitness: candidate.notesWitness,
+          metadataWitness: candidate.metadataWitness,
+        },
+      ],
+    );
+    checkMetadataLocation(candidate.binding.metadata.configured);
+    candidate.assertCurrent();
+    future.assertUnchanged();
+  }
+
   owners.add(owner);
   try {
     installing = true;
@@ -765,6 +832,13 @@ export function openVaultRegistry(options: {
   }
 
   return Object.freeze({
+    assertAccounts(owner: AccountRepository) {
+      assertLive();
+      if (owner !== accounts) throw new VaultRegistryError();
+    },
+    preflight(input: UiRegistration, expectedRevision: number) {
+      prepareUi(structuredClone(input), expectedRevision);
+    },
     snapshot() {
       assertLive();
       return Object.freeze({ ...state, active });
@@ -804,6 +878,7 @@ export function openVaultRegistry(options: {
       ) {
         throw new StoredConfigConflict();
       }
+      prepareUi(registration, expectedRevision);
       installing = true;
       try {
         reconcile(registration, operationId);
@@ -833,3 +908,5 @@ export function openVaultRegistry(options: {
     },
   });
 }
+
+export type VaultRegistry = ReturnType<typeof openVaultRegistry>;

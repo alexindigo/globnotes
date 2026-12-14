@@ -12,6 +12,8 @@
   scan will use the hub inventory in Phase 4b and is outside this guard.
 - Prepare stable vault registrations and validate that vault folders and
   metadata roots can safely share an instance.
+- Prepare independently owned vault services and background work while keeping
+  single-vault routing.
 
 ## v3.0.1 (2026-12-03)
 

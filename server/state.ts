@@ -139,6 +139,12 @@ export function initState(
   state.files = files;
   state.plugins = plugins;
   state.hub = hub;
+  plugins?.bindRenderReads({
+    notes,
+    indexer,
+    files,
+    pathPrefix: () => config.pathPrefix,
+  });
   state.drivers = null;
   state.metadata = null;
   const lifecycle = identity?.composition.lifecycle ?? null;

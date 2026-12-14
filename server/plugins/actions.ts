@@ -67,6 +67,9 @@ export class PluginActions {
   readonly #receiptLimit: number;
   readonly #causalLimit: number;
   readonly #pendingLimit: number;
+  readonly #pending = new Set<Promise<void>>();
+  #retired = false;
+  #closing?: Promise<void>;
 
   constructor(adapters: ActionAdapters) {
     this.#adapters = adapters;
@@ -98,6 +101,7 @@ export class PluginActions {
     args: unknown,
     ctx: ActionContext,
   ): { requestId: string } {
+    if (this.#retired) throw new Error("Plugin action queue is retired");
     if (!(PLUGIN_ACTIONS as readonly string[]).includes(action)) {
       throw new Error(`unsupported action '${action}'`);
     }
@@ -194,41 +198,55 @@ export class PluginActions {
       ).length >= this.#pendingLimit
     ) throw new Error("plugin action admission capacity exhausted");
     const retained = ctx.retain?.();
-    if (retained) {
-      const captured = ctx;
-      ctx = {
-        ...captured,
-        current: () => captured.current() && retained.current(),
-      };
-    }
+    const captured = ctx;
+    ctx = {
+      ...captured,
+      current: () =>
+        !this.#retired && captured.current() &&
+        (retained?.current() ?? true),
+    };
     this.#record(manifest.id, ctx.generation, {
       requestId,
       status: "accepted",
     });
     // Schedule AFTER the currently executing handler finishes — a hook can
     // never synchronously await its own downstream hooks.
-    Promise.resolve().then(async () => {
-      const release = await ctx.release;
-      if (release.status !== "settled" || !ctx.current()) {
-        this.#finish(manifest, ctx, {
+    const completion = Promise.resolve().then(async () => {
+      try {
+        const release = await ctx.release;
+        if (release.status !== "settled" || !ctx.current()) {
+          this.#finish(manifest, ctx, {
+            requestId,
+            status: "failed",
+            error: {
+              code: "plugin_generation_revoked",
+              detail: "requester ended before execution; no effect was started",
+            },
+          });
+          return;
+        }
+        await this.#execute(
+          ring.manifest,
+          action,
+          capturedArgs,
+          ctx,
           requestId,
-          status: "failed",
-          error: {
-            code: "plugin_generation_revoked",
-            detail: "requester ended before execution; no effect was started",
-          },
-        });
-        retained?.release();
-        return;
-      }
-      this.#execute(ring.manifest, action, capturedArgs, ctx, requestId)
-        .finally(() => retained?.release()).catch(
-          () => {
-            // #execute records its own receipts.
-          },
         );
+      } finally {
+        retained?.release();
+      }
     });
+    this.#pending.add(completion);
+    const settled = () => this.#pending.delete(completion);
+    completion.then(settled, settled);
     return { requestId };
+  }
+
+  close(): Promise<void> {
+    this.#retired = true;
+    return this.#closing ??= Promise.allSettled(this.#pending).then(() => {
+      this.#rings.clear();
+    });
   }
 
   async #execute(

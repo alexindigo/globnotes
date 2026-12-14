@@ -150,6 +150,9 @@ export class AsyncLock {
     );
     return result;
   }
+  settle(): Promise<void> {
+    return this.#tail;
+  }
 }
 
 export type PluginInvalidationDomain = "catalog" | "settings" | "drivers";
@@ -158,6 +161,7 @@ export interface PluginServiceEligibility {
   writable: AuthorityCallback<boolean>;
 }
 export class PluginLifecycle {
+  #retired = false;
   /** Monotonic access-policy epoch. Setup/reset/access-mode changes bump it
    * BEFORE old-generation authority is revoked; captured epochs then fail
    * the commit gate. */
@@ -209,7 +213,17 @@ export class PluginLifecycle {
   constructor(
     private readonly config: GlobalConfig,
     private readonly serviceEligibility: PluginServiceEligibility,
+    private readonly admission: () => boolean = () => true,
   ) {}
+
+  retire(): void {
+    if (this.#retired) return;
+    this.#retired = true;
+    this.bumpEpoch();
+    this.#invalidateListeners.clear();
+    this.#policyListeners.clear();
+    this.#factObserver = this.#syncObserver = null;
+  }
 
   assertServiceEligibility(eligibility: PluginServiceEligibility): void {
     if (this.serviceEligibility !== eligibility) {
@@ -241,6 +255,7 @@ export class PluginLifecycle {
     return () => this.#policyListeners.delete(listener);
   }
   operational(context?: AuthorityReadContext): boolean {
+    if (this.#retired || !this.admission()) return false;
     const service = this.serviceEligibility;
     // Authority evaluation forwards its issued context. Ordinary/background
     // queries open their own scope and cannot inherit native custody.

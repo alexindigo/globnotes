@@ -234,6 +234,7 @@ export async function bundle(opts: {
       vaultPath: fixture.vault,
       statePath: fixture.statePath,
       actions: () => actions,
+      reads: { notes, indexer, files, pathPrefix: () => config.pathPrefix },
     });
     const runtime = manager.configureRuntime({
       operational: () => lifecycle.operational(),

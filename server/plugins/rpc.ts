@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-/** ctx back-channel: plugin RPCs resolved against server state. Runs in
+/** ctx back-channel: plugin RPCs resolved against a concrete vault. Runs in
  * the HOST process; values cross to the worker via structured clone. */
 
-import { state } from "../state.ts";
+import type { Indexer } from "../state.ts";
+import type { FileSystemNotes } from "../notes/file_system.ts";
+import type { FileServing } from "../files/file_serving.ts";
 import type { PluginActions } from "./actions.ts";
 import type { RpcAuthority } from "./host.ts";
 import { readGrantCovers, resolveGrantedPath } from "./lifecycle.ts";
@@ -16,7 +18,15 @@ import { versionOf } from "../hub/merge.ts";
 import type { MetadataProjection } from "../metadata/projection.ts";
 import { metadataRead } from "../metadata/service.ts";
 
+export interface PluginReads {
+  readonly notes: Pick<FileSystemNotes, "get" | "getPaths">;
+  readonly indexer: Pick<Indexer, "search" | "resolveAlias"> | null;
+  readonly files: Pick<FileServing, "get">;
+  pathPrefix(): string;
+}
+
 export function pluginRpc(
+  reads: PluginReads,
   method: string,
   args: unknown[],
 ): Promise<unknown> {
@@ -24,36 +34,36 @@ export function pluginRpc(
     switch (method) {
       case "search": {
         return Promise.resolve(
-          state.indexer ? state.indexer.search(args[0] as string) : [],
+          reads.indexer ? reads.indexer.search(args[0] as string) : [],
         );
       }
       case "readNote": {
-        return Promise.resolve(state.notes.get(args[0] as string));
+        return Promise.resolve(reads.notes.get(args[0] as string));
       }
       case "listPaths": {
-        return Promise.resolve(state.notes.getPaths());
+        return Promise.resolve(reads.notes.getPaths());
       }
       case "readFile": {
-        const served = state.files.get(args[0] as string);
+        const served = reads.files.get(args[0] as string);
         return Promise.resolve({
           mediaType: served.mediaType,
           body: served.body,
         });
       }
       case "pathPrefix": {
-        return Promise.resolve(state.config.pathPrefix);
+        return Promise.resolve(reads.pathPrefix());
       }
       case "resolvePath": {
         // Obsidian resolution order: exact title → basename match → alias.
         const target = (args[0] as string).trim();
-        const titles = state.notes.getPaths();
+        const titles = reads.notes.getPaths();
         if (titles.includes(target)) return Promise.resolve(target);
         const lower = target.toLowerCase();
         const matches = titles
           .filter((t) => t.split("/").pop()!.toLowerCase() === lower)
           .sort();
         if (matches.length > 0) return Promise.resolve(matches[0]);
-        return Promise.resolve(state.indexer?.resolveAlias(target) ?? target);
+        return Promise.resolve(reads.indexer?.resolveAlias(target) ?? target);
       }
       default:
         return Promise.reject(new Error(`unknown rpc method '${method}'`));
@@ -89,6 +99,7 @@ interface ReadRpcDeps {
   vaultPath: string;
   statePath: string;
   reservedRoots?: ReservedRoots;
+  reads?: PluginReads;
 }
 const readMethods = new Set([
   "search",
@@ -120,16 +131,20 @@ function projectedRead(
       throw new Error("path is outside the plugin's declared read grants");
     }
   };
+  const reads = () => {
+    if (!deps.reads) throw new Error("Vault read adapters are unavailable");
+    return deps.reads;
+  };
   switch (method) {
     case "search":
-      return (state.indexer?.search(args[0] as string) ?? []).filter((entry) =>
-        eligible(entry.path)
-      );
+      return (reads().indexer?.search(args[0] as string) ?? []).filter((
+        entry,
+      ) => eligible(entry.path));
     case "readNote":
       check((args[0] as string) + ".md");
-      return state.notes.get(args[0] as string);
+      return reads().notes.get(args[0] as string);
     case "listPaths":
-      return state.notes.getPaths().filter(eligible);
+      return reads().notes.getPaths().filter(eligible);
     case "readFile":
     case "files.read": {
       check(args[0] as string);
@@ -142,7 +157,7 @@ function projectedRead(
           ),
         );
       }
-      const served = state.files.get(args[0] as string);
+      const served = reads().files.get(args[0] as string);
       return {
         mediaType: served.mediaType,
         body: served.body,
@@ -150,17 +165,17 @@ function projectedRead(
       };
     }
     case "pathPrefix":
-      return state.config.pathPrefix;
+      return reads().pathPrefix();
     case "resolvePath": {
       const target = (args[0] as string).trim(),
-        titles = state.notes.getPaths().filter(eligible);
+        titles = reads().notes.getPaths().filter(eligible);
       if (titles.includes(target)) return target;
       const lower = target.toLowerCase();
       const matches = titles.filter((title) =>
         title.split("/").pop()!.toLowerCase() === lower
       ).sort();
       if (matches.length) return matches[0];
-      return state.indexer?.resolveAlias(target, eligible) ?? target;
+      return reads().indexer?.resolveAlias(target, eligible) ?? target;
     }
     default:
       throw new Error(`unknown rpc method '${method}'`);
@@ -169,6 +184,7 @@ function projectedRead(
 
 /** The owning manager binds roots before any renderer is constructed. */
 export function renderPluginRpc(deps: ReadRpcDeps) {
+  deps = captureReads(deps);
   return (
     manifest: PluginManifest,
     method: string,
@@ -186,6 +202,13 @@ export function renderPluginRpc(deps: ReadRpcDeps) {
   };
 }
 
+function captureReads<T extends ReadRpcDeps>(deps: T): T {
+  return Object.freeze({
+    ...deps,
+    reads: deps.reads && Object.freeze({ ...deps.reads }),
+  });
+}
+
 /** Grant-checked service-worker facade. The host binds plugin identity and
  * generation; caller-supplied IDs can never select another namespace.
  * Read grants are checked on RESULTS (paths, snippets, file bodies), not
@@ -198,6 +221,7 @@ export function servicePluginRpc(
   args: unknown[],
   authority: RpcAuthority,
 ) => Promise<unknown> {
+  deps = captureReads(deps);
   return (manifest, method, args, authority): Promise<unknown> => {
     try {
       if (method === "metadata.get" || method === "metadata.query") {

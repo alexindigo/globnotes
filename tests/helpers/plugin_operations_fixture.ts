@@ -201,6 +201,12 @@ async function constructPluginOperationsFixture(
     statePath: fixture.statePath,
     actions: () => actions,
     filesystem,
+    reads: {
+      notes,
+      indexer: null,
+      files: fileServing,
+      pathPrefix: () => config.pathPrefix,
+    },
   });
   const runtime = manager.configureRuntime({
     changed: (domain) => lifecycle.notifyInvalidation(domain),

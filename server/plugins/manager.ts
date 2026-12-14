@@ -16,7 +16,7 @@ import {
 } from "./host.ts";
 import { pluginCodePath, type PluginManifest } from "./manifest.ts";
 import { type InstalledPlugin, InstalledPluginInventory } from "./inventory.ts";
-import { renderPluginRpc } from "./rpc.ts";
+import { type PluginReads, renderPluginRpc } from "./rpc.ts";
 import { PluginRuntime, type RuntimeAdapters } from "./runtime.ts";
 import { CHANGES_API_VERSION } from "./change_contract.ts";
 import type { OperationFact, PluginLimits } from "./contracts.ts";
@@ -101,6 +101,7 @@ export interface PluginManagerOptions {
   /** Evaluated at pool start/respawn: all worker roles get write:false
    * while setup is pending or the vault is read-only. */
   renderWritable?: () => boolean;
+  admitted?: () => boolean;
 }
 export class PluginManager {
   readonly hosts = new Map<string, PluginHost>();
@@ -112,7 +113,10 @@ export class PluginManager {
   private readonly statePath: string;
   private readonly workerCount: number;
   private readonly rpc?: RpcHandler;
-  private readonly renderRpc: ReturnType<typeof renderPluginRpc>;
+  private renderRpc: ReturnType<typeof renderPluginRpc>;
+  private readonly renderStarts = new Set<Promise<RenderStartOutcome>>();
+  private closing?: Promise<void>;
+  private closed = false;
   private readonly internalRoot: string;
   private readonly options: PluginManagerOptions;
   private startPromise: Promise<void> | null = null;
@@ -568,6 +572,17 @@ export class PluginManager {
   get runtime(): PluginRuntime | null {
     return this.serviceRuntime;
   }
+  bindRenderReads(reads: PluginReads): void {
+    if (this.renderRequested || this.closed) {
+      throw new Error("Render reads must be bound before admission");
+    }
+    this.renderRpc = renderPluginRpc({
+      vaultPath: this.vaultPath,
+      statePath: this.statePath,
+      reads,
+      reservedRoots: this.options.reservedRoots,
+    });
+  }
   configureDrivers(owners: DriverOwners): void {
     if (this.driverOwners) {
       throw new Error("driver owners are already configured");
@@ -597,6 +612,9 @@ export class PluginManager {
     );
   }
   ensureStarted(): Promise<void> {
+    if (!this.admitted()) {
+      return Promise.reject(new Error("Plugin manager is not active"));
+    }
     this.renderRequested = true;
     if (this.startPromise) return this.startPromise;
     const pending = this.start();
@@ -607,6 +625,9 @@ export class PluginManager {
     return pending;
   }
   start(): Promise<void> {
+    if (!this.admitted()) {
+      return Promise.reject(new Error("Plugin manager is not active"));
+    }
     this.renderRequested = true;
     this.retireUndesiredOwners();
     return Promise.all(
@@ -620,6 +641,7 @@ export class PluginManager {
     desired?: NetworkPolicy,
     ceiling?: PermissionDeclaration,
   ): Promise<RenderStartOutcome> {
+    if (!this.admitted()) return Promise.resolve({ state: "retired" });
     const existing = this.renderOwners.get(id);
     if (
       existing && existing.epoch === this.epoch(id) &&
@@ -788,6 +810,9 @@ export class PluginManager {
       );
       return this.renderOutcome(owner);
     });
+    this.renderStarts.add(starting);
+    const settled = () => this.renderStarts.delete(starting);
+    starting.then(settled, settled);
     owner.starting = Promise.race([
       starting,
       owner.cancel.promise.then((): RenderStartOutcome => ({
@@ -874,6 +899,7 @@ export class PluginManager {
   }
   /** Called after committed policy; synchronous retirement precedes all awaits. */
   async reconcileOwners(options: { replaceId?: string } = {}): Promise<void> {
+    if (!this.admitted()) return;
     this.retireUndesiredOwners();
     for (const source of this.inventory(this.policy.selection().policy)) {
       if (
@@ -1075,9 +1101,31 @@ export class PluginManager {
     this.renderRequested = false;
     this.startPromise = null;
   }
+  private admitted(): boolean {
+    return !this.closed && (this.options.admitted?.() ?? true);
+  }
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
+    this.closed = true;
+    this.serviceRuntime?.suspend();
+    this.stop();
+    const work = [this.syncBoundary, ...this.renderStarts, ...this.retirements];
+    this.closing = Promise.allSettled([this.serviceRuntime?.close(), ...work])
+      .then((results) => {
+        const errors = results.flatMap((result) =>
+          result.status === "rejected" ? [result.reason] : []
+        );
+        if (errors.length) {
+          throw new AggregateError(errors, "Plugin shutdown failed");
+        }
+      });
+    return this.closing;
+  }
   /** Ordinary changes retain workers and broadcast legacy sync to every replica. */
   syncAll(snapshot?: OperationFact, viewer?: ViewerAuthority): Promise<void> {
+    if (this.closed) return Promise.resolve();
     const next = this.syncBoundary.catch(() => undefined).then(async () => {
+      if (this.closed) return;
       for (const owner of this.readyRenderOwners()) {
         if (this.renderOwnerCurrent(owner)) await owner.host.syncAll(viewer);
       }

@@ -2,8 +2,8 @@
 
 /**
  * The vault as the MCP tools see it: the adapter between server/mcp/ and the
- * domain. Tools call these methods, never HTTP; `stateVault` binds the
- * running server's singletons (the default adapter), tests inject fakes.
+ * domain. Tools call these methods, never HTTP; `createMcpVault` binds the
+ * cooperating storage and operation owners before any request work can wait.
  * Listings are paged by the storage and index layer (the contract the REST
  * API uses too), so a tool never loads a whole result list to show a page.
  * Every write goes through NoteOperations, the only application mutation
@@ -23,7 +23,7 @@ import type {
 } from "../notes/models.ts";
 import type { NoteExpectation } from "../notes/expectation.ts";
 import type { NoteMutationLease } from "../plugins/lifecycle.ts";
-import { state } from "../state.ts";
+import { type ServerState, state } from "../state.ts";
 
 export type SearchSort = "score" | "path" | "last_modified";
 
@@ -59,38 +59,55 @@ export class IndexUnavailableError extends Error {
   }
 }
 
-function operations() {
-  if (!state.operations) throw new Error("Note operations are unavailable.");
-  return state.operations;
+export function createMcpVault(
+  source: Pick<ServerState, "notes" | "indexer" | "operations">,
+): McpVault {
+  const { notes, indexer, operations } = source;
+  const writers = () => {
+    if (!operations) throw new Error("Note operations are unavailable.");
+    return operations;
+  };
+  const vault: McpVault = {
+    getNote: (path) => notes.get(path),
+    listFolder: (path, offset, limit) =>
+      folderPage(path, offset, limit, { notes, indexer }),
+    search: (term, query) => {
+      if (!indexer) throw new IndexUnavailableError();
+      return indexer.searchPage(term, query);
+    },
+    tags: (offset, limit) =>
+      indexer?.tagsPage(offset, limit) ?? { total: 0, tags: [] },
+    createNote: (data, lease) =>
+      writers().createNote(data, { origin: "api", lease }),
+    updateNote: (path, data, fileRefs, lease, expect) =>
+      writers().updateNote(
+        path,
+        data,
+        fileRefs,
+        { origin: "api", lease },
+        undefined,
+        undefined,
+        expect,
+      ),
+    deleteNote: (path, lease, expect) =>
+      writers().deleteNote(
+        path,
+        { origin: "api", lease },
+        undefined,
+        undefined,
+        expect,
+      ),
+  };
+  return Object.freeze(vault);
 }
 
+/** Compatibility for tests of the original singleton adapter. */
 export const stateVault: McpVault = {
-  getNote: (path) => state.notes.get(path),
-  listFolder: (path, offset, limit) => folderPage(path, offset, limit),
-  search: (term, query) => {
-    if (!state.indexer) throw new IndexUnavailableError();
-    return state.indexer.searchPage(term, query);
-  },
-  tags: (offset, limit) =>
-    state.indexer?.tagsPage(offset, limit) ?? { total: 0, tags: [] },
-  createNote: (data, lease) =>
-    operations().createNote(data, { origin: "api", lease }),
-  updateNote: (path, data, fileRefs, lease, expect) =>
-    operations().updateNote(
-      path,
-      data,
-      fileRefs,
-      { origin: "api", lease },
-      undefined,
-      undefined,
-      expect,
-    ),
-  deleteNote: (path, lease, expect) =>
-    operations().deleteNote(
-      path,
-      { origin: "api", lease },
-      undefined,
-      undefined,
-      expect,
-    ),
+  getNote: (...args) => createMcpVault(state).getNote(...args),
+  listFolder: (...args) => createMcpVault(state).listFolder(...args),
+  search: (...args) => createMcpVault(state).search(...args),
+  tags: (...args) => createMcpVault(state).tags(...args),
+  createNote: (...args) => createMcpVault(state).createNote(...args),
+  updateNote: (...args) => createMcpVault(state).updateNote(...args),
+  deleteNote: (...args) => createMcpVault(state).deleteNote(...args),
 };

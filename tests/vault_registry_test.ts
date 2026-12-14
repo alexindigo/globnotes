@@ -273,6 +273,30 @@ Deno.test("registry admits returned storage only after validating it against the
     assertEquals(Deno.readTextFileSync(persistence), original);
   }));
 
+Deno.test("preflight checks inactive metadata and does not publish on conflict", () =>
+  identityFixture((root, scope) => {
+    const newcomer = `${root}/local`;
+    const declaredPath = `${newcomer}/.globnotes/retired`;
+    Deno.mkdirSync(declaredPath, { recursive: true });
+    const declared = open(root, { GLOBNOTES_RETIRED_PATH: declaredPath });
+    scope.defer(() => declared.close());
+    declared.close();
+
+    const registry = open(root);
+    scope.defer(() => registry.close());
+    const before = registry.snapshot();
+    assertEquals(before.vaults.map(({ state }) => state), ["inactive"]);
+    assertEquals(before.active, []);
+    const input = { name: "local", id: VAULT_B, origin: "adopted" } as const;
+    assertThrows(
+      () => registry.preflight(input, before.revision),
+      VaultRootError,
+      "Conflicting or changed vault filesystem roots.",
+    );
+    assertEquals(registry.snapshot(), before);
+    assertEquals(directoryNames(`${newcomer}/.globnotes`), ["retired"]);
+  }));
+
 Deno.test("registry imports a matching binding that appears after the first write", () =>
   identityFixture((root, scope) => {
     const env = { GLOBNOTES_GLOBNOTES_PATH: `${root}/notes` };

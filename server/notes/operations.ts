@@ -84,6 +84,7 @@ export type OperationOrigin =
   );
 
 export interface OperationAdapters {
+  lock?: AsyncLock;
   notes: FileSystemNotes;
   files: FileServing;
   indexer: Indexer | null;
@@ -101,10 +102,11 @@ export class NoteOperations {
   /** Managed-note-operation serialization boundary: host operations are
    * serialized; outside processes are not (pre-commit conflict detection,
    * NOT filesystem CAS). */
-  readonly #lock = new AsyncLock();
+  readonly #lock: AsyncLock;
 
   readonly #gate: HubGate;
   constructor(private readonly adapters: OperationAdapters) {
+    this.#lock = adapters.lock ?? new AsyncLock();
     this.#gate = adapters.gate ?? new HubGate({ hub: adapters.hub });
   }
 

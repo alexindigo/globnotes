@@ -90,6 +90,7 @@ export interface SupervisorAdapters {
   plugins: PluginManager;
   lifecycle: PluginLifecycle;
   clock?: ObservedClock;
+  deferred?: boolean;
 }
 
 /** One vault owns instances, keys, scheduling and generation admission together.
@@ -102,25 +103,39 @@ export class DriverSupervisor implements DriverOwners {
   readonly #listeners = new Set<(revision: number) => void>();
   readonly #off: (() => void)[] = [];
   readonly #clock: ObservedClock;
-  #revision: number;
+  #revision = 0;
+  #started = false;
   #closed = false;
   constructor(readonly adapters: SupervisorAdapters) {
     this.peers = new DriverPeers(adapters.hub.store);
     this.#secrets = new DriverSecrets(adapters.hub.stateRoot);
     this.#clock = adapters.clock ?? processClock;
+    if (!adapters.deferred) {
+      try {
+        this.start();
+      } catch (error) {
+        for (const off of this.#off) off();
+        this.#secrets.close();
+        throw error;
+      }
+    }
+  }
+  start(): void {
+    if (this.#started || this.#closed) return;
     this.#revision = this.peers.nextAttentionRevision();
-    this.#off.push(
-      adapters.hub.subscribe((entries) => {
-        for (const slot of this.#slots.values()) {
-          slot.session?.observe(entries);
-          if (!slot.retired && slot.session && slot.nextExport === Infinity) {
-            slot.nextExport = this.#clock.now() + 1000;
-          }
+    this.#started = true;
+    this.#off.push(this.adapters.hub.subscribe((entries) => {
+      for (const slot of this.#slots.values()) {
+        slot.session?.observe(entries);
+        if (!slot.retired && slot.session && slot.nextExport === Infinity) {
+          slot.nextExport = this.#clock.now() + 1000;
         }
-      }),
-      adapters.lifecycle.onPolicyChange(() => this.suspend()),
-      this.#clock.every(() => this.#tick()),
+      }
+    }));
+    this.#off.push(
+      this.adapters.lifecycle.onPolicyChange(() => this.suspend()),
     );
+    this.#off.push(this.#clock.every(() => this.#tick()));
   }
   revision(): number {
     return this.#revision;
@@ -203,9 +218,7 @@ export class DriverSupervisor implements DriverOwners {
     slot.nextFull = slot.nextExport = slot.nextRetry = Infinity;
     slot.session?.retire();
     slot.worker?.stop();
-    const settled = Promise.all([slot.pending, slot.session?.settle()]).then(
-      () => undefined,
-    );
+    const settled = settleDriverSlot(slot);
     this.#retirements.add(settled);
     settled.finally(() => this.#retirements.delete(settled)).catch(() =>
       undefined
@@ -230,6 +243,7 @@ export class DriverSupervisor implements DriverOwners {
     this.#changed();
   }
   suspend(): void {
+    if (this.#closed || !this.#started) return;
     for (const slot of this.#slots.values()) this.#retire(slot);
     this.#changed();
     // Access changes fence synchronously; replacement observes the committed policy.
@@ -305,7 +319,7 @@ export class DriverSupervisor implements DriverOwners {
     };
   }
   async reconcile(): Promise<void> {
-    if (this.#closed) return;
+    if (this.#closed || !this.#started) return;
     const ids = new Set<string>();
     const starts: Promise<void>[] = [];
     for (const instance of this.peers.instances()) {
@@ -708,7 +722,9 @@ export class DriverSupervisor implements DriverOwners {
     return { id: instance.id, revision: instance.revision };
   }
   #assertOpen(): void {
-    if (this.#closed) throw new HttpError(503, "Sync is unavailable");
+    if (this.#closed || !this.#started) {
+      throw new HttpError(503, "Sync is unavailable");
+    }
   }
   #sameDefinition(expected: PluginManifest): void {
     const actual = this.#definition(expected.id);
@@ -855,23 +871,44 @@ export class DriverSupervisor implements DriverOwners {
     this.#changed();
     return { id, revision: slot.instance.revision };
   }
-  async settle(): Promise<void> {
-    await Promise.all([...this.#slots.values()].map(async (slot) => {
-      await slot.pending;
-      await slot.session?.settle();
-    }));
-    await Promise.all([...this.#retirements]);
+  settle(): Promise<void> {
+    return settleDriverWork([
+      ...[...this.#slots.values()].map(settleDriverSlot),
+      ...this.#retirements,
+    ]);
   }
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
     for (const off of this.#off) off();
     for (const slot of this.#slots.values()) this.#retire(slot);
-    await this.settle();
-    this.#listeners.clear();
-    this.#secrets.close();
+    try {
+      await this.settle();
+    } finally {
+      this.#listeners.clear();
+      this.#secrets.close();
+    }
   }
 }
+
+function settleDriverSlot(slot: Slot): Promise<void> {
+  const pending = slot.pending;
+  // A pass can create the session before settling; join the session even if
+  // the pass failed, and keep the pass failure in the results.
+  const session = Promise.resolve(pending).catch(() => undefined).then(() =>
+    slot.session?.settle()
+  );
+  return settleDriverWork([pending, session]);
+}
+
+async function settleDriverWork(
+  work: Iterable<Promise<void> | undefined>,
+): Promise<void> {
+  const results = await Promise.allSettled(work);
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure) throw failure.reason;
+}
+
 function reduced(
   old: PermissionDeclaration,
   next: PermissionDeclaration,

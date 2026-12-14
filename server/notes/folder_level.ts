@@ -3,7 +3,7 @@
 /** One folder level of the vault with display titles: the shape the tree
  * API (GET /_/api/tree) and the MCP folder tool (server/mcp/) share. */
 
-import { state } from "../state.ts";
+import { type ServerState, state } from "../state.ts";
 import { pageWindow } from "./models.ts";
 
 export interface FolderLevel {
@@ -38,9 +38,10 @@ export function folderPage(
   dirPath = "",
   offset = 0,
   limit?: number,
+  vault: Pick<ServerState, "notes" | "indexer"> = state,
 ): FolderPage {
   const window = pageWindow(offset, limit);
-  const level = state.notes.listLevel(dirPath);
+  const level = vault.notes.listLevel(dirPath);
   const start = window.offset;
   const end = window.limit === undefined ? Infinity : start + window.limit;
   const folderCount = level.folders.length;
@@ -49,7 +50,7 @@ export function folderPage(
     Math.max(0, start - folderCount),
     Math.max(0, end - folderCount),
   );
-  const meta = state.indexer?.titlesFor(notes.map((t) => t + ".md")) ?? {};
+  const meta = vault.indexer?.titlesFor(notes.map((t) => t + ".md")) ?? {};
   return {
     total: folderCount + level.notes.length,
     folderCount,

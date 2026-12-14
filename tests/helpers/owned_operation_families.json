@@ -803,13 +803,6 @@
     ],
     "reason": "Existing fixture, domain observation or deliberate low-level control; classify/adopt at closure without expanding the P04 pilot."
   },
-  "coordination:tests/plugins_test.ts": {
-    "replacement": "A11",
-    "consumers": [
-      "tests/plugins_test.ts"
-    ],
-    "reason": "Existing fixture, domain observation or deliberate low-level control; classify/adopt at closure without expanding the P04 pilot."
-  },
   "coordination:tests/process_records_test.ts": {
     "replacement": "A11",
     "consumers": [

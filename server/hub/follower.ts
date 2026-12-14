@@ -50,7 +50,8 @@ interface Inventory {
  * SQLite is always the replay source, never the live publication's names. */
 export class LogFollower {
   readonly #clock: ObservedClock;
-  readonly #unsubscribe: () => void;
+  #unsubscribe?: () => void;
+  #pending?: Promise<void>;
   #timer?: () => void;
   #expiry?: () => void;
   #stopped = false;
@@ -61,8 +62,13 @@ export class LogFollower {
   #inventory: Inventory | null = null;
   #gap: { reason: GapReason; resetId: string } | null = null;
 
-  constructor(private readonly options: FollowerOptions) {
+  constructor(private readonly options: FollowerOptions, deferred = false) {
     this.#clock = options.clock ?? processClock;
+    if (!deferred) this.start();
+  }
+  start(): void {
+    if (this.#unsubscribe || this.#stopped) return;
+    const options = this.options;
     // Subscribe before the first cursor/inventory read.
     this.#unsubscribe = options.hub.subscribe(() => this.wake());
     this.#schedule(0);
@@ -88,7 +94,10 @@ export class LogFollower {
     this.#timer = this.#expiry = undefined;
     this.#inventory = null;
     this.#gap = null;
-    this.#unsubscribe();
+    this.#unsubscribe?.();
+  }
+  settle(): Promise<void> {
+    return this.#pending ?? Promise.resolve();
   }
   #current(): boolean {
     return !this.#stopped && this.options.current();
@@ -98,7 +107,7 @@ export class LogFollower {
     this.#timer?.();
     this.#timer = this.#clock.deadline(ms, () => {
       this.#timer = undefined;
-      void this.#step();
+      this.#pending = this.#step();
     });
   }
   #reset(reason: GapReason): void {

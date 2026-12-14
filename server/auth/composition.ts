@@ -77,6 +77,7 @@ export function createIdentityComposition(adapters: {
   vaultId: string;
   config: GlobalConfig;
   lifecycle?: PluginLifecycle;
+  admission?: () => boolean;
   cookieName?: string;
   lifetime: OperationLease<"live">;
   plugins(): PluginManager;
@@ -86,7 +87,11 @@ export function createIdentityComposition(adapters: {
   const { sessions, acl, lifetime } = adapters;
   const eligibility = identityServiceEligibility(sessions);
   const lifecycle = adapters.lifecycle ??
-    new PluginLifecycle(adapters.config, eligibility);
+    new PluginLifecycle(
+      adapters.config,
+      eligibility,
+      adapters.admission,
+    );
   lifecycle.assertServiceEligibility(eligibility);
   const vault = Object.freeze({
     identity: {},

@@ -2704,22 +2704,6 @@
     "family": "coordination:tests/plugin_worker_liveness_test.ts"
   },
   {
-    "file": "tests/plugins_test.ts",
-    "capability": "Promise.*",
-    "line": 551,
-    "source": "Promise",
-    "context": "await new Promise((r) => setTimeout(r, 10));",
-    "family": "coordination:tests/plugins_test.ts"
-  },
-  {
-    "file": "tests/plugins_test.ts",
-    "capability": "setTimeout.*",
-    "line": 551,
-    "source": "setTimeout",
-    "context": "await new Promise((r) => setTimeout(r, 10));",
-    "family": "coordination:tests/plugins_test.ts"
-  },
-  {
     "file": "tests/process_records_test.ts",
     "capability": "Promise.withResolvers",
     "line": 157,

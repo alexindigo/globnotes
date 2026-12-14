@@ -564,3 +564,13 @@ outside whole-folder copies include keys. Keep state outside such copies with
 LAN a TLS reverse proxy such as Caddy or Nginx Proxy Manager protects that link.
 See [drivers.md](drivers.md) for the lifecycle, storage SDK and native-history
 limits, and [plugins.md](plugins.md#sync-plugins-and-instances) for the UI workflow.
+
+## Prepared multi-vault lifecycle
+
+The [vault bundle](vaults.md#service-bundles-preparatory) opens writable hub,
+index, and driver stores after durable registration. Activation starts the
+metadata follower, hub scan, index and external-fact subscriptions, and driver
+supervisor. Each keeps its original vault through callbacks and deferred work.
+Close retires admission, joins owned work, and releases watchers and storage
+handles independently of sibling vaults. The running server still uses its
+single-vault adapter.

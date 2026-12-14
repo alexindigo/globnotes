@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+import { AccountRepository } from "../../server/auth/accounts.ts";
+import {
+  InstanceSessions,
+  SessionRepository,
+} from "../../server/auth/sessions.ts";
+import { loadInstanceConfig } from "../../server/config/loader.ts";
+import { instanceMetadataPath } from "../../server/config/paths.ts";
+import { createOperationLease } from "../../server/operation_lease.ts";
+import { openVaultRegistry } from "../../server/vaults/registry.ts";
+import { createVaultServiceRegistry } from "../../server/vaults/services.ts";
+import {
+  importFixtureAccount,
+  recoveryForRoot,
+} from "./account_preparation.ts";
+import type { FixtureScope } from "./fixture_scope.ts";
+import { identityAccount } from "./identity.ts";
+
+export function vaultServicesFixture(
+  root: string,
+  scope: FixtureScope,
+  index?: Parameters<typeof createVaultServiceRegistry>[1]["index"],
+  overrides: Record<string, string> = {},
+) {
+  const env = {
+    GLOBNOTES__VAULTS_BASEPATH: root,
+    GLOBNOTES__INDEX_BATCHSIZE: "1",
+    GLOBNOTES__INDEX_BATCHDELAY: "0.001",
+    GLOBNOTES__PLUGINS_RENDERWORKERS: "1",
+    ...overrides,
+  };
+  const config = loadInstanceConfig({ env, overlayPath: null }).config;
+  const instancePath = instanceMetadataPath(root, config.metadata.path);
+  const accounts = new AccountRepository(instancePath);
+  scope.defer(() => accounts.retireCredentials());
+  importFixtureAccount(accounts, identityAccount());
+  const signing = new SessionRepository(instancePath);
+  signing.initialize();
+  const sessions = new InstanceSessions(accounts, signing, {
+    expirySeconds: 1000,
+  });
+  const lock = recoveryForRoot(instancePath);
+  scope.defer(lock.close);
+  const life = createOperationLease("live", [() => undefined]);
+  scope.defer(life.retire);
+  const registry = openVaultRegistry({
+    config,
+    accounts,
+    authority: lock.authority,
+    retainIdentityRecovery: () => {
+      throw new Error("Unexpected identity recovery");
+    },
+  });
+  scope.defer(registry.close);
+  const services = createVaultServiceRegistry(registry, {
+    config,
+    instancePath,
+    env,
+    sessions,
+    lifetime: life.lease,
+    release: { version: null, revision: null },
+    setupStatus: () => ({ setupRequired: false }),
+    pathPrefix: (name) => `/${name}`,
+    index,
+  });
+  scope.defer(services.close);
+  return { registry, services, instancePath };
+}
