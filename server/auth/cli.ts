@@ -20,6 +20,13 @@ import { AccountRepository, normalizeLogin } from "./accounts.ts";
 import { InstanceSessions, SessionRepository } from "./sessions.ts";
 import { AclRepository } from "./acl.ts";
 import { createOperationLease } from "../operation_lease.ts";
+import { isVaultName } from "../config/paths.ts";
+import { observeRoot } from "../vaults/layout.ts";
+import {
+  matchesSavedBinding,
+  openVaultRegistry,
+  type VaultRegistry,
+} from "../vaults/registry.ts";
 
 /** Offline only. Acquire the real nonblocking owner before reading identities,
  * and let the aggregate own temporary passwords and authenticator transitions. */
@@ -28,6 +35,8 @@ export async function runIdentityCli(
   env: Record<string, string>,
   password: () => Promise<string>,
   signal?: AbortSignal,
+  // Host composition only; step 8 switches the executable to this target owner.
+  layout: "legacy" | "registry" = "legacy",
 ) {
   const [scope, operation, ...flags] = args;
   const allowed = scope === "account" &&
@@ -55,11 +64,16 @@ export async function runIdentityCli(
     throw new Error("Missing command option.");
   }
   const login = normalizeLogin(options.get("--login")!);
-  const paths = identityPaths({ env });
-  if (scope === "vault" && options.get("--vault") !== "globnotes") {
+  const paths = identityPaths({ env }, layout);
+  const name = options.get("--vault");
+  if (
+    scope === "vault" &&
+    (typeof name !== "string" || !isVaultName(name) ||
+      layout === "legacy" && name !== "globnotes")
+  ) {
     throw new Error("Unknown or unsupported vault.");
   }
-  const target = scope === "vault"
+  const target = scope === "vault" && layout === "legacy"
     ? singleVaultSettings(paths.loaded, env)
     : undefined;
   signal?.throwIfAborted();
@@ -67,6 +81,7 @@ export async function runIdentityCli(
   let accounts: AccountRepository | undefined;
   let bootstrap: IdentityBootstrap | undefined;
   let transaction: ReturnType<typeof openIdentityTransaction>;
+  let registry: VaultRegistry | undefined;
   let lifetime: ReturnType<typeof createOperationLease<"live">> | undefined;
   let recoveryLifetime: typeof lifetime;
   try {
@@ -76,25 +91,38 @@ export async function runIdentityCli(
       return undefined;
     }], [recovery]);
     accounts = new AccountRepository(paths.instance);
-    const bindingBefore = captureSingleVaultBinding(
-      paths.instance,
-      lifetime.lease.assertCurrent,
-    );
+    const bindingBefore = layout === "legacy"
+      ? captureSingleVaultBinding(
+        paths.instance,
+        lifetime.lease.assertCurrent,
+      )
+      : undefined;
     const aclFile = join(paths.vault, "access.json");
     // A persisted binding also constrains journal recovery. If absent, settle
     // any journal first so the binding owner can adopt the recovered ACL ID.
     recoveryLifetime = createOperationLease("live", [() => {
-      bindingBefore.assertUnchanged();
+      bindingBefore?.assertUnchanged();
       return undefined;
     }], [lifetime.lease]);
-    if (bindingBefore.value) bindingBefore.bind(aclFile);
-    transaction = openIdentityTransaction(
-      accounts,
-      paths.vault,
-      recoveryLifetime.lease,
-      owner.authority,
-      bindingBefore.value?.id,
-    );
+    if (bindingBefore?.value) bindingBefore.bind(aclFile);
+    if (layout === "legacy") {
+      transaction = openIdentityTransaction(
+        accounts,
+        paths.vault,
+        recoveryLifetime.lease,
+        owner.authority,
+        bindingBefore?.value?.id,
+      );
+    } else {
+      registry = openVaultRegistry({
+        config: paths.loaded.config,
+        accounts,
+        authority: owner.authority,
+        retainIdentityRecovery() {
+          throw new IdentityRecoveryError();
+        },
+      });
+    }
     const signing = new SessionRepository(paths.instance);
     const sessions = new InstanceSessions(accounts, signing, paths.sessions);
     bootstrap = new IdentityBootstrap(accounts, sessions, {
@@ -145,14 +173,26 @@ export async function runIdentityCli(
           request,
           signal,
         );
-      } else if (target) {
-        const binding = bindingBefore.bind(
-          join(target.statePath, "access.json"),
-          accounts,
-        );
-        const acl = new AclRepository(target.statePath, binding.value.id, {
-          accounts,
-        });
+      } else if (target && bindingBefore || registry && name) {
+        registry?.revalidate();
+        const binding = target && bindingBefore
+          ? bindingBefore.bind(
+            join(target.statePath, "access.json"),
+            accounts,
+          )
+          : undefined;
+        const selected = name &&
+          registry?.snapshot().active.find(({ record }) =>
+            record.name === name
+          );
+        const acl = binding && target
+          ? new AclRepository(target.statePath, binding.value.id, {
+            accounts,
+          })
+          : selected && selected.available
+          ? selected.acl
+          : null;
+        if (!acl) throw new Error("Unknown or unavailable vault.");
         const before = acl.capture();
         acl.save(
           {
@@ -162,7 +202,17 @@ export async function runIdentityCli(
           before,
           { updateId, actorId: null },
           () => {
-            binding.assertCurrent();
+            binding?.assertCurrent();
+            if (selected && registry) {
+              const notes = observeRoot(selected.record.notes.configured);
+              if (
+                !registry.snapshot().active.includes(selected) ||
+                !notes.readable ||
+                !matchesSavedBinding(notes, selected.record.notes)
+              ) {
+                throw new IdentityRecoveryError();
+              }
+            }
             signing.assertUnchanged(signingBefore);
             accounts!.assertUnchanged(expected);
           },
@@ -181,6 +231,7 @@ export async function runIdentityCli(
     try {
       bootstrap?.dispose();
       transaction?.close();
+      registry?.close();
     } finally {
       accounts?.retireCredentials();
       recoveryLifetime?.retire();

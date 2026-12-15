@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import * as path from "@std/path";
 import { warnStoredDurability } from "./durability.ts";
 import {
@@ -93,8 +94,13 @@ export function syncStoredDirectory(
     throw new StoredConfigDurabilityError({ cause });
   }
 }
+/** Receipts for the exact preimage and staged inode, before native publication. */
+export type BeforeStoredPublication = (
+  before: StoredConfigSnapshot,
+  after: StoredConfigSnapshot,
+) => undefined;
 export interface PreparedStoredPublication {
-  publish(): PublicationOutcome;
+  publish(beforePublish?: BeforeStoredPublication): PublicationOutcome;
   discard(): void;
 }
 interface StoredCandidate {
@@ -145,6 +151,59 @@ export function syncOwnedStoredDirectory(
   }
 }
 export class ConfigBindingError extends Error {}
+
+/** Inspect and pin a bounded control file before reading through its descriptor. */
+export function readRegularStateText(
+  path: string,
+  limit: number,
+  invalid: () => Error,
+  tooLarge: () => Error,
+): string | null {
+  let before: Deno.FileInfo;
+  try {
+    before = Deno.lstatSync(path);
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) return null;
+    throw error;
+  }
+  if (!before.isFile || before.isSymlink) throw invalid();
+  if (before.size > limit) throw tooLarge();
+  // If the name changes after lstat, the open cannot follow a symlink or
+  // block on a FIFO, and fstat rejects any replacement before reading.
+  let fd: number;
+  try {
+    fd = openSync(
+      path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+  } catch (error) {
+    if (
+      error instanceof Deno.errors.NotFound ||
+      error instanceof Error &&
+        (error as NodeJS.ErrnoException).code === "ENOENT"
+    ) return null;
+    throw error;
+  }
+  try {
+    const current = fstatSync(fd);
+    if (
+      !current.isFile() || current.dev !== before.dev ||
+      current.ino !== before.ino
+    ) throw invalid();
+    if (current.size > limit) throw tooLarge();
+    const bytes = new Uint8Array(current.size + 1);
+    let length = 0;
+    while (length < bytes.length) {
+      const count = readSync(fd, bytes, length, bytes.length - length, null);
+      if (count === 0) break;
+      length += count;
+    }
+    if (length !== current.size) throw invalid();
+    return new TextDecoder().decode(bytes.subarray(0, length));
+  } finally {
+    closeSync(fd);
+  }
+}
 function configNode(location: string): ConfigNode {
   let info: Deno.FileInfo;
   try {
@@ -1257,7 +1316,9 @@ export class BoundFileStore {
         publication.retire();
         this.#cleanupCandidate(candidate.custody);
       },
-      publish: (): PublicationOutcome => {
+      publish: (
+        beforePublish?: BeforeStoredPublication,
+      ): PublicationOutcome => {
         if (candidate.phase !== "prepared") throw new StoredConfigConflict();
         candidate.phase = "publishing";
         let failed = false,
@@ -1267,6 +1328,14 @@ export class BoundFileStore {
         try {
           // Bind and capture the native delivery inputs before any final checks.
           const snapshot = candidate.snapshot;
+          if (beforePublish) {
+            synchronous(beforePublish);
+            if (beforePublish(candidate.expected, snapshot) !== undefined) {
+              throw new TypeError(
+                "Publication preparation must be synchronous.",
+              );
+            }
+          }
           deliver = () => this.#deliverCandidate(candidate, true);
           publish(undefined);
           // Delivery is complete. Installation/receipt handling cannot grant

@@ -19,6 +19,8 @@ import type { Principal } from "../auth/sessions.ts";
 import type { InstanceIdentity } from "../auth/instance.ts";
 import { identityStatus } from "../auth/projection.ts";
 import { VaultAccess } from "../auth/access.ts";
+import { readRequestJson } from "../auth/request_json.ts";
+import { parseVaultCreation, type VaultCreation } from "./creation.ts";
 import type { AccountProvisioning } from "../auth/provisioning.ts";
 import type { VaultRegistry } from "./registry.ts";
 import type { createVaultServiceRegistry, VaultServices } from "./services.ts";
@@ -66,6 +68,7 @@ export function createVaultRoutes(options: {
   shell(): Response;
   /** Step 5/8 supplies the instance journal workflow for this exact access owner. */
   provisioning?(access: VaultAccess): Provisioning;
+  creation?: VaultCreation;
 }) {
   const { registry, services, instance, prefix, release, shell, provisioning } =
     options;
@@ -209,6 +212,25 @@ export function createVaultRoutes(options: {
       return { layout, vaults, canCreateVault };
     });
   }
+  async function create(
+    request: Request,
+    body: { text(): Promise<string> } = request,
+  ) {
+    const lease = await auth.instanceLease(request, "createVault");
+    lease.assertCurrent();
+    if (!options.creation) {
+      throw new HttpError(503, "Vault creation is unavailable.");
+    }
+    const input = parseVaultCreation(await readRequestJson(body));
+    const outcome = await options.creation.execute(
+      input,
+      lease,
+      request.signal,
+    );
+    return deliveryJson(outcome.read, {
+      status: outcome.body.status === "adoption_required" ? 409 : 200,
+    });
+  }
   async function status(request: Request) {
     const admission = await auth.statusAdmission(request);
     return new Response(
@@ -233,6 +255,7 @@ export function createVaultRoutes(options: {
     targetName,
     bind,
     list,
+    create,
     status,
     instance,
     auth,

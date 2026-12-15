@@ -18,6 +18,7 @@ import {
   validateSettingsPages,
 } from "./settings.ts";
 import type { SettingsPage } from "./contracts.ts";
+import { readPluginControlFile } from "./control_file.ts";
 import {
   PluginSettingsEnvironment,
   type SettingsContext,
@@ -137,24 +138,25 @@ async function readJson(
 function readJsonSync(
   file: string,
 ): { raw: string | null; value: Record<string, unknown> | null } {
+  const raw = readPluginControlFile(file, () =>
+    new PluginContractError(
+      409,
+      "plugin_state_corrupt",
+      "plugin state requires a regular file; original file retained",
+    ), () =>
+    new PluginContractError(
+      413,
+      "plugin_state_too_large",
+      "plugin state exceeds 1 MiB",
+    ));
+  if (raw === null) return { raw: null, value: null };
   try {
-    if (Deno.statSync(file).size > PLUGIN_LIMITS.controlBytes) {
-      stateError("plugin_state_too_large", "plugin state exceeds 1 MiB", 413);
-    }
-    const raw = Deno.readTextFileSync(file);
-    try {
-      return { raw, value: record(JSON.parse(raw), "persisted plugin state") };
-    } catch {
-      stateError(
-        "plugin_state_corrupt",
-        "persisted plugin state is malformed; original file retained",
-      );
-    }
-  } catch (error) {
-    if (error instanceof Deno.errors.NotFound) {
-      return { raw: null, value: null };
-    }
-    throw error;
+    return { raw, value: record(JSON.parse(raw), "persisted plugin state") };
+  } catch {
+    stateError(
+      "plugin_state_corrupt",
+      "persisted plugin state is malformed; original file retained",
+    );
   }
 }
 function envelope(value: Record<string, unknown> | null): RevisionedValues {
@@ -240,6 +242,44 @@ async function atomicReplace(
 
 /** The owning host constructs one namespace facade; RPC never supplies an ID. */
 export class PluginDataStore {
+  /** Read-only adoption probe. Use the persistence owner's actual decoders;
+   * opaque plugin payloads and backups are not migrated or rewritten. */
+  static inspectState(statePath: string): string {
+    const root = canonicalRoot(path.resolve(statePath));
+    const policy = readJsonSync(ownedPath(root, ["plugins.json"]));
+    validatePolicy(policy.value);
+    const ns = ownedPath(root, ["plugin-data"]);
+    let entries: Deno.DirEntry[];
+    try {
+      entries = [...Deno.readDirSync(ns)];
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) throw error;
+      entries = [];
+    }
+    const values = entries.sort((a, b) => a.name.localeCompare(b.name)).map(
+      (entry) => {
+        pluginId(entry.name);
+        if (!entry.isDirectory || entry.isSymlink) {
+          stateError(
+            "plugin_state_corrupt",
+            "invalid plugin namespace; original files retained",
+          );
+        }
+        return [
+          entry.name,
+          ...["settings.json", "data.json"].map((name) => {
+            const saved = readJsonSync(
+              ownedPath(root, ["plugin-data", entry.name, name]),
+            );
+            envelope(saved.value);
+            return saved.raw;
+          }),
+        ];
+      },
+    );
+    return JSON.stringify([policy.raw, values]);
+  }
+
   readonly stateRoot: string;
   constructor(
     stateRoot: string,
@@ -612,28 +652,30 @@ export class PluginPolicyStore {
   /** Legacy module/style/render listing is synchronous. Never substitutes empty policy on corruption. */
   selection(): { policy: PluginPolicy; automatic: boolean } {
     let value: Record<string, unknown> | null = null;
-    try {
-      const target = this.file();
-      if (Deno.statSync(target).size > PLUGIN_LIMITS.controlBytes) {
-        stateError(
+    const raw = readPluginControlFile(
+      this.file(),
+      () =>
+        new PluginContractError(
+          409,
+          "plugin_policy_corrupt",
+          "plugin policy requires a regular file; original file retained",
+        ),
+      () =>
+        new PluginContractError(
+          413,
           "plugin_state_too_large",
           "plugin policy exceeds 1 MiB",
-          413,
-        );
-      }
+        ),
+    );
+    if (raw !== null) {
       try {
-        value = record(
-          JSON.parse(Deno.readTextFileSync(target)),
-          "plugin policy",
-        );
+        value = record(JSON.parse(raw), "plugin policy");
       } catch {
         stateError(
           "plugin_policy_corrupt",
           "plugin policy is malformed; original file retained",
         );
       }
-    } catch (error) {
-      if (!(error instanceof Deno.errors.NotFound)) throw error;
     }
     const policy = validatePolicy(value);
     return {

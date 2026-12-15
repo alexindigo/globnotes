@@ -46,10 +46,13 @@ export class IdentityMigrationRequired extends IdentityRecoveryError {
   }
 }
 /** Inert configuration selection for the offline command. */
-export function identityPaths(sources: Sources) {
+export function identityPaths(
+  sources: Sources,
+  layout: "legacy" | "registry" = "legacy",
+) {
   const loaded = loadInstanceConfig({
     ...sources,
-    vaults: singleVaultBindings,
+    vaults: layout === "legacy" ? singleVaultBindings : undefined,
   });
   const config = loaded.config;
   const paths = singleVaultPaths(config);
@@ -68,6 +71,7 @@ export function identityPaths(sources: Sources) {
 export function legacyIdentityCheck(
   paths: ReturnType<typeof singleVaultPaths>,
   metadataBase: string,
+  includeVaultSettings = false,
 ): () => boolean {
   const roots = [
     paths.instancePath,
@@ -76,11 +80,14 @@ export function legacyIdentityCheck(
   ];
   if (metadataBase) roots.push(metadataBase);
   const files = new Set(roots.map((root) => resolve(root, "config.json")));
-  return () => legacyIdentityPresent(files);
+  return () => legacyIdentityPresent(files, includeVaultSettings);
 }
 
 /** Inspect names only. Legacy or malformed inputs are never imported or repaired. */
-function legacyIdentityPresent(files: ReadonlySet<string>): boolean {
+function legacyIdentityPresent(
+  files: ReadonlySet<string>,
+  includeVaultSettings: boolean,
+): boolean {
   let recognized = false;
   for (const filename of files) {
     const raw = new BoundFileStore(filename).capture().raw;
@@ -98,6 +105,15 @@ function legacyIdentityPresent(files: ReadonlySet<string>): boolean {
       "password_hash",
       "totp_key",
       "secret_key",
+      ...(includeVaultSettings
+        ? [
+          "brand_name",
+          "brand_accent",
+          "read_only_settings",
+          "access_revision",
+          "access_update_id",
+        ]
+        : []),
     ].some((key) => Object.hasOwn(parsed, key));
   }
   return recognized;

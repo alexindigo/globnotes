@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { resolve } from "@std/path";
 import {
+  type BeforeStoredPublication,
   BoundFileStore,
   type PublicationOutcome,
   PublicationRecoveryRequired,
@@ -631,9 +632,9 @@ export function createOwnedPublication<T>(
       assertAvailable();
       store.confirmDurable(expected);
     },
-    prepareParents(expected: StoredConfigSnapshot) {
+    prepareParents(expected: StoredConfigSnapshot, prepareStaging = true) {
       assertAvailable();
-      return store.prepareParents(expected, true);
+      return store.prepareParents(expected, prepareStaging);
     },
     prepare(
       value: T,
@@ -671,7 +672,7 @@ export function createOwnedPublication<T>(
       );
       return Object.freeze({
         discard: prepared.discard,
-        publish(): PublicationOutcome {
+        publish(beforePublish?: BeforeStoredPublication): PublicationOutcome {
           try {
             assertAvailable();
           } catch (error) {
@@ -686,7 +687,7 @@ export function createOwnedPublication<T>(
             }
             throw error;
           }
-          const outcome = prepared.publish();
+          const outcome = prepared.publish(beforePublish);
           if (outcome.state === "recovery-required") {
             unavailable = outcome;
             return outcome;

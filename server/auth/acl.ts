@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { join } from "@std/path";
 import { createUuid } from "../../shared/uuid.ts";
-import { StoredConfigConflict } from "../config/file_store.ts";
+import {
+  type BeforeStoredPublication,
+  StoredConfigConflict,
+} from "../config/file_store.ts";
 import {
   type AccountIdentity,
   AccountRepository,
@@ -20,7 +23,6 @@ import {
 } from "./records.ts";
 import type { Principal } from "./sessions.ts";
 import {
-  assertOperationLease,
   createOperationLease,
   type OperationLease,
 } from "../operation_lease.ts";
@@ -102,6 +104,7 @@ export function prepareInitialAcl(
   vaultId: string,
   creator: AccountIdentity,
   everybody: EverybodyLevel,
+  updateId = createUuid(),
 ): AclState {
   validateAccountIdentity(creator);
   if (creator.passwordChangeRequired) throw new IdentityStateError();
@@ -109,7 +112,7 @@ export function prepareInitialAcl(
     version: 1,
     vaultId,
     revision: 1,
-    updateId: createUuid(),
+    updateId,
     updateActorId: creator.id,
     everybody,
     grants: { [creator.id]: "admin" },
@@ -123,18 +126,18 @@ export class AclRepository {
   readonly #file: IdentityFile<AclState>;
   readonly #accounts: AccountRepository;
   readonly #adminLogin: string | null;
-  readonly #lifetime?: OperationLease<"live">;
+  readonly #ownerLease?: OperationLease<"live" | "recovery">;
   constructor(
     root: string,
     readonly vaultId: string,
     options: {
       accounts: AccountRepository;
       declaredAdmin?: string;
-      lifetime?: OperationLease<"live">;
+      parentLease?: OperationLease<"live" | "recovery">;
     },
   ) {
     this.#accounts = options.accounts;
-    this.#lifetime = options.lifetime;
+    this.#ownerLease = options.parentLease;
     this.#adminLogin = options.declaredAdmin
       ? normalizeLogin(options.declaredAdmin)
       : null;
@@ -179,9 +182,9 @@ export class AclRepository {
   capture(): AclSnapshot {
     return this.#file.capture();
   }
-  prepareParents(): void {
+  prepareParents(prepareStaging = true): void {
     this.#assertOwner();
-    this.#file.prepareParents();
+    this.#file.prepareParents(prepareStaging);
   }
   assertUnchanged(expected = this.capture()): void {
     this.#file.assertUnchanged(expected);
@@ -278,23 +281,32 @@ export class AclRepository {
     });
   }
   #assertOwner(): void {
-    if (this.#lifetime) assertOperationLease(this.#lifetime, "live");
+    this.#ownerLease?.assertCurrent();
   }
 
-  #commit(value: AclState, expected: AclSnapshot, guard: () => void): AclState {
+  #commit(
+    value: AclState,
+    expected: AclSnapshot,
+    guard: () => void,
+    beforePublish?: BeforeStoredPublication,
+  ): AclState {
     return this.#file.commit(
       value,
       expected,
       guard,
-      this.#lifetime ? [this.#lifetime] : [],
+      this.#ownerLease ? [this.#ownerLease] : [],
+      beforePublish,
     );
   }
 
   #participantLease(lease: OperationLease<"live">): OperationLease<"live"> {
     // Keep the caller's authority and the repository owner on the staged write
     // through its eventual application, not just while preparing the bytes.
-    return this.#lifetime
-      ? createOperationLease("live", [() => undefined], [lease, this.#lifetime])
+    return this.#ownerLease
+      ? createOperationLease("live", [() => undefined], [
+        lease,
+        this.#ownerLease,
+      ])
         .lease
       : lease;
   }
@@ -304,6 +316,7 @@ export class AclRepository {
     expected = this.capture(),
     options: { updateId: string; actorId: string | null },
     guard: () => void = () => {},
+    beforePublish?: BeforeStoredPublication,
   ): AclState {
     this.#assertOwner();
     validateValues(values);
@@ -320,6 +333,7 @@ export class AclRepository {
       },
       expected,
       guard,
+      beforePublish,
     );
   }
   initializeForCreator(
@@ -327,6 +341,8 @@ export class AclRepository {
     everybody: EverybodyLevel,
     expected = this.capture(),
     guard: () => void = () => {},
+    updateId?: string,
+    beforePublish?: BeforeStoredPublication,
   ): AclState {
     this.#assertOwner();
     const current = this.#accounts.byId(creator.id);
@@ -336,9 +352,10 @@ export class AclRepository {
       current.passwordChangeRequired
     ) throw new StoredConfigConflict();
     return this.#commit(
-      prepareInitialAcl(this.vaultId, creator, everybody),
+      prepareInitialAcl(this.vaultId, creator, everybody, updateId),
       expected,
       guard,
+      beforePublish,
     );
   }
   /** Prepared setup only. The creator is not active until the pair settles. */

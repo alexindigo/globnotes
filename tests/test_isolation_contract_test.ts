@@ -170,6 +170,19 @@ const RAW_CLOCK_ALLOWED: NonNullable<Rule["allowed"]> = [
  * build. Vault effects belong to server/hub/effects.ts. */
 const STATE_WRITES_ALLOWED: NonNullable<Rule["allowed"]> = [
   {
+    file: "server/config/file_store.ts",
+    line:
+      'import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";',
+    reason:
+      "the configuration filesystem owner uses a nonblocking, read-only descriptor for plugin control files; no write API is imported",
+  },
+  {
+    file: "server/vaults/creation.ts",
+    line: "Deno.mkdirSync(path, { mode: 0o700 });",
+    reason:
+      "Exclusive creation of the reserved, not-yet-registered vault folder; no notes or bundle state are written.",
+  },
+  {
     file: "server/auth/transaction.ts",
     line: "Deno.removeSync(this.#saved.binding.target);",
     reason:

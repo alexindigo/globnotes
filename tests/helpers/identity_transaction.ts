@@ -29,6 +29,19 @@ export function identityRecoveryLease(scope: FixtureScope) {
   return recovery.lease;
 }
 
+/** Inject a close failure only for the synchronous registry shutdown scenario. */
+export function withIdentityCloseFailure(fault: Error, run: () => void): void {
+  const close = IdentityTransaction.prototype.close;
+  IdentityTransaction.prototype.close = () => {
+    throw fault;
+  };
+  try {
+    run();
+  } finally {
+    IdentityTransaction.prototype.close = close;
+  }
+}
+
 /** Domain fixture composition only; P03 owns the supplied root and every owner. */
 export function transactionContext(
   root: string,

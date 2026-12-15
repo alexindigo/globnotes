@@ -56,9 +56,8 @@ require View and an exact installed-code fingerprint (`v`) for the source
 enabled in the target vault.
 
 The list handler is not yet discovered in production. Account create-and-add
-and receipt review accept explicit target inputs on the prepared path. The
-instance journal binding and its two-vault durability proof remain in later
-steps. See also [MCP](mcp.md#prepared-multi-vault-transport).
+and receipt review bind the selected vault ACL on the prepared path. See also
+[MCP](mcp.md#prepared-multi-vault-transport).
 
 ## Service bundles (preparatory)
 
@@ -99,3 +98,60 @@ metadata stays out of those inventories and mediated filesystem grants. Raw
 serving excludes dot paths. A plugin with a matching grant can read its vault's
 `.obsidian/` files through the auxiliary filesystem. The installed-code loader
 does not run `.obsidian/plugins` code.
+
+## Create and adopt (prepared, not yet served)
+
+The prepared instance POST handler accepts exactly one of these shapes:
+
+| # | Action   | Additional fields                                          |
+| - | -------- | ---------------------------------------------------------- |
+| 1 | `create` | `operationId`, `name`, `everybodyElse`                     |
+| 2 | `adopt`  | Same fields and `confirmation` from the current inspection |
+| 3 | `status` | `operationId` only                                         |
+
+Use a UUID per explicit create operation. Only an unrestricted signed-in account
+may create, adopt or review its operation, regardless of current vault
+membership. The server chooses `<base>/<name>`; the request never supplies a
+path, ACL or vault ID. `everybodyElse` is `none`, `view` or `edit`.
+
+An ordinary existing unregistered folder gives a 409 `adoption_required` with an
+opaque confirmation. Inspection writes nothing, including to the operation
+journal. If the confirmation expires on restart, the folder changes, or the
+registry changes before confirmation, inspect again. The adopt request must use
+the same actor, operation ID, name and public level. Choose a new ID to try a
+different name. A declared or registered vault is not a claimable folder.
+Compatible v3 state keeps its stable ID, files and existing access settings; the
+adopter receives a named Admin grant. With no saved ACL, the selected public
+level is used. Recognized v2 state requires the future import tool; foreign or
+invalid state requires reconciliation. Neither operation resets it.
+
+The instance's `vault-creation.json` records the actor, payload, exact target
+witnesses and completed creation effects. `status` does not resume work. An
+explicit same-payload retry validates retained effects and current authority.
+After an interruption between exclusive notes directory creation and its durable
+receipt, the folder cannot be attributed to the operation: inspect and confirm
+it instead of treating its existence as create success. Files are not deleted to
+simulate rollback.
+
+Metadata directory creation is witnessed separately before staging the ACL. If
+an interruption leaves a metadata directory whose creation was not recorded,
+the operation requires reconciliation. After inspecting and preserving the
+unverified directory, an operator can move it aside to restore the recorded
+absence and retry the same operation.
+
+After durable registration, services open and activate. A failure here is
+`registered_unavailable`, not a failed or rolled-back registration; it carries a
+safe reason. `pending` flags only observed effects. `available` confirms
+activation, not success of browser navigation. Registered results include
+`operationId`, `vaultId`, layout revision, canonical URL and effect flags. The
+actor may use `status` after a lost reply. Unknown IDs and another actor's IDs
+give the same 404. The current production command and endpoints are unchanged.
+
+The separate instance identity transaction used by create-and-add binds the ACL
+of the persisted registry ID. Its journal and shared account publication must
+settle before admitting sessions. If its exact vault storage is missing, the
+startup error names the vault and folder to restore; the next start settles the
+recorded transaction. This exception does not affect ordinary unavailable vaults
+without a pending transaction. The prepared offline `vault grant-admin` lookup
+uses that same registry and exclusive owner, without creating or adopting a
+target. Cutover is required to expose either prepared surface in production.

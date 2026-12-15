@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-import { assert, assertEquals, assertThrows } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertStrictEquals,
+  assertThrows,
+} from "@std/assert";
 import { OwnershipError } from "../shared/ownership.js";
 import { AccountRepository } from "../server/auth/accounts.ts";
 import { GUEST } from "../server/auth/sessions.ts";
+import { IdentityTransactionUnavailable } from "../server/auth/transaction_outcome.ts";
 import { loadInstanceConfig } from "../server/config/loader.ts";
 import {
   PublicationRecoveryRequired,
@@ -27,7 +33,10 @@ import {
   VAULT_A,
   VAULT_B,
 } from "./helpers/identity.ts";
-import { transactionContext } from "./helpers/identity_transaction.ts";
+import {
+  transactionContext,
+  withIdentityCloseFailure,
+} from "./helpers/identity_transaction.ts";
 
 const storageConflict = "Stored configuration changed";
 const registryConflict =
@@ -696,18 +705,158 @@ Deno.test("registry retires retained ACL mutations even when a successor opens t
     assertEquals(current.capture().persistence, cached.persistence);
     assertThrows(staleSave, OwnershipError, "Owner is retired");
     assertEquals(Deno.readTextFileSync(file), stored);
+    let staged = false, retiredDuringValidation = false;
     assertThrows(
       () =>
         current.save(
           { everybody: "none", grants: {} },
           current.capture(),
           update,
-          () => successor.close(),
+          () => {
+            if (staged) {
+              successor.close();
+              retiredDuringValidation = true;
+            }
+          },
+          () => {
+            staged = true;
+            return undefined;
+          },
         ),
       OwnershipError,
       "Owner is retired",
     );
+    assertEquals(retiredDuringValidation, true);
     assertEquals(Deno.readTextFileSync(file), stored);
+  }));
+
+Deno.test("registry keeps the same transaction and recovery lease when shutdown handoff rejects", () =>
+  identityFixture((root, scope) => {
+    const instance = `${root}/.globnotes`;
+    const offline = recoveryForRoot(instance);
+    scope.defer(offline.close);
+    const accounts = new AccountRepository(instance);
+    scope.defer(() => accounts.retireCredentials());
+    const closeError = new IdentityTransactionUnavailable();
+    const handoffError = new Error("fixture handoff rejected");
+    const handoffs: Parameters<
+      Parameters<typeof openVaultRegistry>[0]["retainIdentityRecovery"]
+    >[] = [];
+    const options: Parameters<typeof openVaultRegistry>[0] = {
+      config: config(root),
+      accounts,
+      authority: offline.authority,
+      retainIdentityRecovery(...transfer) {
+        handoffs.push(transfer);
+        throw handoffError;
+      },
+    };
+    const registry = openVaultRegistry(options);
+    scope.defer(registry.close);
+    withIdentityCloseFailure(closeError, () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const error = assertThrows(
+          registry.close,
+          AggregateError,
+          "Identity transaction close and recovery handoff failed.",
+        );
+        assertEquals(error.errors.length, 2);
+        assertStrictEquals(error.errors[0], closeError);
+        assertStrictEquals(error.errors[1], handoffError);
+      }
+      assertEquals(handoffs.length, 2);
+      const [[transaction, retire, lease], [retried, retryRetire, retryLease]] =
+        handoffs;
+      assert(lease);
+      assertStrictEquals(retried, transaction);
+      assertStrictEquals(retryRetire, retire);
+      assertStrictEquals(retryLease, lease);
+      lease.assertCurrent();
+      assertThrows(
+        () => openVaultRegistry(options),
+        VaultRegistryError,
+        registryConflict,
+      );
+    });
+    registry.close();
+    assertThrows(
+      handoffs[0][2]!.assertCurrent,
+      OwnershipError,
+      "Owner is retired",
+    );
+    const successor = openVaultRegistry(options);
+    scope.defer(successor.close);
+    assertEquals(successor.snapshot().vaults, []);
+  }));
+
+Deno.test("registry startup preserves its error with and without a rejected recovery handoff", () =>
+  identityFixture((root, scope) => {
+    const instance = `${root}/.globnotes`;
+    const notes = `${root}/local`;
+    const access = `${notes}/.globnotes/access.json`;
+    Deno.mkdirSync(`${notes}/.globnotes`, { recursive: true });
+    Deno.writeTextFileSync(access, rawAcl(VAULT_A));
+    const offline = recoveryForRoot(instance);
+    scope.defer(offline.close);
+    const accounts = new AccountRepository(instance);
+    scope.defer(() => accounts.retireCredentials());
+    const startupError = new Error(
+      "fixture ACL read failed during reconciliation",
+    );
+    const closeError = new IdentityTransactionUnavailable();
+    const handoffError = new Error("fixture handoff rejected");
+    let recoveryLease: Parameters<
+      Parameters<typeof openVaultRegistry>[0]["retainIdentityRecovery"]
+    >[2];
+    const options: Parameters<typeof openVaultRegistry>[0] = {
+      config: config(root, { GLOBNOTES_LOCAL_PATH: notes }),
+      accounts,
+      authority: offline.authority,
+      retainIdentityRecovery(_transaction, _retire, lease) {
+        recoveryLease = lease;
+        throw handoffError;
+      },
+    };
+    const read = Deno.readTextFileSync;
+    Deno.readTextFileSync = (path) => {
+      if (path === access) throw startupError;
+      return read(path);
+    };
+    try {
+      const original = assertThrows(
+        () => openVaultRegistry(options),
+        Error,
+        startupError.message,
+      );
+      assertStrictEquals(original, startupError);
+      assertEquals(recoveryLease, undefined);
+      withIdentityCloseFailure(closeError, () => {
+        const error = assertThrows(
+          () => openVaultRegistry(options),
+          AggregateError,
+          "Vault registry startup and transaction cleanup failed.",
+        );
+        assertEquals(error.errors.length, 2);
+        assertStrictEquals(error.errors[0], startupError);
+        const cleanup = error.errors[1];
+        assert(cleanup instanceof AggregateError);
+        assertEquals(cleanup.errors.length, 2);
+        assertStrictEquals(cleanup.errors[0], closeError);
+        assertStrictEquals(cleanup.errors[1], handoffError);
+        assert(recoveryLease);
+        recoveryLease.assertCurrent();
+      });
+    } finally {
+      Deno.readTextFileSync = read;
+    }
+    const successor = openVaultRegistry(options);
+    scope.defer(successor.close);
+    assertThrows(
+      recoveryLease!.assertCurrent,
+      OwnershipError,
+      "Owner is retired",
+    );
+    assertEquals(successor.snapshot().vaults.map(({ id }) => id), [VAULT_A]);
   }));
 
 Deno.test("registry close retires ACL writes even when publication cleanup must be retried", () =>
@@ -883,7 +1032,18 @@ for (const initialOpen of [false, true]) {
         Deno.removeSync = remove;
       }
       existing?.close();
-      const reopened = openVaultRegistry(options);
+      // The failing CLI or server can release its lock before the next opener.
+      // Pending publication custody must accept the new exclusive authority.
+      offline.close();
+      const successorLock = recoveryForRoot(instance);
+      scope.defer(successorLock.close);
+      const successorAccounts = new AccountRepository(instance);
+      scope.defer(() => successorAccounts.retireCredentials());
+      const reopened = openVaultRegistry({
+        ...options,
+        authority: successorLock.authority,
+        accounts: successorAccounts,
+      });
       scope.defer(() => reopened.close());
       assertEquals(directoryNames(instance), ["identity.lock", "vaults.json"]);
       assertEquals(Deno.readTextFileSync(file), published);
@@ -1148,6 +1308,52 @@ for (
       assertEquals(reopened.snapshot().revision, snapshot.revision);
     }));
 }
+
+Deno.test("registry refuses a decided legacy setup journal for a non-imported vault", () =>
+  identityFixture(async (root, scope) => {
+    const { instancePath } = singleVaultPaths(config(root));
+    const metadata = `${root}/ordinary/.globnotes`;
+    Deno.mkdirSync(metadata, { recursive: true });
+    const registry = open(root);
+    scope.defer(registry.close);
+    registry.register(
+      { name: "ordinary", id: VAULT_A, origin: "created" },
+      UPDATE,
+      0,
+    );
+    registry.close();
+
+    const fixture = transactionContext(instancePath, scope, (phase) => {
+      if (phase === "decided") throw new Error("interrupted after decision");
+    }, metadata);
+    fixture.signing.initialize();
+    const staged = await fixture.stage();
+    assertThrows(
+      () =>
+        fixture.transaction.commit(staged.meta, staged.parts, fixture.lease),
+      IdentityTransactionUnavailable,
+    );
+    fixture.retire();
+    const journal = `${instancePath}/identity-transaction.json`;
+    const saved = Deno.readTextFileSync(journal);
+    const { kind, phase, vaultId } = JSON.parse(saved);
+    assertEquals([kind, phase, vaultId], ["setup", "decided", VAULT_A]);
+
+    assertThrows(
+      () => open(root),
+      IdentityTransactionUnavailable,
+      "Identity publication requires recovery",
+    );
+    assertEquals(Deno.readTextFileSync(journal), saved);
+    assertThrows(
+      () => Deno.statSync(`${metadata}/access.json`),
+      Deno.errors.NotFound,
+    );
+    assertThrows(
+      () => Deno.statSync(`${instancePath}/accounts.json`),
+      Deno.errors.NotFound,
+    );
+  }));
 
 Deno.test("registry reopens an imported vault with unreadable metadata and no pending journal", () =>
   identityFixture((root, scope) => {

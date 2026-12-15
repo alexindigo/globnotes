@@ -47,6 +47,12 @@ export interface IdentityDecision {
   readonly actorId: string;
   readonly vaultId: string;
 }
+export interface IdentityTransactionTarget {
+  readonly acl: AclRepository;
+  readonly vaultRoot: string;
+  /** Only a persisted single-vault import may replay old setup decisions. */
+  readonly legacySetup?: boolean;
+}
 export type IdentityCheckpoint =
   | "staged-access"
   | "staged-accounts"
@@ -144,10 +150,11 @@ export class IdentityTransaction {
 
   readonly #journal;
   readonly #accounts: AccountRepository;
-  readonly #acl: AclRepository;
+  readonly #target: (vaultId: string) => IdentityTransactionTarget;
+  readonly #assertRegistered: (vaultId: string) => void;
+  readonly #setupTarget?: IdentityTransactionTarget;
   readonly #root: string;
   readonly #physicalRoot: string;
-  readonly #vaultRoot: string;
   readonly #lease: OperationLease<"live">;
   readonly #recoveryLease: OperationLease<"live" | "recovery">;
   readonly #checkpoint: (phase: IdentityCheckpoint) => void;
@@ -162,27 +169,43 @@ export class IdentityTransaction {
   readonly #cleanup = new Set<(assertCurrent: () => void) => void>();
   readonly #participants = new Map<IdentityParticipants, {
     readonly decision: IdentityDecision;
+    readonly target: IdentityTransactionTarget;
     readonly parts: readonly PublicationParticipant[];
     phase: "prepared" | "transferred" | "discarded";
   }>();
   constructor(
     accounts: AccountRepository,
-    acl: AclRepository,
+    acl: AclRepository | ((vaultId: string) => IdentityTransactionTarget),
     options: {
-      vaultRoot: string;
+      vaultRoot?: string;
       lease: OperationLease<"live">;
       /** For owners whose recovery custody can outlive request admission. */
       recoveryLease?: OperationLease<"recovery">;
       checkpoint?: (phase: IdentityCheckpoint) => void;
+      assertRegistered?: (vaultId: string) => void;
     },
   ) {
     const { lease, recoveryLease } = options;
     assertOperationLease(lease, "live");
     if (recoveryLease) assertOperationLease(recoveryLease, "recovery");
     this.#accounts = accounts;
-    this.#acl = acl;
     this.#root = accounts.root;
-    this.#vaultRoot = resolve(options.vaultRoot);
+    if (typeof acl === "function") {
+      if (!options.assertRegistered) throw new IdentityStateError();
+      this.#target = acl;
+      this.#assertRegistered = options.assertRegistered;
+    } else {
+      if (!options.vaultRoot) throw new IdentityStateError();
+      const target = { acl, vaultRoot: resolve(options.vaultRoot) };
+      this.#setupTarget = target;
+      this.#assertRegistered = (id) => {
+        if (id !== target.acl.vaultId) throw new IdentityStateError();
+      };
+      this.#target = (id) => {
+        this.#assertRegistered(id);
+        return target;
+      };
+    }
     this.#lease = lease;
     this.#recoveryLease = recoveryLease ?? lease;
     const checkpoint = options.checkpoint?.bind(options);
@@ -248,11 +271,13 @@ export class IdentityTransaction {
   recordProvisioningFailure(
     failure: Parameters<AccountRepository["recordProvisioningFailure"]>[0],
   ): void {
-    if (failure.vaultId !== this.#acl.vaultId) throw new IdentityStateError();
     this.#accounts.recordProvisioningFailure(
       failure,
       this.#lease,
-      this.assertReady,
+      () => {
+        this.assertReady();
+        this.#assertRegistered(failure.vaultId);
+      },
     );
   }
   #stage<T>(run: () => T): T {
@@ -314,8 +339,9 @@ export class IdentityTransaction {
     operationId: string,
   ): IdentityParticipants {
     const { prepared: candidate, identity: creator } = prepared;
-    if (!identity(operationId)) throw new IdentityStateError();
-    const access = this.#acl.prepareInitialParticipant(
+    const target = this.#setupTarget;
+    if (!target || !identity(operationId)) throw new IdentityStateError();
+    const access = target.acl.prepareInitialParticipant(
       creator,
       everybody,
       expected,
@@ -323,6 +349,7 @@ export class IdentityTransaction {
       operationId,
     );
     return this.#group(
+      target,
       { kind: "setup", operationId, actorId: creator.id },
       access,
       () =>
@@ -347,12 +374,13 @@ export class IdentityTransaction {
   ): IdentityParticipants {
     this.#assertLiveCall(lease);
     return this.#stage(() => {
-      if (acl !== this.#acl || !identity(operationId)) {
+      const target = this.#target(acl.vaultId);
+      if (acl !== target.acl || !identity(operationId)) {
         throw new IdentityStateError();
       }
       const { prepared: candidate, identity: recipient } = prepared;
       const { actorId, payloadHash } = receipt;
-      const access = this.#acl.prepareGrantParticipant(
+      const access = acl.prepareGrantParticipant(
         recipient,
         level,
         expected,
@@ -361,6 +389,7 @@ export class IdentityTransaction {
         operationId,
       );
       return this.#group(
+        target,
         { kind: "create-and-add", operationId, actorId },
         access,
         () =>
@@ -373,6 +402,7 @@ export class IdentityTransaction {
     });
   }
   #group(
+    target: IdentityTransactionTarget,
     decision: Omit<IdentityDecision, "vaultId">,
     access: PublicationParticipant,
     prepareAccount: () => PublicationParticipant,
@@ -394,7 +424,8 @@ export class IdentityTransaction {
       throw cause;
     }
     const binding = {
-      decision: Object.freeze({ ...decision, vaultId: this.#acl.vaultId }),
+      decision: Object.freeze({ ...decision, vaultId: target.acl.vaultId }),
+      target,
       parts: Object.freeze([access, account]),
       phase: "prepared" as "prepared" | "transferred" | "discarded",
     };
@@ -426,7 +457,7 @@ export class IdentityTransaction {
       throw new IdentityStateError();
     }
   }
-  #read(input: unknown): Journal {
+  #read(input: unknown, expected?: IdentityTransactionTarget) {
     if (
       !record(input) ||
       !fields(input, [
@@ -442,7 +473,15 @@ export class IdentityTransaction {
       (input.phase !== "prepared" && input.phase !== "decided") ||
       (input.kind !== "setup" && input.kind !== "create-and-add") ||
       !identity(input.operationId) || !identity(input.actorId) ||
-      input.vaultId !== this.#acl.vaultId
+      !identity(input.vaultId)
+    ) throw new IdentityStateError();
+    const target = this.#target(input.vaultId);
+    if (
+      (target.acl.vaultId !== input.vaultId) ||
+      (expected && (expected.acl !== target.acl ||
+        expected.vaultRoot !== target.vaultRoot)) ||
+      (input.kind === "setup" && !this.#setupTarget &&
+        (expected !== undefined || target.legacySetup !== true))
     ) throw new IdentityStateError();
     function invalid(): never {
       throw new IdentityStateError();
@@ -458,7 +497,7 @@ export class IdentityTransaction {
       ) invalid();
       const filename = part.role === "accounts"
         ? join(this.#root, "accounts.json")
-        : join(this.#vaultRoot, "access.json");
+        : join(target.vaultRoot, "access.json");
       if (
         part.before.binding.configured !== filename ||
         part.after.binding.configured !== filename
@@ -467,7 +506,7 @@ export class IdentityTransaction {
       return part;
     }, invalid);
     if (participants.length !== 2) invalid();
-    return {
+    const value: Journal = {
       version: input.version,
       phase: input.phase,
       kind: input.kind,
@@ -476,6 +515,7 @@ export class IdentityTransaction {
       vaultId: input.vaultId,
       participants,
     };
+    return { value, target };
   }
   #write(value: Journal, lease: OperationLease<"live">): void {
     const operation = createOperationLease("live", [() => undefined], [
@@ -613,16 +653,24 @@ export class IdentityTransaction {
   recoverAfterShutdown(
     authority: OfflineRecoveryAuthority,
     lease: OperationLease<"recovery">,
+    successor: OperationLease<"recovery"> = lease,
   ): void {
     if (lease !== this.#recoveryLease) {
       throw new IdentityTransactionUnavailable();
     }
-    this.#recover(authority, true);
+    // The original lease identifies the retained transaction. A successor
+    // holding the exclusive instance lock can supply fresh recovery authority.
+    assertOperationLease(successor, "recovery");
+    this.#recover(authority, true, successor);
   }
-  #recover(authority: OfflineRecoveryAuthority, afterShutdown: boolean): void {
+  #recover(
+    authority: OfflineRecoveryAuthority,
+    afterShutdown: boolean,
+    recovery = this.#recoveryLease,
+  ): void {
     const offline = assertOfflineRecovery(authority, this.#root);
     const assertCurrent = () => {
-      this.#recoveryLease.assertCurrent();
+      recovery.assertCurrent();
       offline.assertCurrent();
     };
     assertCurrent();
@@ -653,7 +701,7 @@ export class IdentityTransaction {
         this.#ready = true;
         return;
       }
-      const value = this.#read(JSON.parse(this.#saved.raw));
+      const { value, target } = this.#read(JSON.parse(this.#saved.raw));
       this.#settleJournal(value.phase, offline, assertCurrent, () => {
         const accessRecord = value.participants.find((p) =>
           record(p) && p.role === "access"
@@ -661,7 +709,7 @@ export class IdentityTransaction {
         const accountRecord = value.participants.find((p) =>
           record(p) && p.role === "accounts"
         );
-        const access = this.#acl.recoverParticipant(
+        const access = target.acl.recoverParticipant(
           accessRecord,
           authority,
           value.operationId,
@@ -725,12 +773,12 @@ export class IdentityTransaction {
       );
       binding.phase = "transferred";
       this.#participants.delete(group);
-      const value = this.#read({
+      const { value } = this.#read({
         version: 1,
         phase: "prepared",
         ...captured,
         participants: set.records,
-      });
+      }, binding.target);
       set.validate();
       this.#write(value, lease);
       this.#checkpoint("prepared");

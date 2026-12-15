@@ -3,7 +3,10 @@ import {
   PublicationRecoveryRequired,
   StoredConfigConflict,
 } from "../config/publication_outcome.ts";
-import type { StoredConfigSnapshot } from "../config/file_store.ts";
+import type {
+  BeforeStoredPublication,
+  StoredConfigSnapshot,
+} from "../config/file_store.ts";
 import { createOwnedPublication } from "../config/owned_publication.ts";
 import {
   createOperationLease,
@@ -154,10 +157,13 @@ export class IdentityFile<T> {
     if (expected !== this.#snapshot) throw new StoredConfigConflict();
     this.#publication.assertUnchanged(expected.persistence);
   }
-  prepareParents(): void {
+  prepareParents(prepareStaging = true): void {
     this.#publication.assertAvailable();
     const before = this.#snapshot;
-    const persistence = this.#publication.prepareParents(before.persistence);
+    const persistence = this.#publication.prepareParents(
+      before.persistence,
+      prepareStaging,
+    );
     this.#snapshot = freeze({ value: before.value, persistence });
   }
   prepareParticipant(
@@ -197,7 +203,8 @@ export class IdentityFile<T> {
     next: T,
     expected: IdentitySnapshot<T> = this.capture(),
     guard: () => void = () => {},
-    parents: readonly OperationLease<"live">[] = [],
+    parents: readonly OperationLease<"live" | "recovery">[] = [],
+    beforePublish?: BeforeStoredPublication,
   ): T {
     if (Object.prototype.toString.call(guard) === "[object AsyncFunction]") {
       throw new TypeError("Identity guards must be synchronous.");
@@ -224,7 +231,7 @@ export class IdentityFile<T> {
         expected.persistence,
         operation.lease,
       );
-      const outcome = prepared.publish();
+      const outcome = prepared.publish(beforePublish);
       if (outcome.state === "recovery-required") {
         throw new PublicationRecoveryRequired(outcome);
       }

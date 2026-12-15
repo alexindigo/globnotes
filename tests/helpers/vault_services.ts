@@ -25,7 +25,16 @@ export function vaultServicesFixture(
   pluginSources?: Parameters<
     typeof createVaultServiceRegistry
   >[1]["pluginSources"],
-  options?: { routableAccounts: true },
+  options?: {
+    routableAccounts?: true;
+    reopen?: true;
+    hash?: NonNullable<
+      ConstructorParameters<typeof AccountRepository>[2]
+    >["hash"];
+    transactionCheckpoint?: Parameters<
+      typeof openVaultRegistry
+    >[0]["transactionCheckpoint"];
+  },
 ) {
   const env = {
     GLOBNOTES__VAULTS_BASEPATH: root,
@@ -36,9 +45,13 @@ export function vaultServicesFixture(
   };
   const config = loadInstanceConfig({ env, overlayPath: null }).config;
   const instancePath = instanceMetadataPath(root, config.metadata.path);
-  const accounts = new AccountRepository(instancePath);
+  const accounts = new AccountRepository(instancePath, undefined, {
+    hash: options?.hash,
+  });
   scope.defer(() => accounts.retireCredentials());
-  if (options?.routableAccounts) {
+  if (options?.reopen) {
+    // Reopen the exact persisted account/signing state from an earlier owner.
+  } else if (options?.routableAccounts) {
     importFixtureAccount(
       accounts,
       identityAccount({
@@ -65,7 +78,7 @@ export function vaultServicesFixture(
     );
   } else importFixtureAccount(accounts, identityAccount());
   const signing = new SessionRepository(instancePath);
-  signing.initialize();
+  if (!options?.reopen) signing.initialize();
   const sessions = new InstanceSessions(accounts, signing, {
     expirySeconds: 1000,
   });
@@ -77,6 +90,7 @@ export function vaultServicesFixture(
     config,
     accounts,
     authority: lock.authority,
+    transactionCheckpoint: options?.transactionCheckpoint,
     retainIdentityRecovery: () => {
       throw new Error("Unexpected identity recovery");
     },
@@ -99,6 +113,8 @@ export function vaultServicesFixture(
     registry,
     services,
     instancePath,
+    config,
+    env,
     sessions,
     signing,
     lifetime: life.lease,

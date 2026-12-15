@@ -20,6 +20,8 @@
   downloader or changing single-vault plugin discovery.
 - Prepare explicit vault targeting and shared HTTP, browser, and MCP URLs
   without changing single-vault production routing.
+- Prepare durable vault creation and explicit folder adoption, including
+  actor-bound status and recovery against the selected vault's access list.
 
 ## v3.0.1 (2026-12-03)
 

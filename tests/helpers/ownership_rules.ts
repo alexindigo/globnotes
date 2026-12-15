@@ -47,6 +47,7 @@ export const OPERATION_OWNERSHIP: OwnershipRules = {
   modules: {
     ...RESOURCE_OWNERSHIP.modules,
     [OPERATION_LEASE_OWNER]: [
+      "server/vaults/creation.ts",
       "server/vaults/registry.ts",
       "server/auth/acl.ts",
       "server/vaults/services.ts",
@@ -146,6 +147,7 @@ export const PUBLICATION_OWNERSHIP: OwnershipRules = {
     ],
     ...OPERATION_OWNERSHIP.modules,
     "server/auth/transaction.ts": [
+      "server/vaults/registry.ts",
       "server/auth/bootstrap.ts",
       "server/auth/instance.ts",
       "tests/helpers/identity_workflows.ts",
@@ -169,6 +171,7 @@ export const PUBLICATION_OWNERSHIP: OwnershipRules = {
       "server/auth/internal/account_credentials.ts",
     ],
     [PUBLICATION_OWNER]: [
+      "server/vaults/creation.ts",
       "server/vaults/registry.ts",
       "server/plugins/catalog.ts",
       "server/auth/transaction.ts",
@@ -441,6 +444,8 @@ export const ADOPTION_OWNERSHIP: OwnershipRules = {
       "tests/identity_totp_upgrade_test.ts",
     ],
     [IDENTITY_HELPER]: [
+      "tests/vault_creation_test.ts",
+      "tests/vault_creation_recovery_test.ts",
       "tests/helpers/vault_routing.ts",
       "tests/vault_http_target_test.ts",
       "tests/vault_registry_test.ts",
@@ -681,7 +686,7 @@ export const SYNC_CONTROL = "tests/helpers/sync_status_control.ts";
 export const SYNC_NATIVE = "client/tests/e2e/sync-status-native.mjs";
 export const SYNC_PRELOAD = "tests/helpers/sync_status_preload.ts";
 export const RECORD_MODULE_RULES = {
-  "node:fs": ["client/tests/helpers/directory-names.mjs"],
+  "node:fs": [PUBLICATION_STORE, "client/tests/helpers/directory-names.mjs"],
   "node:fs/promises": [],
   "jsr:@std/fs@^1.0.20": ["tests/helpers/directory_names.ts"],
   "jsr:/@std/fs@^1.0.20/copy": [],

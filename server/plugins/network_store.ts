@@ -10,6 +10,7 @@ import {
   record,
 } from "./contracts.ts";
 import type { PersistenceAdapters } from "./data.ts";
+import { readPluginControlFile } from "./control_file.ts";
 import {
   canonicalScopes,
   equalSource,
@@ -305,6 +306,34 @@ function retiredRecord(
   return next;
 }
 
+function readLedger(file: string): string | null {
+  return readPluginControlFile(file, () =>
+    new PluginContractError(
+      403,
+      "permission_namespace_denied",
+      "permission ledger requires a regular file",
+    ), () =>
+    new PluginContractError(
+      413,
+      "permission_state_too_large",
+      "permission ledger exceeds the control limit; original bytes retained",
+    ));
+}
+
+function decodeLedger(raw: string | null, id: string): NetworkRecord {
+  if (raw === null) return empty();
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    conflict(
+      "malformed permission ledger; original bytes retained",
+      "permission_state_corrupt",
+    );
+  }
+  return validated(value, id);
+}
+
 export class PluginNetworkStore {
   private readonly root: string;
   private readonly observedSources = new Map<string, Source>();
@@ -313,6 +342,43 @@ export class PluginNetworkStore {
     private readonly adapters: NetworkStoreAdapters,
   ) {
     this.root = canonicalRoot(path.resolve(statePath));
+  }
+  /** Probe persisted ledger schemas without constructing an admitted writer. */
+  static inspectState(statePath: string): string {
+    const root = canonicalRoot(path.resolve(statePath));
+    const dir = path.join(root, "plugin-network");
+    let entries: Deno.DirEntry[];
+    try {
+      if (Deno.lstatSync(dir).isSymlink) {
+        throw new PluginContractError(
+          403,
+          "permission_namespace_denied",
+          "permission ledger paths cannot be symlinks",
+        );
+      }
+      entries = [...Deno.readDirSync(dir)];
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) throw error;
+      entries = [];
+    }
+    return JSON.stringify(
+      entries.filter((entry) => entry.name.endsWith(".json")).sort((a, b) =>
+        a.name.localeCompare(b.name)
+      ).map((entry) => {
+        if (!entry.isFile || entry.isSymlink) {
+          throw new PluginContractError(
+            403,
+            "permission_namespace_denied",
+            "permission ledger requires a regular file",
+          );
+        }
+        const id = entry.name.slice(0, -5);
+        pluginId(id);
+        const raw = readLedger(path.join(dir, entry.name));
+        decodeLedger(raw, id);
+        return [id, raw];
+      }),
+    );
   }
   private file(id: string): string {
     pluginId(id);
@@ -334,37 +400,15 @@ export class PluginNetworkStore {
     return result;
   }
   private raw(id: string): string | null {
-    const file = this.file(id);
-    try {
-      if (Deno.statSync(file).size > PLUGIN_LIMITS.controlBytes) {
-        throw new PluginContractError(
-          413,
-          "permission_state_too_large",
-          "permission ledger exceeds the control limit; original bytes retained",
-        );
-      }
-      return Deno.readTextFileSync(file);
-    } catch (error) {
-      if (error instanceof Deno.errors.NotFound) return null;
-      throw error;
-    }
+    return readLedger(this.file(id));
   }
   async read(id: string): Promise<NetworkSnapshot> {
     const raw = this.raw(id);
-    let current = empty();
-    if (raw !== null) {
-      let value: unknown;
-      try {
-        value = JSON.parse(raw);
-      } catch {
-        conflict(
-          "malformed permission ledger; original bytes retained",
-          "permission_state_corrupt",
-        );
-      }
-      current = validated(value, id);
-    }
-    return { record: current, signature: await signature(raw), raw };
+    return {
+      record: decodeLedger(raw, id),
+      signature: await signature(raw),
+      raw,
+    };
   }
   /** Prepare future settings-source retirement without publishing or taking a
    * ledger writer. The data namespace may remain reserved across publication. */

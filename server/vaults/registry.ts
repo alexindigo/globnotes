@@ -7,7 +7,15 @@ import {
   validateAcl,
 } from "../auth/acl.ts";
 import type { AccountRepository } from "../auth/accounts.ts";
-import { openIdentityTransaction } from "../auth/bootstrap.ts";
+import { IdentityRecoveryError } from "../auth/bootstrap.ts";
+import {
+  type IdentityCheckpoint,
+  IdentityTransaction,
+  type IdentityTransactionTarget,
+} from "../auth/transaction.ts";
+import { IdentityTransactionUnavailable } from "../auth/transaction_outcome.ts";
+import { AccountProvisioning } from "../auth/provisioning.ts";
+import type { VaultAccess } from "../auth/access.ts";
 import {
   assertOfflineRecovery,
   type OfflineRecoveryAuthority,
@@ -39,7 +47,10 @@ import type { InstanceConfig } from "../config/schema.ts";
 import { singleVaultPaths } from "../config/single_vault.ts";
 import { physicalStateRoot } from "../config/state_root.ts";
 import { captureSingleVaultBinding } from "../config/vault_binding.ts";
-import { createOperationLease } from "../operation_lease.ts";
+import {
+  createOperationLease,
+  type OperationLease,
+} from "../operation_lease.ts";
 import {
   directoryRelative,
   matchesObservedRoot,
@@ -81,7 +92,7 @@ interface ActiveVault {
   readonly acl: AclRepository | null;
 }
 
-interface UiRegistration {
+export interface UiRegistration {
   readonly name: string;
   readonly id: string;
   readonly origin: "created" | "adopted";
@@ -95,7 +106,7 @@ const empty: RegistryState = Object.freeze({
 });
 interface RegistryOwner {
   readonly physical: string;
-  finishFailedOpen?: () => void;
+  finishFailedOpen?: (authority: OfflineRecoveryAuthority) => void;
 }
 
 const owners = new Set<RegistryOwner>();
@@ -181,7 +192,7 @@ function readRegistry(saved: StoredConfigSnapshot): RegistryState {
   }
 }
 
-function matchesSavedBinding(
+export function matchesSavedBinding(
   root: ReturnType<typeof observeRoot>,
   saved: RootBinding,
 ) {
@@ -235,9 +246,11 @@ export function openVaultRegistry(options: {
   readonly config: InstanceConfig;
   readonly accounts: AccountRepository;
   readonly authority: OfflineRecoveryAuthority;
+  readonly transactionCheckpoint?: (phase: IdentityCheckpoint) => void;
   readonly retainIdentityRecovery: (
-    transaction: NonNullable<ReturnType<typeof openIdentityTransaction>>,
+    transaction: IdentityTransaction,
     retireReplay: () => void,
+    shutdownLease?: OperationLease<"recovery">,
   ) => void;
 }) {
   const { config, accounts, authority, retainIdentityRecovery } = options;
@@ -251,12 +264,18 @@ export function openVaultRegistry(options: {
     directoryRelative(owner.physical, physical, true) !== null
   );
   if (existingOwner) {
-    if (!existingOwner.finishFailedOpen) return invalid();
-    existingOwner.finishFailedOpen();
+    if (
+      existingOwner.physical !== physical || !existingOwner.finishFailedOpen
+    ) {
+      return invalid();
+    }
+    existingOwner.finishFailedOpen(authority);
   }
 
   const owner: RegistryOwner = { physical };
-  const entries = structuredClone(config.vaults.entries);
+  const entries = new Map(
+    Object.entries(structuredClone(config.vaults.entries)),
+  );
   const legacy = singleVaultPaths(config);
   const lifetime = createOperationLease("live", [() => undefined], [offline]);
   const filename = join(instance, "vaults.json");
@@ -268,6 +287,18 @@ export function openVaultRegistry(options: {
     string,
     NonNullable<ReturnType<typeof observeRoot>["identity"]>
   >();
+  let transaction: IdentityTransaction | undefined;
+  let replayTarget: IdentityTransactionTarget | undefined;
+  let legacyAtStartup: ReturnType<typeof captureSingleVaultBinding> | undefined;
+  let assertRecoveryBinding: (() => void) | undefined;
+  function recoveryUnder(parent: OperationLease<"recovery">) {
+    return createOperationLease("recovery", [() => {
+      assertRecoveryBinding?.();
+      return undefined;
+    }], [parent]);
+  }
+  const recovery = recoveryUnder(offline);
+  let replayLease = recovery.lease;
   // Hold the native commit receipt until directory durability is confirmed.
   let delivered: StoredConfigSnapshot | undefined;
   let pendingCleanup: (() => void) | undefined;
@@ -278,11 +309,13 @@ export function openVaultRegistry(options: {
       return undefined;
     },
   );
-
-  function withinOwner(snapshot: StoredConfigSnapshot): void {
+  function withinOwner(
+    snapshot: StoredConfigSnapshot,
+    name = "vaults.json",
+  ): void {
     if (
       physicalStateRoot(instance) !== physical ||
-      snapshot.binding.target !== join(physical, "vaults.json")
+      snapshot.binding.target !== join(physical, name)
     ) throw new VaultRegistryError();
   }
 
@@ -359,7 +392,7 @@ export function openVaultRegistry(options: {
         throw new VaultRegistryError({ cause });
       }
     }
-    const binding = Object.freeze({
+    const nextBinding = Object.freeze({
       id: selected ?? createUuid(),
       name,
       notes: notesBinding,
@@ -368,6 +401,10 @@ export function openVaultRegistry(options: {
       state: "active" as const,
       metadataObserved,
     });
+    const binding =
+      before && JSON.stringify(before) === JSON.stringify(nextBinding)
+        ? before
+        : nextBinding;
     const existing = active.find(({ record }) =>
       record.id === binding.id &&
       record.metadata.configured === binding.metadata.configured
@@ -384,8 +421,8 @@ export function openVaultRegistry(options: {
       else {
         const repository = new AclRepository(statePath, binding.id, {
           accounts,
-          declaredAdmin: entries[name]?.admin,
-          lifetime: lifetime.lease,
+          declaredAdmin: entries.get(name)?.admin,
+          parentLease: lifetime.lease,
         });
         repository.subscribe(() => observeAclPublication(repository));
         acl = repository;
@@ -440,90 +477,8 @@ export function openVaultRegistry(options: {
         )
     ) return invalid();
     captured.bind(join(legacy.statePath, "access.json"));
-    recoverIdentity(legacy.statePath, id, captured.assertUnchanged);
+    transaction?.assertReady();
     return captured;
-  }
-
-  function recoverIdentity(
-    statePath: string,
-    id: string,
-    assertCurrent: () => void,
-  ): void {
-    // Recovery can outlive a failed open; its lease borrows the instance
-    // lock directly so the receiver can retain it with the transaction.
-    const replay = createOperationLease("live", [() => {
-      assertCurrent();
-      return undefined;
-    }], [offline]);
-    let retained = false;
-    function retain(
-      transaction: NonNullable<ReturnType<typeof openIdentityTransaction>>,
-    ) {
-      retainIdentityRecovery(transaction, replay.retire);
-      retained = blocked = true;
-    }
-    try {
-      replay.lease.assertCurrent();
-      const transaction = openIdentityTransaction(
-        accounts,
-        statePath,
-        replay.lease,
-        authority,
-        id,
-        { retain },
-      );
-      if (transaction) {
-        try {
-          transaction.close();
-        } catch (error) {
-          retain(transaction);
-          throw error;
-        }
-      }
-    } finally {
-      if (!retained) replay.retire();
-    }
-  }
-
-  function recoverImportedVault(
-    vault: VaultRecord,
-    captured: ReturnType<typeof captureLegacy>,
-  ): void {
-    const statePath = vault.metadata.configured;
-    function assertCurrent(root: ReturnType<typeof observeRoot>): void {
-      withinOwner(saved);
-      publication.assertUnchanged(saved);
-      captured.assertUnchanged();
-      if (!matchesSavedBinding(root, vault.metadata)) {
-        throw new VaultRootError();
-      }
-    }
-    const root = observeRoot(statePath);
-    if (!root.readable) {
-      assertCurrent(root);
-      const journal = new BoundFileStore(
-        join(instance, "identity-transaction.json"),
-      );
-      const pending = journal.capture();
-      if (pending.raw !== null) {
-        throw new VaultRegistryError({
-          message:
-            `Identity transaction recovery requires vault "${vault.name}" metadata at "${statePath}". Restore access to the folder, then restart to finish recovery.`,
-        });
-      }
-      if (
-        pending.binding.target !== join(physical, "identity-transaction.json")
-      ) {
-        return invalid();
-      }
-      // Only orphan cleanup can be deferred. A published journal must settle
-      // before startup can expose any part of the instance.
-      journal.confirmDurable(pending);
-      return;
-    }
-    recoverIdentity(statePath, vault.id, () => {
-      assertCurrent(observeRoot(statePath));
-    });
   }
 
   function rootMatchesAtInstall(
@@ -553,8 +508,10 @@ export function openVaultRegistry(options: {
     future: VaultLayout,
     candidates: ReadonlyMap<string, ReturnType<typeof prepareRecord>>,
     legacy: ReturnType<typeof captureLegacy>,
+    guard?: () => void,
   ): PublicationOutcome {
     const operation = createOperationLease("live", [() => {
+      guard?.();
       withinOwner(saved);
       legacy.assertUnchanged();
       future.assertUnchanged();
@@ -610,6 +567,7 @@ export function openVaultRegistry(options: {
     ui?: UiRegistration,
     updateId?: string,
     imported = captureLegacy(),
+    guard?: () => void,
   ): void {
     const records = new Map(state.vaults.map((vault) => [vault.name, vault]));
     const candidates = new Map<string, ReturnType<typeof prepareRecord>>();
@@ -641,7 +599,7 @@ export function openVaultRegistry(options: {
       add(ui.name, join(base, ui.name), ui.origin, ui.id);
       if (!candidates.get(ui.name)?.available) return invalid();
     }
-    for (const [name, { path }] of Object.entries(entries)) {
+    for (const [name, { path }] of entries) {
       const old = records.get(name);
       if (old && old.origin !== "declaration") {
         if (!matchesSavedBinding(observeRoot(path), old.notes)) {
@@ -694,7 +652,7 @@ export function openVaultRegistry(options: {
       }),
     );
     let receipt: PublicationOutcome | undefined;
-    if (changed) receipt = publish(next, future, candidates, imported);
+    if (changed) receipt = publish(next, future, candidates, imported, guard);
     else {
       withinOwner(saved);
       publication.assertUnchanged(saved);
@@ -756,11 +714,16 @@ export function openVaultRegistry(options: {
     }
   }
 
-  function prepareUi(input: UiRegistration, expectedRevision: number): void {
+  function prepareUi(
+    input: Omit<UiRegistration, "id"> & { id?: string },
+    expectedRevision: number,
+    allowMissing = false,
+  ) {
     assertLive();
     const { id, name, origin } = input;
     if (
-      !identity(id) || typeof name !== "string" || !isVaultName(name) ||
+      (id !== undefined && !identity(id)) || typeof name !== "string" ||
+      !isVaultName(name) ||
       (origin !== "created" && origin !== "adopted") ||
       !integer(expectedRevision) || expectedRevision < 0
     ) return invalid();
@@ -768,31 +731,218 @@ export function openVaultRegistry(options: {
       state.revision !== expectedRevision ||
       state.vaults.some((vault) => vault.name === name || vault.id === id)
     ) throw new StoredConfigConflict();
-    const candidate = prepareRecord(name, join(base, name), origin, id);
-    if (
-      entries[name] &&
-      !matchesSavedBinding(
-        observeRoot(entries[name].path),
-        candidate.binding.notes,
-      )
-    ) return invalid();
-    if (!candidate.available) return invalid();
+    const folder = join(base, name),
+      root = vaultMetadataPath(folder, metadata, name);
+    const notes = observeRoot(folder), stateRoot = observeRoot(root);
+    if (!notes.binding || !stateRoot.binding) {
+      throw new Deno.errors.PermissionDenied(
+        "Cannot inspect vault destination",
+      );
+    }
+    // An unobservable existing registration is not evidence that this physical
+    // folder/metadata is free. A witnessed absent root is different.
+    for (const { notes, metadata, state: status } of state.vaults) {
+      if (
+        !observeRoot(notes.configured, status === "inactive").binding ||
+        !observeRoot(metadata.configured, status === "inactive").binding
+      ) {
+        throw new Deno.errors.PermissionDenied(
+          "Cannot inspect vault ownership",
+        );
+      }
+    }
+    // Establish disjoint ownership before reading private files in the target.
+    const tentativeId = id ?? createUuid();
+    const prospective = {
+      id: tentativeId,
+      notes,
+      metadata: stateRoot,
+      metadataObserved: stateRoot.readable,
+      notesWitness: notes,
+      metadataWitness: stateRoot,
+    };
     const future = new VaultLayout(
       state.revision + 1,
       instance,
       metadata || null,
-      [
-        ...state.vaults,
-        {
-          ...candidate.binding,
-          notesWitness: candidate.notesWitness,
-          metadataWitness: candidate.metadataWitness,
-        },
-      ],
+      [...state.vaults, prospective],
     );
-    checkMetadataLocation(candidate.binding.metadata.configured);
+    checkMetadataLocation(root);
+    const candidate = prepareRecord(name, folder, origin, id);
+    const declaration = entries.get(name);
+    if (
+      declaration &&
+      !matchesSavedBinding(
+        observeRoot(declaration.path),
+        candidate.binding.notes,
+      )
+    ) return invalid();
+    if (state.vaults.some((vault) => vault.id === candidate.binding.id)) {
+      throw new StoredConfigConflict();
+    }
+    if (!candidate.available && !allowMissing) return invalid();
     candidate.assertCurrent();
     future.assertUnchanged();
+    return {
+      ...candidate,
+      assertCurrent() {
+        assertLive();
+        candidate.assertCurrent();
+        future.assertUnchanged();
+      },
+    };
+  }
+
+  function liveTarget(id: string): IdentityTransactionTarget {
+    assertLive();
+    const entry = active.find(({ record }) => record.id === id);
+    if (!entry?.available || !entry.acl) throw new VaultRegistryError();
+    // No public ACL read here: the exact participant may already be reserved.
+    const notes = observeRoot(entry.record.notes.configured);
+    const metadata = observeRoot(entry.record.metadata.configured);
+    const previousMetadata = acceptedMetadata.get(id);
+    if (
+      !notes.readable || !matchesSavedBinding(notes, entry.record.notes) ||
+      !metadata.readable ||
+      !matchesSavedBinding(metadata, entry.record.metadata) ||
+      (previousMetadata &&
+        !matchingDirectory(previousMetadata, metadata.identity))
+    ) {
+      throw new VaultRegistryError();
+    }
+    return { acl: entry.acl, vaultRoot: entry.record.metadata.configured };
+  }
+
+  function recoverTarget(id: string): IdentityTransactionTarget {
+    replayLease.assertCurrent();
+    withinOwner(saved);
+    publication.assertUnchanged(saved);
+    if (replayTarget?.acl.vaultId === id) return replayTarget;
+    const target = state.vaults.find((record) => record.id === id);
+    const legacyBinding = legacyAtStartup?.value?.id === id
+      ? legacyAtStartup
+      : undefined;
+    if (!target && !legacyBinding) throw new VaultRegistryError();
+    assertRecoveryBinding = legacyBinding?.assertUnchanged;
+    assertRecoveryBinding?.();
+    const root = target?.metadata.configured ?? legacy.statePath;
+    const notesPath = target?.notes.configured ?? legacy.notesPath;
+    const name = target?.name ?? "globnotes";
+    const legacySetup = !!legacyBinding || target?.origin === "single-vault";
+    function missing(path: string) {
+      try {
+        Deno.statSync(path);
+        return false;
+      } catch (error) {
+        if (error instanceof Deno.errors.NotFound) return true;
+        throw error;
+      }
+    }
+    if (missing(root)) {
+      const folder = !metadata && missing(notesPath) ? notesPath : root;
+      throw new IdentityRecoveryError(
+        `Cannot finish the recorded identity transaction for vault ${name}: ` +
+          `storage at ${folder} is missing. Restore the folder or mount and start again to finish the transaction.`,
+      );
+    }
+    const location = observeRoot(root);
+    if (!location.readable && legacySetup) {
+      throw new VaultRegistryError({
+        message:
+          `Identity transaction recovery requires vault "${name}" metadata at "${root}". Restore access to the folder, then restart to finish recovery.`,
+      });
+    }
+    if (
+      !location.readable ||
+      target && !matchesSavedBinding(location, target.metadata)
+    ) {
+      throw new VaultRegistryError();
+    }
+    return replayTarget = {
+      vaultRoot: root,
+      legacySetup,
+      acl: new AclRepository(root, id, {
+        accounts,
+        declaredAdmin: entries.get(name)?.admin,
+        parentLease: replayLease,
+      }),
+    };
+  }
+
+  // During startup (and any retained shutdown recovery) resolve the persisted
+  // vault ID, never a path nominated by the journal and never the first vault.
+  let replaying = true;
+  let retained = false;
+  function closeTransaction() {
+    if (!transaction) return;
+    try {
+      transaction.close();
+    } catch (cause) {
+      replaying = true;
+      try {
+        retainIdentityRecovery(transaction, recovery.retire, recovery.lease);
+      } catch (handoffError) {
+        // A rejected handoff leaves both the transaction and its recovery
+        // lease with this registry. A later close can retry under this owner.
+        throw new AggregateError(
+          [cause, handoffError],
+          "Identity transaction close and recovery handoff failed.",
+          { cause },
+        );
+      }
+      retained = true;
+      transaction = undefined;
+      throw cause;
+    }
+    transaction = undefined;
+  }
+
+  function finishClose(cleanupLease = offline) {
+    try {
+      closeTransaction();
+    } finally {
+      if (!transaction) {
+        if (!retained) recovery.retire();
+        if (pendingCleanup) {
+          cleanupLease.assertCurrent();
+          retryCleanup();
+        }
+        owners.delete(owner);
+        closed = true;
+      }
+    }
+  }
+
+  function finishFailedOpen(successor: OfflineRecoveryAuthority) {
+    if (installing) return invalid();
+    installing = true;
+    try {
+      const successorOffline = assertOfflineRecovery(successor, instance);
+      withinOwner(saved);
+      if (transaction) {
+        // Rebuild the replay target under the successor's actual lock. The
+        // old lease identifies custody but may no longer authorize effects.
+        const nextRecovery = recoveryUnder(successorOffline);
+        replayTarget = undefined;
+        replayLease = nextRecovery.lease;
+        try {
+          transaction.recoverAfterShutdown(
+            successor,
+            recovery.lease,
+            replayLease,
+          );
+          transaction.close();
+          transaction = undefined;
+        } finally {
+          replayTarget = undefined;
+          replayLease = recovery.lease;
+          nextRecovery.retire();
+        }
+      }
+      finishClose(successorOffline);
+    } finally {
+      installing = false;
+    }
   }
 
   owners.add(owner);
@@ -803,33 +953,115 @@ export function openVaultRegistry(options: {
     state = readRegistry(saved);
     if (saved.raw !== null) publication.confirmDurable(saved);
     const captured = captureLegacy();
-    const imported = state.vaults.find((vault) =>
+    const previouslyImported = state.vaults.some((vault) =>
       vault.origin === "single-vault"
     );
-    if (imported) recoverImportedVault(imported, captured);
+    if (!previouslyImported && captured.value) legacyAtStartup = captured;
+    const journalBefore = new BoundFileStore(
+      join(instance, "identity-transaction.json"),
+    ).capture();
+    withinOwner(journalBefore, "identity-transaction.json");
+    if (journalBefore.raw === null) {
+      const roots = new Set(state.vaults.flatMap(({ metadata, state }) => {
+        const root = observeRoot(metadata.configured, state === "inactive");
+        return root.readable && matchesSavedBinding(root, metadata)
+          ? [root.configured]
+          : [];
+      }));
+      roots.add(instance);
+      if (legacyAtStartup) roots.add(legacy.statePath);
+      for (const root of roots) {
+        IdentityTransaction.recoverOrphans(
+          instance,
+          root,
+          authority,
+          journalBefore,
+        );
+      }
+    }
+    transaction = new IdentityTransaction(
+      accounts,
+      (id) => replaying ? recoverTarget(id) : liveTarget(id),
+      {
+        lease: lifetime.lease,
+        recoveryLease: recovery.lease,
+        checkpoint: options.transactionCheckpoint,
+        assertRegistered(id) {
+          assertLive();
+          if (!state.vaults.some((vault) => vault.id === id)) return invalid();
+        },
+      },
+    );
+    try {
+      transaction.recover(authority);
+    } catch (error) {
+      if (
+        error instanceof IdentityTransactionUnavailable &&
+        (error.cause instanceof IdentityRecoveryError ||
+          error.cause instanceof VaultRegistryError)
+      ) {
+        throw error.cause;
+      }
+      throw error;
+    }
     reconcile(undefined, undefined, captured);
+    replaying = false;
+    replayTarget = undefined;
+    legacyAtStartup = undefined;
+    assertRecoveryBinding = undefined;
   } catch (error) {
     lifetime.retire();
-    if (pendingCleanup) {
-      // There is no public handle to close. Keep the exact candidate for the
-      // next opener holding the instance lock; never reclaim it by pathname.
-      owner.finishFailedOpen = () => {
-        if (installing) return invalid();
-        installing = true;
-        try {
-          retryCleanup();
-          owners.delete(owner);
-        } finally {
-          installing = false;
-        }
-      };
-    } else owners.delete(owner);
+    try {
+      closeTransaction();
+    } catch (cleanup) {
+      throw new AggregateError(
+        [error, cleanup],
+        "Vault registry startup and transaction cleanup failed.",
+        { cause: error },
+      );
+    } finally {
+      if (!retained && !transaction) recovery.retire();
+      if (transaction || pendingCleanup) {
+        // Keep the exact transaction or publication for the next opener
+        // under the instance lock until it closes or custody is accepted.
+        owner.finishFailedOpen = finishFailedOpen;
+      } else owners.delete(owner);
+    }
     throw error;
   } finally {
     installing = false;
   }
 
   return Object.freeze({
+    instancePath: instance,
+    assertWithinInstance: withinOwner,
+    // No config entry or client value can override these two locations.
+    uiPaths(name: string) {
+      assertLive();
+      if (!isVaultName(name)) return invalid();
+      const folder = join(base, name);
+      return { folder, metadata: vaultMetadataPath(folder, metadata, name) };
+    },
+    inspectUi(
+      name: string,
+      origin: UiRegistration["origin"],
+      id?: string,
+      allowMissing = false,
+    ) {
+      return prepareUi(
+        { name, origin, id },
+        state.revision,
+        allowMissing,
+      );
+    },
+    identityLease: lifetime.lease,
+    provisioning(access: VaultAccess) {
+      if (
+        access.authority.sessions.accounts !== accounts ||
+        liveTarget(access.vault.id).acl !== access.vault.acl
+      ) throw new VaultRegistryError();
+      return new AccountProvisioning(access, transaction!);
+    },
     assertAccounts(owner: AccountRepository) {
       assertLive();
       if (owner !== accounts) throw new VaultRegistryError();
@@ -850,11 +1082,12 @@ export function openVaultRegistry(options: {
       return layout.protectedRootsFor(id);
     },
     revalidate,
-    /** The actor-bound creation/adoption workflow is a later step. */
+    /** Only a prepared host operation may call this. */
     register(
       input: UiRegistration,
       operationId: string,
       expectedRevision: number,
+      guard?: () => void,
     ) {
       assertLive();
       const registration = structuredClone(input);
@@ -879,7 +1112,7 @@ export function openVaultRegistry(options: {
       prepareUi(registration, expectedRevision);
       installing = true;
       try {
-        reconcile(registration, operationId);
+        reconcile(registration, operationId, undefined, guard);
         return state.vaults.find((vault) => vault.id === id)!;
       } finally {
         installing = false;
@@ -894,12 +1127,7 @@ export function openVaultRegistry(options: {
         // Cleanup retains custody under the offline lease, even after live
         // authority has been revoked from previously returned ACLs.
         lifetime.retire();
-        if (pendingCleanup) {
-          offline.assertCurrent();
-          retryCleanup();
-        }
-        owners.delete(owner);
-        closed = true;
+        finishClose();
       } finally {
         installing = false;
       }
