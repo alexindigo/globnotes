@@ -27,6 +27,8 @@ import {
   slugifyHeading,
 } from "./markdown.ts";
 import { matches, type SelectorSpec } from "./selectors.ts";
+import type { vaultUrls } from "../../shared/vault_urls.ts";
+import type { PluginManager } from "../plugins/manager.ts";
 
 type Token = ReturnType<MarkdownIt["parse"]>[number];
 
@@ -42,7 +44,14 @@ export interface RenderNode {
   /** Default-rendered children (containers, inline). */
   childrenHtml: string;
   attrs: [string, string][];
+  /** Public, request-local destinations, not authority or disk paths. */
+  links?: { noteRoot: string; search: string };
 }
+
+type LinkResolution = {
+  rewrite(url: string): string;
+  links: NonNullable<RenderNode["links"]>;
+};
 
 const md = createMarkdown();
 
@@ -59,8 +68,8 @@ interface LoadedPlugin {
 async function loadPlugins(
   disabled?: Set<string>,
   viewer?: ViewerAuthority,
+  manager = state.plugins,
 ): Promise<LoadedPlugin[]> {
-  const manager = state.plugins;
   if (!manager) return [];
   await manager.ensureStarted();
   const out: LoadedPlugin[] = [];
@@ -141,6 +150,7 @@ async function dispatch(
         text: r.node.text ?? current.text,
         childrenHtml: r.node.childrenHtml ?? current.childrenHtml,
         attrs: r.node.attrs ?? current.attrs,
+        links: current.links,
       };
     }
   }
@@ -165,7 +175,9 @@ function defaultInlineChild(child: Token): string {
 async function renderInlineChild(
   child: Token,
   plugins: LoadedPlugin[],
+  resolution?: LinkResolution,
 ): Promise<string> {
+  if (resolution) rewriteDestination(child, resolution);
   const node: RenderNode = {
     type: child.type,
     tag: child.tag,
@@ -174,19 +186,41 @@ async function renderInlineChild(
     text: child.content,
     childrenHtml: "",
     attrs: (child.attrs as [string, string][] | null) ?? [],
+    ...(resolution && { links: resolution.links }),
   };
   const { html, node: current } = await dispatch(node, plugins);
   if (html !== null) return html;
   if (current !== node) {
     // Transformed descriptor: re-render its content as inline markdown.
-    return md.renderInline(current.content);
+    return renderGeneratedInline(current.content, resolution);
   }
   return defaultInlineChild(child);
+}
+
+function rewriteDestination(token: Token, { rewrite }: LinkResolution): void {
+  const attribute = token.type === "image"
+    ? "src"
+    : token.type === "link_open"
+    ? "href"
+    : null;
+  if (!attribute) return;
+  const value = token.attrGet(attribute);
+  if (value) token.attrSet(attribute, rewrite(value));
+}
+
+function renderGeneratedInline(source: string, resolution?: LinkResolution) {
+  if (!resolution) return md.renderInline(source);
+  const tokens = md.parseInline(source, {});
+  for (const { children } of tokens) {
+    for (const child of children ?? []) rewriteDestination(child, resolution);
+  }
+  return md.renderer.render(tokens, md.options, {});
 }
 
 async function renderInlineToken(
   t: Token,
   plugins: LoadedPlugin[],
+  resolution?: LinkResolution,
 ): Promise<string> {
   const children = t.children ?? [];
   const node: RenderNode = {
@@ -197,13 +231,16 @@ async function renderInlineToken(
     text: plainText(children),
     childrenHtml: "",
     attrs: [],
+    ...(resolution && { links: resolution.links }),
   };
   const { html, node: current } = await dispatch(node, plugins);
   if (html !== null) return html;
-  if (current !== node) return md.renderInline(current.content);
+  if (current !== node) {
+    return renderGeneratedInline(current.content, resolution);
+  }
   let out = "";
   for (const child of children) {
-    out += await renderInlineChild(child, plugins);
+    out += await renderInlineChild(child, plugins, resolution);
   }
   return out;
 }
@@ -232,6 +269,7 @@ async function renderBlock(
   plugins: LoadedPlugin[],
   lineNumbers = false,
   lineIdentity?: Map<number, number>,
+  resolution?: LinkResolution,
 ): Promise<string> {
   let html = "";
   let i = 0;
@@ -260,7 +298,13 @@ async function renderBlock(
         j++;
       }
       const inner = tokens.slice(i + 1, j);
-      const childrenHtml = await renderBlock(inner, plugins, lineNumbers);
+      const childrenHtml = await renderBlock(
+        inner,
+        plugins,
+        lineNumbers,
+        undefined,
+        resolution,
+      );
       const type = t.type.replace(/_open$/, "");
       const node: RenderNode = {
         type,
@@ -293,7 +337,7 @@ async function renderBlock(
       }
       i = j + 1;
     } else if (t.type === "inline") {
-      html += await renderInlineToken(t, plugins);
+      html += await renderInlineToken(t, plugins, resolution);
       i++;
     } else {
       // Leaf: dispatch, then default-render (transformed fences re-render).
@@ -334,18 +378,30 @@ export async function renderMarkdown(
     disabled?: string[];
     lineNumbers?: boolean;
     viewer?: ViewerAuthority;
+    vault?: {
+      plugins: PluginManager | null;
+      urls: ReturnType<typeof vaultUrls>;
+      path: string;
+    };
   } = {},
 ): Promise<string> {
   const plugins = await loadPlugins(
     opts.disabled?.length ? new Set(opts.disabled) : undefined,
     opts.viewer,
+    opts.vault ? opts.vault.plugins : state.plugins,
   );
   const tokens = md.parse(source, {});
+  const vault = opts.vault;
+  const resolution = vault && {
+    rewrite: (url: string) => vault.urls.markdown(url, vault.path),
+    links: { noteRoot: vault.urls.note(), search: vault.urls.app("search") },
+  };
   return await renderBlock(
     tokens,
     plugins,
     opts.lineNumbers ?? false,
     lineIdentity(source),
+    resolution,
   );
 }
 

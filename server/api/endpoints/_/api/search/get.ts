@@ -9,9 +9,10 @@ import { invalid_folder_path } from "@server/api_messages.ts";
 import { isReadableNotePath } from "@server/helpers.ts";
 import { nonNegativeQueryInteger } from "@server/query_params.ts";
 import { HttpError, type PathfinderRequest } from "@pathfinder/pathfinder";
-import { state } from "@server/state.ts";
+import type { Context } from "@pathfinder/pathfinder";
+import { routeServices } from "@server/vaults/route_adapters.ts";
 
-export default function (request: PathfinderRequest) {
+export default function (request: PathfinderRequest, context?: Context) {
   const term = request.query.get("term") ?? "*";
   // FastAPI Literal validation: invalid sort/order values are 422 with
   // the literal_error shape.
@@ -55,6 +56,7 @@ export default function (request: PathfinderRequest) {
       throw new HttpError(400, invalid_folder_path);
     }
   }
-  if (!state.indexer) throw new HttpError(500, "index unavailable");
-  return state.indexer.search(term, sort, order, limit, nested, folder, offset);
+  const { indexer } = routeServices(context);
+  if (!indexer) throw new HttpError(500, "index unavailable");
+  return indexer.search(term, sort, order, limit, nested, folder, offset);
 }

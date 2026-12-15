@@ -18,7 +18,7 @@ import { assertVaultTarget } from "@server/config/projection.ts";
 import { HttpError } from "@pathfinder/pathfinder";
 import { logger } from "@server/logger.ts";
 import { state } from "@server/state.ts";
-import { settingsWriteGuard } from "@server/auth/middleware.ts";
+import { routeAuth, routeServices } from "@server/vaults/route_adapters.ts";
 import type { Context, PathfinderRequest } from "@pathfinder/pathfinder";
 import { committedWithPrivateJson } from "@server/auth/http_policy.ts";
 import { deliverAdmissionRefusals } from "@server/auth/admission_refusal.ts";
@@ -56,9 +56,10 @@ function clearSlotFiles(dir: string, slot: string): void {
 
 export default deliverAdmissionRefusals(
   async (request: PathfinderRequest, context?: Context) => {
-    assertVaultTarget(state.config, request);
-    const guard = await settingsWriteGuard(request._raw);
-    const config = state.config;
+    const { config, lifecycle } = routeServices(context);
+    const bound = context?.state.vaultRequest;
+    if (!bound) assertVaultTarget(config, request);
+    const guard = await routeAuth(context).settingsWriteGuard(request._raw);
     const vaultSnapshot = config.resolved.vault.capture();
     const form = await request.body.form();
     const checkPins = () => {
@@ -107,7 +108,8 @@ export default deliverAdmissionRefusals(
 
     const commit = () => {
       guard();
-      if (state.config !== config) {
+      bound?.assertBound();
+      if (!bound && state.config !== config) {
         throw new HttpError(
           409,
           "Configuration changed externally; branding choices retained.",
@@ -133,9 +135,7 @@ export default deliverAdmissionRefusals(
       return brandBlock(config);
     };
     try {
-      const fresh = state.lifecycle
-        ? await state.lifecycle.gate.run(commit)
-        : commit();
+      const fresh = lifecycle ? await lifecycle.gate.run(commit) : commit();
       return committedWithPrivateJson(context?.state.identityLease, fresh, {
         committed: true,
       });

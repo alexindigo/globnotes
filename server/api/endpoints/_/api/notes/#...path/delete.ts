@@ -4,17 +4,24 @@ export const operation = "editNotes";
 import { invalid_note_path, note_not_found } from "@server/api_messages.ts";
 import { InvalidPathError, NoteNotFoundError } from "@server/notes/models.ts";
 import { OperationError, toOperationResponse } from "@server/plugins/errors.ts";
-import { HttpError, type PathfinderRequest } from "@pathfinder/pathfinder";
-import { state } from "@server/state.ts";
+import {
+  type Context,
+  HttpError,
+  type PathfinderRequest,
+} from "@pathfinder/pathfinder";
 import { parseBase } from "@server/hub/gate.ts";
-import { noteMutationLease } from "@server/auth/middleware.ts";
+import {
+  routeAuth,
+  routeNoteOperations,
+} from "@server/vaults/route_adapters.ts";
 import { deliverAdmissionRefusals } from "@server/auth/admission_refusal.ts";
 import { committedJson } from "@server/auth/http_policy.ts";
 
 export default deliverAdmissionRefusals(
-  async (request: PathfinderRequest<{ path: string }>) => {
+  async (request: PathfinderRequest<{ path: string }>, context?: Context) => {
     try {
-      const lease = await noteMutationLease(request._raw);
+      const operations = routeNoteOperations(context);
+      const lease = await routeAuth(context).noteMutationLease(request._raw);
       // The version the caller read: a changed note is not deleted.
       const version = request.query.get("base_version");
       let base;
@@ -25,7 +32,7 @@ export default deliverAdmissionRefusals(
           throw new HttpError(400, (error as Error).message);
         }
       }
-      await state.operations!.deleteNote(
+      await operations!.deleteNote(
         request.params.path,
         { origin: "api", lease },
         undefined,

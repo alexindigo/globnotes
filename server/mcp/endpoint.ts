@@ -57,6 +57,9 @@ export interface McpEndpointAdapters {
     readLease: VaultAuthorityLease;
     operationLease(operation: VaultOperation): Promise<VaultAuthorityLease>;
   }>;
+  target?(request: Request): Promise<
+    Required<Pick<McpEndpointAdapters, "vault" | "writable" | "callerAccess">>
+  >;
 }
 
 /** The running server's adapters (the default). main.ts passes the
@@ -253,14 +256,17 @@ export function createMcpEndpoint(
       if (foreignOrigin(request)) {
         return jsonRpcError(403, "Forbidden: Origin does not match Host");
       }
+      const target = adapters.target
+        ? await adapters.target(request)
+        : adapters;
       const limiter = adapters.rateLimiter;
       let lease: NoteMutationLease | null = null;
       let subject: string | null = null;
       let readLease: VaultAuthorityLease | undefined;
       let operationLease: McpAccess["operationLease"];
-      if (adapters.callerAccess) {
-        const caller = await adapters.callerAccess(request);
-        const writable = adapters.writable();
+      if (target.callerAccess) {
+        const caller = await target.callerAccess(request);
+        const writable = target.writable();
         lease = writable ? caller.lease : null;
         readLease = caller.readLease;
         operationLease = async (operation) => {
@@ -268,7 +274,7 @@ export function createMcpEndpoint(
             return caller.operationLease(operation);
           }
           const assertWritable = () => {
-            if (!writable || !adapters.writable()) {
+            if (!writable || !target.writable()) {
               throw new ToolError(READ_ONLY_MESSAGE);
             }
           };
@@ -324,7 +330,7 @@ export function createMcpEndpoint(
         }
       }
       const access: McpAccess = {
-        vault: adapters.vault,
+        vault: target.vault,
         lease,
         readLease,
         operationLease,

@@ -10,17 +10,20 @@ import {
   HttpError,
   type PathfinderRequest,
 } from "@pathfinder/pathfinder";
-import { state } from "@server/state.ts";
-import { noteMutationLease } from "@server/auth/middleware.ts";
+import {
+  routeAuth,
+  routeNoteOperations,
+} from "@server/vaults/route_adapters.ts";
 import { committedWithPrivateJson } from "@server/auth/http_policy.ts";
 import { deliverAdmissionRefusals } from "@server/auth/admission_refusal.ts";
 
 export default deliverAdmissionRefusals(
   async (request: PathfinderRequest, context?: Context) => {
     try {
-      const lease = await noteMutationLease(request._raw);
+      const operations = routeNoteOperations(context);
+      const lease = await routeAuth(context).noteMutationLease(request._raw);
       const data = await readNoteCreate(request.body);
-      const note = await state.operations!.createNote(data, {
+      const note = await operations!.createNote(data, {
         origin: "api",
         lease,
       });

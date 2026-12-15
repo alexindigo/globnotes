@@ -26,13 +26,15 @@ import {
 } from "../auth/http_policy.ts";
 import { deliverAdmissionRefusals } from "../auth/admission_refusal.ts";
 import { dispatchPluginHttp } from "./http_dispatch.ts";
+import { routeServices } from "../vaults/route_adapters.ts";
 
 async function proxyAdmitted(
   request: PluginProxyRequest,
   lease: VaultAuthorityLease,
+  source?: PluginRouteSource,
 ) {
   lease.assertCurrent();
-  const response = await proxyPluginEndpoint(request, undefined, lease);
+  const response = await proxyPluginEndpoint(request, undefined, lease, source);
   return ownsOutcomeResponse(response)
     ? response
     : await protectPrivateResponse(lease, response);
@@ -55,7 +57,7 @@ export const proxyActivePluginEndpoint = deliverAdmissionRefusals(function (
   if (!lease || !("viewer" in lease)) {
     throw new TypeError("Plugin proxy requires the admitted vault operation.");
   }
-  return proxyAdmitted(request, lease);
+  return proxyAdmitted(request, lease, routeServices(context));
 });
 
 const textEncoder = new TextEncoder();
@@ -68,6 +70,7 @@ export interface PluginProxyRequest {
   _raw: Request;
   body: { stream: ReadableStream<Uint8Array> | null };
 }
+type PluginRouteSource = Pick<typeof state, "pluginEndpoints" | "plugins">;
 /** Main has already removed deployment prefix; local captures stay encoded. */
 export function encodedPluginPath(
   request: { params: Record<string, unknown>; _raw: Request },
@@ -106,9 +109,10 @@ export async function proxyPluginEndpoint(
   request: PluginProxyRequest,
   _localPath?: string,
   lease?: VaultAuthorityLease,
+  source: PluginRouteSource = state,
 ): Promise<Response> {
   const { id, path } = encodedPluginPath(request);
-  const endpoints = state.pluginEndpoints;
+  const endpoints = source.pluginEndpoints;
   if (!endpoints) throw new HttpError(404, "Not Found");
   const admission = localLookup(() =>
     endpoints.admit(id, request.method as PluginHttpRequest["method"], path)
@@ -178,10 +182,11 @@ export async function proxyPluginEndpoint(
 export function headPluginEndpoint(
   request: { params: Record<string, unknown>; _raw: Request },
   _localPath?: string,
+  source: PluginRouteSource = state,
 ): Response {
   const { id, path } = encodedPluginPath(request);
-  const endpoints = state.pluginEndpoints;
-  const runtime = state.plugins?.runtime;
+  const endpoints = source.pluginEndpoints;
+  const runtime = source.plugins?.runtime;
   if (!endpoints || !runtime?.isEnabled(id)) {
     throw new HttpError(404, "Not Found");
   }
@@ -194,10 +199,11 @@ export function headPluginEndpoint(
 export function optionsPluginEndpoint(
   request: { params: Record<string, unknown>; _raw: Request },
   _localPath?: string,
+  source: PluginRouteSource = state,
 ): Response {
   const { id, path } = encodedPluginPath(request);
-  const endpoints = state.pluginEndpoints;
-  const runtime = state.plugins?.runtime;
+  const endpoints = source.pluginEndpoints;
+  const runtime = source.plugins?.runtime;
   if (!endpoints || !runtime?.isEnabled(id)) {
     throw new HttpError(404, "Not Found");
   }

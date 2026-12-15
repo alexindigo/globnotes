@@ -28,6 +28,8 @@ export function createInstanceAuth(adapters: {
   cookieName: string;
   /** Explicit prepared composition binding; never a silent production no-op. */
   lifetime(request: Request): OperationLease<"live">;
+  /** A prepared target borrows the instance's already captured credential. */
+  principalSource?(request: Request): Promise<Principal>;
 }) {
   const owners = new WeakMap<
     InstanceSessions,
@@ -49,6 +51,9 @@ export function createInstanceAuth(adapters: {
     request: Request,
     sessions = adapters.sessions,
   ): Promise<Principal> => {
+    if (adapters.principalSource) {
+      return await adapters.principalSource(request);
+    }
     let requests = owners.get(sessions);
     if (!requests) {
       requests = new WeakMap();

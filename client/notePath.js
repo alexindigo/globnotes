@@ -1,18 +1,17 @@
 import { params } from "./constants.js";
 import { directoryFromPath } from "./helpers.js";
+import { encodeVaultPath, stripInstancePrefix } from "../shared/vault_urls.ts";
 
 export function notePath(path) {
   // Notes live in the root url space; encode per segment so slashes stay
   // real (named-route params would percent-encode them).
-  return "/" + path.split("/").map(encodeURIComponent).join("/");
+  return "/" + encodeVaultPath(path);
 }
 
 /** Document URLs include the history base; router path strings must not. */
 export function appRelativePath(pathname, base) {
   const prefix = base.replace(/\/$/, "");
-  return prefix && (pathname === prefix || pathname.startsWith(prefix + "/"))
-    ? pathname.slice(prefix.length) || "/"
-    : pathname;
+  return stripInstancePrefix(pathname, prefix) ?? pathname;
 }
 
 export function basenameOf(path) {

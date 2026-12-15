@@ -962,6 +962,80 @@ Deno.test("registry rejects stale revisions and storage edits during staging bef
     assertEquals(Deno.readTextFileSync(file), "null");
   }));
 
+Deno.test("an unobservable adopted alias coalesces only with its saved spelling and witnessed relocated policy", () =>
+  identityFixture((root, scope) => {
+    const parent = `${root}/mounted`, target = `${parent}/notes`;
+    const alias = `${root}/local`, other = `${root}/other`;
+    const metadata = `${root}/state`, policy = `${metadata}/local`;
+    const offline = `${root}/offline-policy`;
+    const env = { GLOBNOTES__METADATA_PATH: metadata };
+    Deno.mkdirSync(target, { recursive: true });
+    Deno.symlinkSync(target, alias);
+    Deno.symlinkSync(target, other);
+    Deno.mkdirSync(policy, { recursive: true });
+    Deno.writeTextFileSync(`${policy}/access.json`, rawAcl(VAULT_A));
+    const initial = open(root, env);
+    scope.defer(() => initial.close());
+    const installed = initial.register(
+      { name: "local", id: VAULT_A, origin: "adopted" },
+      UPDATE,
+      initial.snapshot().revision,
+    );
+    const revision = initial.snapshot().revision;
+    assertEquals(installed.metadataObserved, true);
+    initial.close();
+
+    const lstat = Deno.lstatSync;
+    try {
+      Deno.lstatSync = (filename) => {
+        if (filename === target) {
+          throw new Deno.errors.PermissionDenied("unavailable mount fixture");
+        }
+        return lstat(filename);
+      };
+      assertThrows(
+        () => open(root, { ...env, GLOBNOTES_LOCAL_PATH: other }),
+        VaultRegistryError,
+      );
+      const matching = open(root, { ...env, GLOBNOTES_LOCAL_PATH: alias });
+      scope.defer(() => matching.close());
+      assertEquals(matching.snapshot().revision, revision);
+      const [{ record, available, acl }] = matching.snapshot().active;
+      assertEquals([record, available, acl?.vaultId], [
+        installed,
+        false,
+        installed.id,
+      ]);
+      assertEquals(acl?.effectiveLevel(GUEST), "view");
+
+      Deno.renameSync(policy, offline);
+      matching.revalidate();
+      assertEquals(matching.snapshot().active, [{
+        record: installed,
+        available: false,
+        acl: null,
+      }]);
+      Deno.mkdirSync(policy);
+      Deno.writeTextFileSync(`${policy}/access.json`, rawAcl(VAULT_A));
+      matching.revalidate();
+      assertEquals(matching.snapshot().active, [{
+        record: installed,
+        available: false,
+        acl: null,
+      }]);
+      matching.close();
+    } finally {
+      Deno.lstatSync = lstat;
+    }
+    Deno.removeSync(alias);
+    Deno.mkdirSync(`${root}/different`);
+    Deno.symlinkSync(`${root}/different`, alias);
+    assertThrows(
+      () => open(root, { ...env, GLOBNOTES_LOCAL_PATH: alias }),
+      VaultRegistryError,
+    );
+  }));
+
 for (
   const phase of ["first import", "late import", "reopening the imported vault"]
 ) {

@@ -7,9 +7,11 @@ export async function renderResponse(
   content: string,
   query: URLSearchParams,
   viewer?: ViewerAuthority,
+  vault?: NonNullable<Parameters<typeof renderMarkdown>[1]>["vault"],
 ): Promise<Response> {
   const html = await renderMarkdown(content, {
     viewer,
+    vault,
     disabled: (query.get("disabled") ?? "").split(",").map((id) => id.trim())
       .filter(Boolean),
     lineNumbers: query.get("lineNumbers") === "true",

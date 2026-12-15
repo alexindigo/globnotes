@@ -20,7 +20,12 @@ import {
 import { readAuthorityState } from "./authority_context.ts";
 import { readRequestJson } from "./request_json.ts";
 import { AccessLoginConflict } from "./access_login_conflict.ts";
-import { deliveryJsonBody, singleIdentityVault } from "./http_policy.ts";
+import {
+  assertReceiptId,
+  deliveryJsonBody,
+  singleIdentityVault,
+  targetNotFound,
+} from "./http_policy.ts";
 
 const json = (body: ReadableStream<Uint8Array>) =>
   new Response(body, {
@@ -187,26 +192,42 @@ export class VaultAccess {
   }
   /** Actor-bound lost-reply status. A demoted actor learns only whether its own
    * update is the current ACL revision, never the grants or another actor's edit. */
-  outcome(principal: Principal, updateId: unknown, signal?: AbortSignal) {
+  outcome(
+    principal: Principal,
+    updateId: unknown,
+    signal?: AbortSignal,
+    requireExactReceipt?: () => boolean,
+  ) {
     if (principal.kind !== "account") throw new AuthenticationError();
     this.authority.sessions.assertCurrent(principal);
+    const exactOnly = requireExactReceipt?.() ?? false;
+    assertReceiptId(updateId, exactOnly, "Invalid outcome request.");
     if (
-      !identity(updateId) ||
       !sameAuthorityVault(
         readAuthorityState((context) => this.authority.currentVault(context)),
         this.vault,
       )
-    ) throw new HttpError(422, "Invalid outcome request.");
+    ) {
+      if (requireExactReceipt) throw targetNotFound();
+      throw new HttpError(422, "Invalid outcome request.");
+    }
     const snapshot = this.vault.acl.capture();
+    const matched = snapshot.value.updateId === updateId &&
+      snapshot.value.updateActorId === principal.accountId;
+    const exact = () => {
+      if (!matched && requireExactReceipt?.()) {
+        throw targetNotFound();
+      }
+    };
+    exact();
     const disclosure = this.authority.vaultDisclosure(
       principal,
       this.vault,
       snapshot,
-      { signal },
+      { signal, exact },
     );
     return disclosure.body(disclosure.prepare(Object.freeze({
-      matched: snapshot.value.updateId === updateId &&
-        snapshot.value.updateActorId === principal.accountId,
+      matched,
       capabilities: this.authority.capabilities(principal, this.vault),
     })));
   }
@@ -238,9 +259,18 @@ export function vaultAccessHandlers(
         workflow.resolve(await principal(request), login, request.signal),
       );
     },
-    async outcome(request: Request, updateId: string) {
+    async outcome(
+      request: Request,
+      updateId: unknown,
+      requireExactReceipt?: () => boolean,
+    ) {
       return json(
-        workflow.outcome(await principal(request), updateId, request.signal),
+        workflow.outcome(
+          await principal(request),
+          updateId,
+          request.signal,
+          requireExactReceipt,
+        ),
       );
     },
   });
@@ -253,10 +283,17 @@ export function identityAuthCheck(
   workflow: VaultAccess,
   principal: (request: Request) => Promise<Principal>,
   status: (request: Request) => Response | Promise<Response>,
+  prepared?: { requireExactReceipt(): boolean },
 ) {
   const ids = new URL(request.url).searchParams.getAll("accessUpdateId");
   if (!ids.length) return status(request);
-  if (ids.length !== 1) throw new HttpError(422, "Invalid outcome request.");
-  singleIdentityVault(workflow.vault)(request);
-  return vaultAccessHandlers(workflow, principal).outcome(request, ids[0]);
+  if (!prepared) {
+    if (ids.length !== 1) throw new HttpError(422, "Invalid outcome request.");
+    singleIdentityVault(workflow.vault)(request);
+  }
+  return vaultAccessHandlers(workflow, principal).outcome(
+    request,
+    ids.length === 1 ? ids[0] : undefined,
+    prepared?.requireExactReceipt,
+  );
 }

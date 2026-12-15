@@ -111,6 +111,13 @@ describe("note attachments", () => {
     await vi.waitFor(() => expect(callback).toHaveBeenCalledExactlyOnceWith(uploaded.url, uploaded.filename));
   });
 
+  it("inserts the Markdown destination while keeping the browser URL on the upload receipt", async () => {
+    const named = { ...uploaded, url: "/prefix/beta/folder/image-1.png", markdownUrl: uploaded.url };
+    const inserted = vi.fn(), f = fixture({ upload: async () => named });
+    expect(await f.postAttachment(file, inserted)).toBe(named);
+    expect(inserted).toHaveBeenCalledExactlyOnceWith(named.markdownUrl, named.filename);
+  });
+
   it("preserves the image hook's synchronous invalid-name boundary", () => {
     const f = fixture(), callback = vi.fn();
     expect(() => f.addImageBlobHook({ name: "bad?.png" }, callback)).toThrow(TypeError);

@@ -3,9 +3,12 @@ export const operation = "readVault";
 
 /** GET /_/api/tags — all indexed tags. Authenticated like the Python route. */
 
-import { state } from "@server/state.ts";
+import type { Context, PathfinderRequest } from "@pathfinder/pathfinder";
+import { routeServices } from "@server/vaults/route_adapters.ts";
 
-export default function (): string[] {
-  if (!state.indexer) return [];
-  return state.indexer.getTags();
+export default function (
+  _request?: PathfinderRequest,
+  context?: Context,
+): string[] {
+  return routeServices(context).indexer?.getTags() ?? [];
 }

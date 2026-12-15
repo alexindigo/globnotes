@@ -5,14 +5,25 @@ export const operation = "mcp";
  * It authenticates like the REST API itself: every MCP call is a POST, so
  * the method-based read-only gate of the auth middleware does not apply. */
 
-import { HttpError, type PathfinderRequest } from "@pathfinder/pathfinder";
+import {
+  type Context,
+  HttpError,
+  type PathfinderRequest,
+} from "@pathfinder/pathfinder";
 import { state } from "@server/state.ts";
+import { preparedMcp, preparedRoutes } from "@server/vaults/routes.ts";
 
-export default function (request: PathfinderRequest): Promise<Response> {
-  if (!state.mcp) throw new HttpError(404, "Not Found");
+export default function (
+  request: PathfinderRequest,
+  context?: Context,
+): Promise<Response> {
+  const mcp = context && preparedRoutes(context)
+    ? preparedMcp(context)
+    : state.mcp;
+  if (!mcp) throw new HttpError(404, "Not Found");
   // The peer address as the HTTP server saw it: the rate limit's client
   // key without authentication.
-  return state.mcp.post(request._raw, {
+  return mcp.post(request._raw, {
     remoteAddress: request.remoteAddr?.hostname,
   });
 }

@@ -9,6 +9,7 @@ import { createNotePreview } from "../notePreview.js";
 import { createIdentityNoteDraftStore } from "../noteDrafts.js";
 import { createNoteSaveOwner } from "../noteSaveOwner.js";
 import { identitySessionKey } from "../appSessionPolicy.js";
+import { directoryFromPath } from "../helpers.js";
 import { TOPICS } from "../bus/index.js";
 import { getNote, deleteNote, updateNote, createNote } from "../api.js";
 
@@ -1211,5 +1212,44 @@ describe("note workflow ownership", () => {
     else { f.context.path = "Latest"; await f.controller.init(); }
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(400); expect(render).not.toHaveBeenCalled();
+  });
+
+  it.each(["folder edit", "save acknowledgement"])("a %s retires the old preview and renders with the new path", async source => {
+    const old = deferred();
+    const destination = "next/P";
+    const render = vi.fn(async path => `<img src="/${directoryFromPath(path)}/pic.png">`)
+      .mockReturnValueOnce(old.promise);
+    const f = fixture({
+      previewFactory: options => createNotePreview({
+        ...options,
+        render: (_getBuffer, isCurrent) => render(options.getPath(), isCurrent),
+      }),
+    });
+    await f.controller.mount();
+    f.enter();
+    f.input("![photo](pic.png)");
+    f.controller.setEditorMode("preview");
+    f.controller.registerEditor(null);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(render.mock.calls.map(([path]) => path)).toEqual(["folder/P"]);
+    const oldIsCurrent = render.mock.calls[0][1];
+    expect(oldIsCurrent()).toBe(true);
+
+    if (source === "folder edit") {
+      f.controller.setFolder("next");
+      f.controller.syncTitle();
+    } else {
+      updateNote.mockResolvedValueOnce({ path: destination, content: "![photo](pic.png)" });
+      expect(await f.controller.saveHandler().completion).toMatchObject({ status: "acknowledged" });
+    }
+    expect(oldIsCurrent()).toBe(false);
+    await vi.advanceTimersByTimeAsync(400);
+    const expectedHtml = '<img src="/next/pic.png">';
+    expect(render.mock.calls.map(([path]) => path)).toEqual(["folder/P", destination]);
+    expect(f.controller.state.previewHtml).toBe(expectedHtml);
+
+    old.resolve('<img src="/folder/pic.png">');
+    await flush();
+    expect(f.controller.state.previewHtml).toBe(expectedHtml);
   });
 });

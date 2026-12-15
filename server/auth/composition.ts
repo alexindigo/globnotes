@@ -134,8 +134,9 @@ export function createIdentityComposition(adapters: {
     project: (
       admission: StatusAdmission,
     ) => ReturnType<typeof projections.status>,
+    requestAuth = auth,
   ) => {
-    const admission = await auth.statusAdmission(request);
+    const admission = await requestAuth.statusAdmission(request);
     const { lease } = admission;
     return jsonResponse(lease, lease.prepare(project(admission)));
   };
@@ -147,14 +148,14 @@ export function createIdentityComposition(adapters: {
     vault,
     subscribe,
     responses: Object.freeze({
-      status: (request: Request) =>
-        projectionResponse(request, projections.status),
-      config: (request: Request) =>
-        projectionResponse(request, projections.config),
-      async catalog(request: Request): Promise<Response> {
-        const principal = await auth.principal(request);
+      status: (request: Request, requestAuth = auth) =>
+        projectionResponse(request, projections.status, requestAuth),
+      config: (request: Request, requestAuth = auth) =>
+        projectionResponse(request, projections.config, requestAuth),
+      async catalog(request: Request, requestAuth = auth): Promise<Response> {
+        const principal = await requestAuth.principal(request);
         const manage = authority.capabilities(principal).canManageVault;
-        const lease = await auth.lease(
+        const lease = await requestAuth.lease(
           request,
           manage ? "manageVault" : "readVault",
         );
@@ -168,11 +169,12 @@ export function createIdentityComposition(adapters: {
         data: PluginDataStore,
         id: string,
         pageId: string,
+        requestAuth = auth,
       ): Promise<Response> {
-        const reader = await auth.readLease(request);
+        const reader = await requestAuth.readLease(request);
         const manage = authority.capabilities(reader.principal).canManageVault;
         const lease = manage
-          ? await auth.lease(request, "manageVault")
+          ? await requestAuth.lease(request, "manageVault")
           : reader;
         const plugins = adapters.plugins();
         if (manage) {
@@ -224,8 +226,11 @@ export function createIdentityComposition(adapters: {
         });
       },
     }),
-    async streamAccess(request: Request): Promise<IdentityStreamAccess> {
-      const lease = await auth.readLease(request);
+    async streamAccess(
+      request: Request,
+      requestAuth = auth,
+    ): Promise<IdentityStreamAccess> {
+      const lease = await requestAuth.readLease(request);
       const canManageVault =
         authority.capabilities(lease.principal).canManageVault;
       lease.assertCurrent();

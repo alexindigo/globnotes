@@ -8,6 +8,16 @@ separate process. It uses the same authentication, write path and plugin guards
 as the web app and the REST API, and grants nothing that the same token doesn't
 already grant there.
 
+## Prepared multi-vault transport
+
+Production remains single-vault. In the prepared multi-vault layout MCP uses
+`P/_/mcp?vault=family`, where `P` is the optional instance prefix. Only the
+sole-`globnotes` layout may omit `vault`. Bind the target in the transport URL,
+not in tool arguments. Target validation does not change host and Origin
+checks, per-client rate limits, or each tool's read/write requirements. An
+unavailable vault returns 503 only to a verified member; hidden and unknown
+targets use the same 404.
+
 ## The endpoint
 
 | # | Item | Value |

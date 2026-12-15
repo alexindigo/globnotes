@@ -20,7 +20,10 @@ import {
 } from "../operation_lease.ts";
 import { pluginId, record } from "./contracts.ts";
 import { assertMayInstallOrUpdate } from "./installation_policy.ts";
-import { installedSource } from "./installed_source.ts";
+import {
+  installedSource,
+  isInstalledSourceFingerprint,
+} from "./installed_source.ts";
 import {
   type InstalledLocation,
   type InstalledPluginInventory,
@@ -32,7 +35,6 @@ export const BUNDLED_PLUGIN_ROOT = path.fromFileUrl(
   new URL("../../plugins", import.meta.url),
 );
 const GENERATIONS = ".catalog-generations";
-const FINGERPRINT = /^[a-f0-9]{64}$/;
 const GENERATION = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 interface CatalogRecord {
@@ -96,8 +98,9 @@ function decode(raw: string | null): CatalogState {
       if (
         Object.keys(input).length !== (depot === undefined ? 4 : 5) ||
         (depot !== undefined && depot !== "instance") || ids.has(id) ||
-        !isPluginSourceId(sourceId) || typeof fingerprint !== "string" ||
-        !FINGERPRINT.test(fingerprint) || typeof generation !== "string" ||
+        !isPluginSourceId(sourceId) ||
+        !isInstalledSourceFingerprint(fingerprint) ||
+        typeof generation !== "string" ||
         !GENERATION.test(generation)
       ) throw new Error("Invalid catalog source");
       ids.add(id);

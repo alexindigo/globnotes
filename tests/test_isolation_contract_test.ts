@@ -554,6 +554,7 @@ const URL_PATH_USES = [
     name: "named HTTP routing and remote-provider URL variables",
     files: [
       "server/main.ts",
+      "server/vaults/routes.ts",
       "tests/remotely_save_providers_test.ts",
       "tests/helpers/remotely_save_remote.ts",
       "tests/helpers/memory_remote.ts",

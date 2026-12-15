@@ -18,6 +18,8 @@
   no longer report a deletion when a rename target cannot be inspected.
 - Prepare shared installed plugin code and per-vault consent, without adding a
   downloader or changing single-vault plugin discovery.
+- Prepare explicit vault targeting and shared HTTP, browser, and MCP URLs
+  without changing single-vault production routing.
 
 ## v3.0.1 (2026-12-03)
 

@@ -148,7 +148,11 @@ export function createNoteController({
   const editorInitialLine = ref(null);
   const editorLine = ref(null);
   const previewHtml = ref("");
-  const preview = previewFactory({ changed: ({ html }) => { previewHtml.value = html; } });
+  const previewPath = computed(() => newPath.value || getContext().path || "");
+  const preview = previewFactory({
+    getPath: () => previewPath.value,
+    changed: ({ html }) => { previewHtml.value = html; },
+  });
   const viewLine = ref(null);
   const unsavedChanges = ref(false);
   const contentRevision = ref(0), pathRevision = ref(0);
@@ -289,6 +293,11 @@ export function createNoteController({
   }
   function schedulePreviewRefresh() {
     preview.schedule({ isActive: () => editorMode.value === "preview", getBuffer: () => editorInitialValue.value });
+  }
+  function refreshPreviewPath() {
+    if (!editMode.value || editorMode.value !== "preview" || editorReadOnly.value) return;
+    preview.cancel();
+    schedulePreviewRefresh();
   }
   function onSourceSelection(line) { if (!editorReadOnly.value) { editorLine.value = line; urlSync.scheduleCaretSync(); } }
 
@@ -704,7 +713,7 @@ export function createNoteController({
   function captureEditorForRemount() { if (editMode.value && editorMode.value === "wysiwyg" && editor) editorInitialValue.value = currentBuffer(); }
   function dispose() {
     lifetime.dispose();
-    stopIdentity(); stopReload();
+    stopIdentity(); stopReload(); stopPreviewPath();
     urlSync.dispose();
     admittedDeparture = null;
     vaultRefreshPending = false;
@@ -736,6 +745,8 @@ export function createNoteController({
     if (pendingSessionDecision) { pendingSessionDecision("cancel"); pendingSessionDecision = null; }
     refreshDirtyState();
   }, { flush: "sync" });
+  // Retire the old path's render before its next promise continuation.
+  const stopPreviewPath = watch(previewPath, refreshPreviewPath, { flush: "sync" });
   const state = readonly(reactive({
     canModify, editorReadOnly, isNewNote, editMode, isSaveChangesModalVisible, isDeleteModalVisible, isDraftModalVisible,
     isNoteNotFound, loadStatus, note, editBasename, editFolder, folderDatalistOptions,

@@ -9,6 +9,7 @@
 import * as path from "@std/path";
 import type { GlobalConfig } from "./config.ts";
 import { brandFields } from "./config/projection.ts";
+import type { vaultUrls } from "../shared/vault_urls.ts";
 
 const DEFAULT_NAME = "globnotes";
 const DEFAULT_ACCENT = "#38BDF8";
@@ -62,13 +63,19 @@ export function brandBlock(config: GlobalConfig): BrandBlock {
 /** The web manifest served at /_/brand/site.webmanifest when the vault
  * has no custom one. A custom icon file wins; otherwise the bundled
  * icons (prefixed with the configured path prefix) are advertised. */
-export function generateWebManifest(config: GlobalConfig): string {
+export function generateWebManifest(
+  config: GlobalConfig,
+  urls?: ReturnType<typeof vaultUrls>,
+): string {
   const prefix = config.pathPrefix;
   const name = config.brandName ?? DEFAULT_NAME;
   const customIcon = listBrandFiles(config.statePath)
     .find((f) => f.startsWith("icon."));
   const icons = customIcon
-    ? [{ src: `${prefix}/_/brand/${customIcon}`, sizes: "any" }]
+    ? [{
+      src: urls?.brand(customIcon) ?? `${prefix}/_/brand/${customIcon}`,
+      sizes: "any",
+    }]
     : BUNDLED_MANIFEST_ICONS.map((icon) => ({
       ...icon,
       src: `${prefix}${icon.src}`,
@@ -76,7 +83,7 @@ export function generateWebManifest(config: GlobalConfig): string {
   return JSON.stringify({
     name,
     short_name: name,
-    start_url: prefix || "/_/",
+    start_url: urls?.note() ?? (prefix || "/_/"),
     display: "standalone",
     background_color: "#0a0e13",
     theme_color: config.brandAccent ?? DEFAULT_ACCENT,

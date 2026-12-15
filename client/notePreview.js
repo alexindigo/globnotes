@@ -2,15 +2,21 @@
 import { renderBuffer } from "./api.js";
 import { renderWithPlugins } from "./noteRendering.js";
 
-// Read the retained buffer after plugin discovery, just like the saved-note
-// render path reads its live preferences when constructing the render request.
-const renderPreview = (getBuffer, isCurrent) => renderWithPlugins(
-  disabled => renderBuffer(getBuffer(), disabled),
-  { isCurrent },
-);
+function renderPreview(getBuffer, isCurrent, getPath) {
+  // Read the retained buffer and its path together after plugin discovery.
+  return renderWithPlugins(disabled => {
+    const buffer = getBuffer(), path = getPath();
+    return path ? renderBuffer(buffer, disabled, path) : renderBuffer(buffer, disabled);
+  }, { isCurrent });
+}
 
 /** Debounced render of the unsaved buffer. Vue glue consumes snapshots only. */
-export function createNotePreview({ render = renderPreview, delay = 400, changed = () => {} } = {}) {
+export function createNotePreview({
+  getPath = () => "",
+  render = (getBuffer, isCurrent) => renderPreview(getBuffer, isCurrent, getPath),
+  delay = 400,
+  changed = () => {},
+} = {}) {
   let timer = null;
   let html = "";
   let disposed = false;

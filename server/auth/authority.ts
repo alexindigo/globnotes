@@ -132,6 +132,19 @@ export class InstanceAuthority {
       }
     }
   }
+  /** The result proves visibility only; never use it as a data/effect lease. */
+  vaultVisibility(principal: Principal, acl: AclRepository) {
+    this.lifetime.assertCurrent();
+    return withAuthorityContext(undefined, (context) => {
+      this.#principal(principal, context);
+      if (principal.kind === "account" && principal.passwordChangeRequired) {
+        return "none";
+      }
+      const visibility = acl.visibility(principal, context);
+      this.lifetime.assertCurrent();
+      return visibility;
+    });
+  }
   instanceGuard(
     principal: Principal,
     operation: InstanceOperation,

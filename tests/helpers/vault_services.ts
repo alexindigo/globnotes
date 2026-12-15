@@ -14,7 +14,8 @@ import {
   recoveryForRoot,
 } from "./account_preparation.ts";
 import type { FixtureScope } from "./fixture_scope.ts";
-import { identityAccount } from "./identity.ts";
+import { ACCOUNT_A, identityAccount } from "./identity.ts";
+import { fixturePasswordHash } from "./fixture_password.ts";
 
 export function vaultServicesFixture(
   root: string,
@@ -24,6 +25,7 @@ export function vaultServicesFixture(
   pluginSources?: Parameters<
     typeof createVaultServiceRegistry
   >[1]["pluginSources"],
+  options?: { routableAccounts: true },
 ) {
   const env = {
     GLOBNOTES__VAULTS_BASEPATH: root,
@@ -36,7 +38,32 @@ export function vaultServicesFixture(
   const instancePath = instanceMetadataPath(root, config.metadata.path);
   const accounts = new AccountRepository(instancePath);
   scope.defer(() => accounts.retireCredentials());
-  importFixtureAccount(accounts, identityAccount());
+  if (options?.routableAccounts) {
+    importFixtureAccount(
+      accounts,
+      identityAccount({
+        id: ACCOUNT_A,
+        passwordHash: fixturePasswordHash("route-password"),
+      }),
+    );
+    importFixtureAccount(
+      accounts,
+      identityAccount({
+        id: "00000000-0000-4000-8000-000000000073",
+        login: "recipient",
+        passwordHash: fixturePasswordHash("temporary-password"),
+        passwordChangeRequired: true,
+      }),
+    );
+    importFixtureAccount(
+      accounts,
+      identityAccount({
+        id: "00000000-0000-4000-8000-000000000074",
+        login: "bob",
+        passwordHash: fixturePasswordHash("other-password"),
+      }),
+    );
+  } else importFixtureAccount(accounts, identityAccount());
   const signing = new SessionRepository(instancePath);
   signing.initialize();
   const sessions = new InstanceSessions(accounts, signing, {

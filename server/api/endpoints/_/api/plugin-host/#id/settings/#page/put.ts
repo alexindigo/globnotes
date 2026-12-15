@@ -4,8 +4,7 @@ import type { Context, PathfinderRequest } from "@pathfinder/pathfinder";
 
 import { HttpError } from "@pathfinder/pathfinder";
 import { PluginContractError } from "@server/plugins/contracts.ts";
-import { state } from "@server/state.ts";
-import { settingsWriteGuard } from "@server/auth/middleware.ts";
+import { routeAuth, routeServices } from "@server/vaults/route_adapters.ts";
 import { deliverAdmissionRefusals } from "@server/auth/admission_refusal.ts";
 import { readRequestObject } from "@server/auth/request_json.ts";
 import { committedWithPrivateJson } from "@server/auth/http_policy.ts";
@@ -14,8 +13,9 @@ import { committedWithPrivateJson } from "@server/auth/http_policy.ts";
  * revision checking; committed values notify the owning plugin. */
 export default deliverAdmissionRefusals(
   async (request: PathfinderRequest, context?: Context) => {
-    const guard = await settingsWriteGuard(request._raw);
-    const catalog = await state.plugins!.catalog();
+    const { plugins, pluginData } = routeServices(context);
+    const guard = await routeAuth(context).settingsWriteGuard(request._raw);
+    const catalog = await plugins!.catalog();
     const plugin = catalog.plugins.find((p) =>
       p.id === String(request.params.id)
     );
@@ -23,7 +23,7 @@ export default deliverAdmissionRefusals(
       p.id === String(request.params.page)
     );
     if (!page) throw new HttpError(404, "Not Found");
-    const lease = state.pluginData!.forPlugin(String(request.params.id))
+    const lease = pluginData!.forPlugin(String(request.params.id))
       .settingsLease(plugin!.pages);
     const body = (await readRequestObject(request.body)) as {
       values?: unknown;
@@ -32,7 +32,7 @@ export default deliverAdmissionRefusals(
     };
     try {
       lease.assertCurrent();
-      const owner = state.pluginData!.forPlugin(
+      const owner = pluginData!.forPlugin(
         String(request.params.id),
         () => {
           lease.assertCurrent();

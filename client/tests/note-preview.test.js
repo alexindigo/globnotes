@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../api.js", () => ({ getPlugins: vi.fn(), renderBuffer: vi.fn() }));
 vi.mock("../pluginSettings.js", () => ({ disabledPluginIds: vi.fn() }));
+const transport = vi.hoisted(() => vi.fn());
+vi.mock("axios", async importOriginal => {
+  const { default: axios } = await importOriginal();
+  return { default: { create: options => axios.create({ ...options, adapter: transport }) } };
+});
 
 import { getPlugins, renderBuffer } from "../api.js";
 import { disabledPluginIds } from "../pluginSettings.js";
@@ -82,6 +87,30 @@ describe("unsaved note preview", () => {
     expect(disabledPluginIds).toHaveBeenCalledWith([{ id: "off" }]);
     expect(renderBuffer).toHaveBeenCalledExactlyOnceWith("latest retained buffer", ["off"]);
     expect(changed).toHaveBeenCalledExactlyOnceWith({ html: "<p>rendered</p>" });
+  });
+
+  it("reads the current note path when the retained buffer is sent", async () => {
+    const pending = deferred();
+    getPlugins.mockReturnValue(pending.promise);
+    let path = "old/note";
+    const preview = createNotePreview({ getPath: () => path });
+    preview.schedule({ isActive: () => true, getBuffer: () => "![photo](photo.png)" });
+    await vi.advanceTimersByTimeAsync(400);
+    path = "folder/note";
+    pending.resolve([{ id: "off" }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(renderBuffer).toHaveBeenCalledExactlyOnceWith("![photo](photo.png)", ["off"], "folder/note");
+  });
+
+  it("sends a non-empty note path in the buffer render query and omits an empty one", async () => {
+    const { renderBuffer: postBuffer } = await vi.importActual("../api.js");
+    transport.mockResolvedValue({ status: 200, data: "<p>rendered</p>" });
+    await postBuffer("buffer", ["off"], "folder/note");
+    await postBuffer("untitled", []);
+    expect(transport.mock.calls.map(([config]) => [config.method, config.url, config.params])).toEqual([
+      ["post", "render", { disabled: "off", path: "folder/note" }],
+      ["post", "render", {}],
+    ]);
   });
 
   it.each(["plugins", "render"])("keeps the existing preview error HTML on %s failure", async phase => {

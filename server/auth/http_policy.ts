@@ -13,17 +13,34 @@ import type { createInstanceAuth } from "./middleware.ts";
 import { StoredConfigConflict } from "../config/file_store.ts";
 import { IdentityRecoveryError } from "./bootstrap.ts";
 import { IdentityTransactionUnavailable } from "./transaction_outcome.ts";
-import { CredentialInputError, IdentityStateError } from "./records.ts";
+import {
+  CredentialInputError,
+  identity,
+  IdentityStateError,
+} from "./records.ts";
 import { AuthenticationError } from "./sessions.ts";
+
+export const targetNotFound = () =>
+  new HttpError(404, "Not Found", { "Cache-Control": "no-store" });
+
+/** Only callers with live vault visibility get receipt validation details. */
+export function assertReceiptId(
+  input: unknown,
+  exactOnly: boolean,
+  detail: string,
+): asserts input is string {
+  if (identity(input)) return;
+  throw exactOnly ? targetNotFound() : new HttpError(422, detail);
+}
 
 /** Prepared owners issue response bodies; only translate their safe failures. */
 export function identityHttp<
-  Input,
+  Args extends unknown[],
   Output extends Response | Promise<Response>,
->(handle: (input: Input) => Output) {
-  return async (input: Input): Promise<Response> => {
+>(handle: (...args: Args) => Output) {
+  return async (...args: Args): Promise<Response> => {
     try {
-      return await handle(input);
+      return await handle(...args);
     } catch (error) {
       if (error instanceof AuthenticationError) {
         return new AdmissionRefusal("credentials_refused").response();
@@ -214,6 +231,7 @@ export function singleIdentityVault(vault: AuthorityVault) {
 export function protectVaultResponse(
   lease: HttpLease,
   response: Response,
+  noStore = false,
 ): Response {
   const body = response.body;
   const init = {
@@ -221,6 +239,7 @@ export function protectVaultResponse(
     statusText: response.statusText,
     headers: new Headers(response.headers),
   };
+  if (noStore) init.headers.set("cache-control", "no-store");
   lease.assertCurrent();
   return new Response(body ? lease.stream(body) : null, init);
 }

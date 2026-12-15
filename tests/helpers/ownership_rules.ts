@@ -441,6 +441,8 @@ export const ADOPTION_OWNERSHIP: OwnershipRules = {
       "tests/identity_totp_upgrade_test.ts",
     ],
     [IDENTITY_HELPER]: [
+      "tests/helpers/vault_routing.ts",
+      "tests/vault_http_target_test.ts",
       "tests/vault_registry_test.ts",
       "tests/helpers/vault_services.ts",
       "tests/vault_services_test.ts",

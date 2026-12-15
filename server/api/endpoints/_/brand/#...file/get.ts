@@ -11,19 +11,28 @@ export const operation = "public";
 import * as path from "@std/path";
 import { brandDirPath, generateWebManifest } from "@server/brand.ts";
 import { guessType } from "@server/files/mimetypes.ts";
-import { HttpError, type PathfinderRequest } from "@pathfinder/pathfinder";
-import { state } from "@server/state.ts";
+import {
+  type Context,
+  HttpError,
+  type PathfinderRequest,
+} from "@pathfinder/pathfinder";
+import { routeServices } from "@server/vaults/route_adapters.ts";
+
+export const vaultTarget = "brand";
 
 const MANIFEST_NAME = "site.webmanifest";
 
 export default function (
   request: PathfinderRequest<{ file: string }>,
+  context?: Context,
 ): Response {
   const rel = request.params.file;
   if (!rel || rel.includes("..")) {
     throw new HttpError(404, "Not Found");
   }
-  const dir = brandDirPath(state.config.statePath);
+  const { config } = routeServices(context);
+  const bound = context?.state.vaultRequest;
+  const dir = brandDirPath(config.statePath);
   const resolved = path.resolve(dir, rel);
   if (resolved !== dir && !resolved.startsWith(dir + path.SEPARATOR)) {
     throw new HttpError(404, "Not Found");
@@ -31,10 +40,20 @@ export default function (
 
   let body: Uint8Array;
   try {
+    if (
+      bound &&
+      !Deno.realPathSync(resolved).startsWith(
+        path.join(Deno.realPathSync(config.statePath), "brand") +
+          path.SEPARATOR,
+      )
+    ) {
+      throw new HttpError(404, "Not Found");
+    }
     body = Deno.readFileSync(resolved);
-  } catch {
+  } catch (error) {
+    if (bound && !(error instanceof Deno.errors.NotFound)) throw error;
     if (rel === MANIFEST_NAME) {
-      return new Response(generateWebManifest(state.config), {
+      return new Response(generateWebManifest(config, bound?.urls), {
         headers: { "content-type": "application/manifest+json" },
       });
     }

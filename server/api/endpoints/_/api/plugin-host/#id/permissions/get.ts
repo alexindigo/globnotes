@@ -2,12 +2,15 @@
 export const operation = "manageVault";
 import type { PathfinderRequest } from "@pathfinder/pathfinder";
 import { PluginContractError } from "@server/plugins/contracts.ts";
-import { state } from "@server/state.ts";
+import type { Context } from "@pathfinder/pathfinder";
+import { routeServices } from "@server/vaults/route_adapters.ts";
 
 /** Worker-free metadata, including disabled/failed/settings-less plugins. */
-export default async function (request: PathfinderRequest) {
+export default async function (request: PathfinderRequest, context?: Context) {
   try {
-    return await state.pluginNetwork!.view(String(request.params.id));
+    return await routeServices(context).pluginNetwork!.view(
+      String(request.params.id),
+    );
   } catch (error) {
     if (error instanceof PluginContractError) {
       return Response.json({ detail: error.message, code: error.code }, {

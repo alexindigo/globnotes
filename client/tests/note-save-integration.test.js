@@ -89,6 +89,7 @@ beforeEach(async () => {
     { path: "/", name: "home", component: { template: "<p>Home</p>" } },
     { path: "/_/new", name: "new", component: NoteView },
     { path: "/_/login", name: "login", component: { template: "<p>Login</p>" } },
+    { path: "/_/search", name: "search", component: { template: "<p>Search</p>" } },
     { path: "/:path(.*)", name: "note", component: NoteView, props: true },
   ] });
   await holder.router.push("/NoteA"); await holder.router.isReady();
@@ -532,6 +533,8 @@ describe("foreground FIFO through the real Note", () => {
     expect(pending[0].args[2]).toBe("preview work");
   });
   it.each(["success", "failure"])("Preview renders the retained buffer's %s at the real Note surface", async outcome => {
+    await holder.router.push("/folder/NoteA"); await flushPromises();
+    window.history.replaceState(null, "", "/folder/NoteA");
     await enter(); await content("unsaved preview consumer");
     if (outcome === "failure") renderBuffer.mockRejectedValueOnce(Error("preview unavailable"));
     vi.useFakeTimers();
@@ -541,7 +544,7 @@ describe("foreground FIFO through the real Note", () => {
       await vi.advanceTimersByTimeAsync(399);
       expect(renderBuffer).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1); await flushPromises();
-      expect(renderBuffer).toHaveBeenCalledExactlyOnceWith("unsaved preview consumer", []);
+      expect(renderBuffer).toHaveBeenCalledExactlyOnceWith("unsaved preview consumer", [], "folder/NoteA");
       expect(document.querySelector(".preview-buffer").textContent).toBe(outcome === "success"
         ? "unsaved preview consumer" : "Preview render failed.");
     } finally { vi.useRealTimers(); }

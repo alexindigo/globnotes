@@ -23,8 +23,11 @@ export interface FolderPage extends FolderLevel {
 
 /** Throws the storage errors of FileSystemNotes.listLevel
  * (InvalidPathError, NoteNotFoundError). */
-export function folderLevel(dirPath = ""): FolderLevel {
-  const { folders, notes } = folderPage(dirPath);
+export function folderLevel(
+  dirPath = "",
+  vault = state as Pick<ServerState, "notes" | "indexer">,
+): FolderLevel {
+  const { folders, notes } = folderPage(dirPath, 0, undefined, vault);
   return { folders, notes };
 }
 

@@ -8,12 +8,13 @@ import {
   committedJson,
   committedWithPrivateJson,
 } from "../../auth/http_policy.ts";
-import { settingsWriteGuard } from "../../auth/middleware.ts";
 import { AdmissionRefusal } from "../../auth/admission_refusal.ts";
 import { processClock } from "../../observed_time.ts";
 import { PluginContractError } from "../../plugins/contracts.ts";
 import { OperationError, toOperationResponse } from "../../plugins/errors.ts";
 import { state } from "../../state.ts";
+import { routeAuth, routeServices } from "../../vaults/route_adapters.ts";
+import { preparedRoutes, requireVaultRequest } from "../../vaults/routes.ts";
 import { PeerRevisionConflict } from "./peers.ts";
 import type { DriverSupervisor } from "./supervisor.ts";
 
@@ -34,13 +35,17 @@ export async function driverControl(
   context?: Context,
 ): Promise<Response> {
   try {
-    const guard = await settingsWriteGuard(request._raw);
-    const owner = state.drivers;
+    const guard = await routeAuth(context).settingsWriteGuard(request._raw);
+    const owner = routeServices(context).drivers;
+    const bound = context && preparedRoutes(context)
+      ? requireVaultRequest(context)
+      : null;
     if (!owner) throw new HttpError(503, "Sync is unavailable");
     const body = await readBody(request._raw);
     const outcome = await effect(owner, body, () => {
       guard();
-      if (state.drivers !== owner) throw new PeerRevisionConflict();
+      if (bound) bound.assertBound();
+      else if (state.drivers !== owner) throw new PeerRevisionConflict();
     });
     const init = { headers: { "cache-control": "no-store" } };
     return "revision" in outcome && "secrets" in outcome

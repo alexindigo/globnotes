@@ -26,6 +26,7 @@ import type {
   IdentityTransaction,
 } from "./transaction.ts";
 import { IdentityTransactionUnavailable } from "./transaction_outcome.ts";
+import { assertReceiptId, targetNotFound } from "./http_policy.ts";
 
 type Terminal = ReturnType<
   AccountRepository["capture"]
@@ -366,11 +367,13 @@ export class AccountProvisioning {
     principal: Principal,
     operationId: unknown,
     signal?: AbortSignal,
+    requireExactReceipt?: () => boolean,
   ) {
     const { body, settled } = await this.#review(
       principal,
       operationId,
       signal,
+      requireExactReceipt,
     );
     const headers = new Headers({
       "content-type": "application/json",
@@ -384,14 +387,14 @@ export class AccountProvisioning {
     principal: Principal,
     operationId: unknown,
     signal?: AbortSignal,
+    requireExactReceipt?: () => boolean,
   ) {
     const { sessions } = this.access.authority;
     if (principal.kind !== "account" || principal.passwordChangeRequired) {
       throw new HttpError(401, "Sign in required.");
     }
-    if (!identity(operationId)) {
-      throw new HttpError(422, "Invalid operation identity.");
-    }
+    const exactOnly = requireExactReceipt?.() ?? false;
+    assertReceiptId(operationId, exactOnly, "Invalid operation identity.");
     sessions.assertCurrent(principal);
     let operation = this.#operation(operationId);
     if (
@@ -418,6 +421,14 @@ export class AccountProvisioning {
         settled: true,
       };
     }
+    const settled = operation.state === "failed" &&
+      this.#owns(principal, operation.receipt);
+    const exact = () => {
+      if (!settled && requireExactReceipt?.()) {
+        throw targetNotFound();
+      }
+    };
+    exact();
     const snapshot = sessions.accounts.capture();
     const body = this.#disclose(
       principal,
@@ -427,14 +438,14 @@ export class AccountProvisioning {
       }),
       signal,
       () => {
+        exact();
         this.#transaction.assertReady();
         sessions.accounts.assertUnchanged(snapshot);
       },
     );
     return {
       body,
-      settled: operation.state === "failed" &&
-        this.#owns(principal, operation.receipt),
+      settled,
     };
   }
   #acknowledge(

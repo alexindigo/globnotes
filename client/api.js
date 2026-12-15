@@ -247,9 +247,10 @@ export async function getRenderedHtml(
 
 /** Render an unsaved markdown buffer through the full pipeline (plugins
  * active, disabled switches honored) — the Preview tab's data source. */
-export async function renderBuffer(markdown, disabled = []) {
+export async function renderBuffer(markdown, disabled = [], notePath = "") {
   const params = {};
   if (disabled.length) params.disabled = disabled.join(",");
+  if (notePath) params.path = notePath;
   const response = await api.post("render", markdown, {
     params,
     headers: { "content-type": "text/markdown" },

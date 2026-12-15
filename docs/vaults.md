@@ -23,6 +23,43 @@ Programs on the server that can write to vault folders are trusted. The layout
 checks are path-based and compare physical directory identities where
 available.
 
+## Prepared routing contract
+
+Exactly one active registration named `globnotes` gives root note URLs such
+as `P/soup`. All other layouts use named URLs such as `P/family/soup`, with
+`P/` reserved for the vault picker. `P` is the optional instance prefix, matched
+by complete path segments. Hidden and unavailable registrations count toward
+layout. Internal note paths are still vault-relative. No redirect is inferred
+for an old root note link when the layout changes.
+
+App pages stay under `P/_/`, with the named target in `?vault=family` where
+needed. Known app pages return a neutral shell on refresh; unknown API or
+static URLs do not. Note shells and raw files use the target's read authority.
+Range retains the existing whole-file response. Prepared asset HEAD requests
+use the same admission and status as GET, with no body.
+
+Target APIs use `P/_/api/...`, never `P/family/_/api/...`. They require one
+valid `vault` query value, except that sole `globnotes` can omit it. Missing
+required or malformed targets return 400. Unknown vaults, callers without
+access and unverifiable ACLs return the same 404. A verified member gets a
+safe 503 when the vault cannot serve requests. A readable relocated ACL can
+establish this outcome even if the notes mount is missing.
+
+Sign-in, setup, the caller's own account, health and untargeted config/status
+are instance operations. The prepared `GET P/_/api/vaults` handler reports
+`layout` (mode and revision), visible `vaults` (ID, name, status and caller
+capabilities), and `canCreateVault`. It rechecks visibility and availability
+when the body is read, not just at admission. There is no total registration
+count or filesystem path in that response. Brand and browser plugin assets
+remain under `P/_/brand/` and `P/_/plugins/`; browser plugin modules still
+require View and an exact installed-code fingerprint (`v`) for the source
+enabled in the target vault.
+
+The list handler is not yet discovered in production. Account create-and-add
+and receipt review accept explicit target inputs on the prepared path. The
+instance journal binding and its two-vault durability proof remain in later
+steps. See also [MCP](mcp.md#prepared-multi-vault-transport).
+
 ## Service bundles (preparatory)
 
 The registry's service owner opens at most one bundle per registered vault ID.

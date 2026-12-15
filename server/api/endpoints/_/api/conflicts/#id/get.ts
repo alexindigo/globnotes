@@ -2,14 +2,19 @@
 export const operation = "readVault";
 import { HttpError, type PathfinderRequest } from "@pathfinder/pathfinder";
 import { readConflict } from "@server/hub/conflicts.ts";
-import { state } from "@server/state.ts";
+import type { Context } from "@pathfinder/pathfinder";
+import { routeServices } from "@server/vaults/route_adapters.ts";
 
-export default function (request: PathfinderRequest<{ id: string }>) {
-  if (!state.hub) throw new HttpError(503, "Conflicts unavailable");
+export default function (
+  request: PathfinderRequest<{ id: string }>,
+  context?: Context,
+) {
+  const { hub, config } = routeServices(context);
+  if (!hub) throw new HttpError(503, "Conflicts unavailable");
   return Response.json(
     readConflict({
-      hub: state.hub,
-      stateRoot: Deno.realPathSync(state.config.statePath),
+      hub,
+      stateRoot: Deno.realPathSync(config.statePath),
     }, request.params.id),
     { headers: { "cache-control": "no-store" } },
   );

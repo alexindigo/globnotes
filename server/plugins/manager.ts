@@ -550,9 +550,18 @@ export class PluginManager {
   getClientModule(id: string): string | null {
     return this.getModule(id, "editor");
   }
-  getModule(id: string, role: "editor" | "application"): string | null {
-    const manifest = this.orderedManifests().find((m) => m.id === id);
-    if (!manifest) return null;
+  getModule(
+    id: string,
+    role: "editor" | "application",
+    fingerprint?: string,
+  ): string | null {
+    const source = this.orderedSources().find((entry) => entry.id === id);
+    if (
+      !source ||
+      fingerprint !== undefined &&
+        this.browserSource(source.fingerprint).sourceGeneration !== fingerprint
+    ) return null;
+    const { manifest } = source;
     const name = role === "editor"
       ? manifest.hasClient ? manifest.clientEntry : undefined
       : manifest.runtime.client;
@@ -652,9 +661,12 @@ export class PluginManager {
     };
   }
   private orderedManifests(): PluginManifest[] {
+    return this.orderedSources().map(({ manifest }) => manifest);
+  }
+  private orderedSources() {
     return this.enabledSources(
       this.policyInventory(this.policy.selection()),
-    ).map(({ manifest }) => manifest);
+    );
   }
   private enabledSources(
     plugins: readonly (InstalledPlugin & { enabled: boolean })[],

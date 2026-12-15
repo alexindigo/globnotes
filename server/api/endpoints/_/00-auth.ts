@@ -25,20 +25,32 @@ import {
   isAdmissionRefusalResponse,
 } from "@server/auth/admission_refusal.ts";
 import { logger } from "@server/logger.ts";
+import { preparedRoutes } from "@server/vaults/routes.ts";
 
 declare module "@pathfinder/pathfinder" {
   interface Meta {
     operation?: HttpOperation;
+    vaultTarget?:
+      | "brand"
+      | "optional"
+      | "accessReceipt"
+      | "provisioningReceipt";
   }
 }
 
-export function createIdentityAuthMiddleware(auth: InstanceAuth): Middleware {
+export function createIdentityAuthMiddleware(
+  auth: InstanceAuth,
+  operation?: HttpOperation,
+): Middleware {
   const policy = createHttpPolicy(auth);
   return async (request, context) => {
     if (context.miss !== undefined) return;
     let lease: HttpLease | null;
     try {
-      lease = await policy.admit(request._raw, context.meta.operation);
+      lease = await policy.admit(
+        request._raw,
+        operation ?? context.meta.operation,
+      );
     } catch (error) {
       if (error instanceof AdmissionRefusal) return error.response();
       throw error;
@@ -51,7 +63,11 @@ export function createIdentityAuthMiddleware(auth: InstanceAuth): Middleware {
         isAdmissionRefusalResponse(response._raw)
       ) return;
       try {
-        return protectVaultResponse(lease, response._raw);
+        return protectVaultResponse(
+          lease,
+          response._raw,
+          !!context.state.vaultRequest,
+        );
       } catch (error) {
         if (error instanceof OperationError) {
           return replacePrivateResponse(
@@ -85,5 +101,36 @@ export function createIdentityAuthMiddleware(auth: InstanceAuth): Middleware {
 
 export default (async (request, context) => {
   if (context.miss !== undefined) return; // 404/405 stay public
-  return await createIdentityAuthMiddleware(activeAuth())(request, context);
+  const routes = preparedRoutes(context);
+  if (!routes) {
+    return await createIdentityAuthMiddleware(activeAuth())(request, context);
+  }
+  const operation = context.meta.operation;
+  const kind = context.meta.vaultTarget;
+  let selected = routes.auth;
+  let override: HttpOperation | undefined;
+  try {
+    const isReceipt = kind === "provisioningReceipt" ||
+      kind === "accessReceipt" && request.query.has("accessUpdateId");
+    const required = operation === "readVault" || operation === "editNotes" ||
+      operation === "manageVault" || kind === "brand" || isReceipt;
+    if (required || kind === "optional" || kind === "accessReceipt") {
+      const name = routes.targetName(request._raw, required);
+      if (name) {
+        const bound = await routes.bind(request._raw, name, {
+          receipt: isReceipt,
+        });
+        context.state.vaultRequest = bound;
+        selected = bound.auth;
+        if (kind === "brand") override = "readVault";
+      }
+    }
+  } catch (error) {
+    if (error instanceof AdmissionRefusal) return error.response();
+    throw error;
+  }
+  return await createIdentityAuthMiddleware(selected, override)(
+    request,
+    context,
+  );
 }) satisfies Middleware;

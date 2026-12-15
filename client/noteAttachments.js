@@ -31,7 +31,10 @@ export function createNoteAttachments({
       channels: {
         fact: { deliver: value => publishFact(TOPICS.FILE_UPLOAD, value) },
         notify: { deliver: notify },
-        insert: { prepare: data => ({ value: { url: data.url, filename: data.filename } }), deliver: data => inserted?.(data.url, data.filename) },
+        insert: {
+          prepare: data => ({ value: { destination: data.markdownUrl ?? data.url, filename: data.filename } }),
+          deliver: ({ destination, filename }) => inserted?.(destination, filename),
+        },
         failed: {
           prepare: error => ({ value: { error, mapped: noteAttachmentError(error) } }),
           deliver({ error, mapped }) { if (mapped) notify({ ...mapped, severity: "error" }); else failed(error); },
@@ -52,7 +55,7 @@ export function createNoteAttachments({
   }
 
   function addImageBlobHook(file, callback) {
-    // The callback inserts the canonical uploaded URL/name into the editor.
+    // The callback inserts the upload's Markdown destination and name.
     // Retain the hook's existing return behavior and validation boundary.
     const pending = postAttachment(file, callback);
     if (pending === undefined) throw new TypeError("Invalid image attachment.");

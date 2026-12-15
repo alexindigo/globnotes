@@ -14,18 +14,21 @@ import {
   HttpError,
   type PathfinderRequest,
 } from "@pathfinder/pathfinder";
-import { state } from "@server/state.ts";
-import { noteMutationLease } from "@server/auth/middleware.ts";
+import {
+  routeAuth,
+  routeNoteOperations,
+} from "@server/vaults/route_adapters.ts";
 import { deliverAdmissionRefusals } from "@server/auth/admission_refusal.ts";
 import { committedWithPrivateJson } from "@server/auth/http_policy.ts";
 
 export default deliverAdmissionRefusals(
   async (request: PathfinderRequest<{ path: string }>, context?: Context) => {
     try {
-      const lease = await noteMutationLease(request._raw);
+      const operations = routeNoteOperations(context);
+      const lease = await routeAuth(context).noteMutationLease(request._raw);
       const data = await readNoteUpdate(request.body);
       const fileRefs = request.query.get("file_refs") ?? "none";
-      const note = await state.operations!.updateNote(
+      const note = await operations!.updateNote(
         request.params.path,
         data,
         fileRefs,

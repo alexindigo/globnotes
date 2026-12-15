@@ -219,6 +219,27 @@ export class AclRepository {
       principal,
     );
   }
+  /** Consult live policy without requiring an open notes bundle. Unknown
+   * visibility is not an absent ACL or a known None grant. */
+  visibility(
+    principal: Principal,
+    context: AuthorityReadContext,
+  ): AccessLevel | null {
+    assertAuthorityContext(context);
+    this.#assertOwner();
+    try {
+      const snapshot = this.capture();
+      this.assertUnchanged(snapshot);
+      return this.#effectiveLevel(
+        snapshot.value,
+        this.declaredAdmin.accountId,
+        principal,
+      );
+    } catch {
+      // Failed policy reads cannot establish visibility or disclose the vault.
+      return null;
+    }
+  }
   #effectiveLevel(
     value: AclState,
     adminId: string | null,

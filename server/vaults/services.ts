@@ -558,7 +558,7 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
     status(id: string) {
       const entry = registeredEntry(id);
       if (!entry) return null;
-      const bundle = bundles.get(id)?.bundle;
+      const bundle = entry.available ? bundles.get(id)?.bundle : undefined;
       if (bundle) {
         return { state: bundle.active() ? "active" : "open" } as const;
       }
@@ -567,6 +567,12 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
       return reason
         ? { state: "unavailable", reason } as const
         : { state: "registered" } as const;
+    },
+    /** Lookup only: HTTP admission never opens an unavailable target. */
+    activeBundle(id: string): VaultServices | undefined {
+      if (closing || !registeredEntry(id)?.available) return undefined;
+      const bundle = bundles.get(id)?.bundle;
+      return bundle?.active() ? bundle : undefined;
     },
     closeVault,
     close() {

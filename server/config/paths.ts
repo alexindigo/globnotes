@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { join, resolve } from "@std/path";
+import { isVaultName } from "../../shared/vault_urls.ts";
+export { isVaultName } from "../../shared/vault_urls.ts";
 
 /** No filesystem inspection, creation, discovery or relocation. */
 export function instanceMetadataPath(base: string, metadata: string): string {
@@ -22,8 +24,6 @@ export function vaultConfigPath(
 ): string {
   return join(vaultMetadataPath(notes, metadata, name), "config.toml");
 }
-export const isVaultName = (name: string): boolean =>
-  /^[a-z][a-z0-9_]*$/.test(name) && name !== "_";
 export function escapeVaultName(name: string): string {
   if (!isVaultName(name)) {
     throw new Error(`Invalid or reserved vault name: ${name}`);

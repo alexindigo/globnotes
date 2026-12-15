@@ -4,10 +4,21 @@ export const operation = "mcp";
 /** GET /_/mcp — stateless MCP has no sessions or server-initiated streams:
  * 405 with `Allow: POST` (server/mcp/endpoint.ts). */
 
-import { HttpError, type PathfinderRequest } from "@pathfinder/pathfinder";
+import {
+  type Context,
+  HttpError,
+  type PathfinderRequest,
+} from "@pathfinder/pathfinder";
 import { state } from "@server/state.ts";
+import { preparedMcp, preparedRoutes } from "@server/vaults/routes.ts";
 
-export default function (request: PathfinderRequest): Response {
-  if (!state.mcp) throw new HttpError(404, "Not Found");
-  return state.mcp.notAllowed(request._raw);
+export default function (
+  request: PathfinderRequest,
+  context?: Context,
+): Response {
+  const mcp = context && preparedRoutes(context)
+    ? preparedMcp(context)
+    : state.mcp;
+  if (!mcp) throw new HttpError(404, "Not Found");
+  return mcp.notAllowed(request._raw);
 }

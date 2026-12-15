@@ -373,7 +373,8 @@ export function openVaultRegistry(options: {
       record.metadata.configured === binding.metadata.configured
     );
     let acl: AclRepository | null = null;
-    if (notes.readable && aclBefore) {
+    // Relocated policy can establish visibility without a readable notes mount.
+    if (aclBefore && (notes.readable || (metadata && stateRoot.readable))) {
       // The first observed directory supersedes a fresh ACL's missing-root
       // capture. Once bound, the repository must keep its exact file witness.
       if (
@@ -529,30 +530,18 @@ export function openVaultRegistry(options: {
     savedRoot: RootBinding,
     prepared: ReturnType<typeof observeRoot>,
   ): boolean {
-    const current = observeRoot(savedRoot.configured);
-    if (!current.binding || !matchesSavedBinding(current, savedRoot)) {
-      return false;
-    }
-    if (!prepared.identity) {
-      // A vault need not have a metadata directory yet. Accept only the same
-      // observed absence, without dropping a present root or adopting another.
-      return prepared.binding !== null && current.identity === null &&
-        JSON.stringify(current.binding) === JSON.stringify(prepared.binding);
-    }
-    return current.readable &&
-      matchingDirectory(current.identity, prepared.identity);
-  }
-
-  function availableAtInstall(
-    record: VaultRecord,
-    candidate: ReturnType<typeof prepareRecord>,
-  ): boolean {
-    if (!candidate.available) return false;
     try {
-      // The fresh observation can withdraw availability, but only the directory
-      // bindings that the candidate layout validated may use its prepared ACL.
-      return rootMatchesAtInstall(record.notes, candidate.notesWitness) &&
-        rootMatchesAtInstall(record.metadata, candidate.metadataWitness);
+      const current = observeRoot(savedRoot.configured);
+      if (!current.binding || !matchesSavedBinding(current, savedRoot)) {
+        return false;
+      }
+      if (!prepared.identity) {
+        // Accept only the same observed absence for a new metadata directory.
+        return prepared.binding !== null && current.identity === null &&
+          JSON.stringify(current.binding) === JSON.stringify(prepared.binding);
+      }
+      return current.readable &&
+        matchingDirectory(current.identity, prepared.identity);
     } catch (error) {
       if (error instanceof ConfigBindingError) return false;
       throw error;
@@ -717,11 +706,20 @@ export function openVaultRegistry(options: {
       active = Object.freeze(next.vaults.flatMap((record) => {
         const candidate = candidates.get(record.name);
         if (!candidate) return [];
-        const available = availableAtInstall(record, candidate);
+        // A fresh observation can withdraw a prepared ACL. Only a readable,
+        // witnessed relocated directory can keep it without the notes root.
+        const acl = candidate.acl &&
+            rootMatchesAtInstall(record.metadata, candidate.metadataWitness)
+          ? candidate.acl
+          : null;
+        const available = candidate.available && acl !== null &&
+          rootMatchesAtInstall(record.notes, candidate.notesWitness);
         return [Object.freeze({
           record,
           available,
-          acl: available ? candidate.acl : null,
+          acl: available || (metadata && candidate.metadataWitness.readable)
+            ? acl
+            : null,
         })];
       }));
     } catch (cause) {

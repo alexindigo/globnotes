@@ -1,20 +1,27 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 export const operation = "editNotes";
 import { HttpError, type PathfinderRequest } from "@pathfinder/pathfinder";
-import { noteMutationLease } from "@server/auth/middleware.ts";
+import type { Context } from "@pathfinder/pathfinder";
+import {
+  routeAuth,
+  routeNoteOperations,
+} from "@server/vaults/route_adapters.ts";
 import { committedJson } from "@server/auth/http_policy.ts";
 import { AdmissionRefusal } from "@server/auth/admission_refusal.ts";
 import { readRequestJson } from "@server/auth/request_json.ts";
 import { ConflictStaleError } from "@server/hub/conflicts.ts";
 import { OperationError, toOperationResponse } from "@server/plugins/errors.ts";
-import { state } from "@server/state.ts";
 
-export default async function (request: PathfinderRequest<{ id: string }>) {
+export default async function (
+  request: PathfinderRequest<{ id: string }>,
+  context?: Context,
+) {
+  const operations = routeNoteOperations(context);
   try {
-    const lease = await noteMutationLease(request._raw);
+    const lease = await routeAuth(context).noteMutationLease(request._raw);
     const body = await readRequestJson(request.body);
     return committedJson(
-      await state.operations!.resolveConflict(request.params.id, body, {
+      await operations!.resolveConflict(request.params.id, body, {
         origin: "api",
         lease,
       }),

@@ -8,6 +8,10 @@ import { type ManifestSource, pluginCodePath } from "./manifest.ts";
 export const sourceDigest = (value: string | Uint8Array): string =>
   createHash("sha256").update(value).digest("hex");
 
+export function isInstalledSourceFingerprint(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+}
+
 export interface InstalledSource extends ManifestSource {
   root: string;
   fingerprint: string;

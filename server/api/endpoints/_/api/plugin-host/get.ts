@@ -2,10 +2,11 @@
 export const operation = "readVault";
 
 import type { PathfinderRequest } from "@pathfinder/pathfinder";
-import { state } from "@server/state.ts";
+import type { Context } from "@pathfinder/pathfinder";
+import { routeAuth, routeComposition } from "@server/vaults/route_adapters.ts";
 
 /** GET /_/api/plugin-host — authoritative catalog: revision, runtime
  * status, capabilities, commands, pages and framework blocking annotations.
  * Private plugin data is never included. */
-export default (request: PathfinderRequest) =>
-  state.identity!.composition.responses.catalog(request._raw);
+export default (request: PathfinderRequest, context?: Context) =>
+  routeComposition(context).responses.catalog(request._raw, routeAuth(context));

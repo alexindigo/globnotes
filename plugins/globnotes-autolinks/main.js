@@ -35,7 +35,7 @@ export async function parseNode(node, ctx) {
   let changed = false;
 
   if (out.includes("[[")) {
-    const prefix = await ctx.pathPrefix();
+    const prefix = node.links ? node.links.noteRoot.slice(0, -1) : await ctx.pathPrefix();
     const paths = await ctx.listPaths();
     // Collect matches first (replace callbacks can't await), resolve each
     // target, then splice the replacements in.
@@ -66,13 +66,13 @@ export async function parseNode(node, ctx) {
       const unresolved = !paths.includes(decodeURIComponent(
         resolved.replace(/^\//, "").replaceAll("%2F", "/"),
       )) && !paths.includes(decodeURIComponent(resolved.replace(/^\//, "")));
-      if (unresolved) {
+      if (unresolved || node.links) {
         const esc = (s) =>
           s.replaceAll("&", "&amp;").replaceAll('"', "&quot;")
             .replaceAll("<", "&lt;");
         replacements.set(
           m[0],
-          `<a href="${esc(url)}" class="unresolved">${
+          `<a href="${esc(url)}"${unresolved ? ' class="unresolved"' : ""}>${
             esc(alias || targetPart)
           }</a>`,
         );
@@ -90,7 +90,7 @@ export async function parseNode(node, ctx) {
   }
 
   if (/(?:^|\s)#[a-zA-Z0-9_-]+(?=\s|$)/.test(out)) {
-    const prefix = await ctx.pathPrefix();
+    const search = node.links?.search ?? `${await ctx.pathPrefix()}/_/search`;
     const esc = (s) =>
       s.replaceAll("&", "&amp;").replaceAll('"', "&quot;")
         .replaceAll("<", "&lt;");
@@ -99,7 +99,7 @@ export async function parseNode(node, ctx) {
       (m, pre, tag) => {
         changed = true;
         const url =
-          `${prefix}/_/search?term=${encodeURIComponent(tag)}&sortBy=path`;
+          `${search}${search.includes("?") ? "&" : "?"}term=${encodeURIComponent(tag)}&sortBy=path`;
         return `${pre}<a href="${esc(url)}" class="tag-link">${esc(tag)}</a>`;
       },
     );

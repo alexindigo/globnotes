@@ -14,10 +14,22 @@ import * as path from "@std/path";
 import { file_not_found, invalid_file_path } from "./api_messages.ts";
 import { FileNotFoundError, ValueError } from "./files/file_serving.ts";
 import { guessType } from "./files/mimetypes.ts";
-import { HttpError, type PathfinderRequest } from "@pathfinder/pathfinder";
-import type { InstanceAuth } from "./auth/http_policy.ts";
+import {
+  type Context,
+  HttpError,
+  type PathfinderRequest,
+} from "@pathfinder/pathfinder";
+import {
+  type InstanceAuth,
+  protectPrivateResponse,
+} from "./auth/http_policy.ts";
 import type { FileServing } from "./files/file_serving.ts";
 import { servedFileResponse } from "./files/response.ts";
+import {
+  preparedRoutes,
+  targetNotFound,
+  type VaultRoutes,
+} from "./vaults/routes.ts";
 
 // cwd-relative, same as the Python server's "client/dist/index.html".
 const DIST_DIR = path.resolve("client", "dist");
@@ -32,6 +44,13 @@ export function serveIndex(): Response {
     // Client not built yet (dev checkout) — nothing honest to serve.
     throw new HttpError(404, "Not Found");
   }
+}
+
+export function serveAppShell(
+  _request?: PathfinderRequest,
+  context?: Context,
+): Response {
+  return preparedRoutes(context)?.shell() ?? serveIndex();
 }
 
 /** Serve one built client asset (Python: the /_/ StaticFiles mount). */
@@ -74,11 +93,17 @@ function negotiated(response: Response): Response {
   return response;
 }
 
-export async function catchAll(request: PathfinderRequest, adapters: {
+type CatchAllAdapters = {
   auth: InstanceAuth;
   files: FileServing;
   shell?: () => Response;
-}): Promise<Response> {
+  noStore?: boolean;
+};
+
+export async function catchAll(
+  request: PathfinderRequest,
+  adapters: CatchAllAdapters,
+): Promise<Response> {
   // Static client assets live under /_/ before anything vault-space.
   if (request.path === "/_" || request.path.startsWith("/_/")) {
     const rel = request.path === "/_" ? "" : request.path.slice(3);
@@ -108,13 +133,23 @@ export async function catchAll(request: PathfinderRequest, adapters: {
   if (isDocumentNavigation(request.headers)) {
     return negotiated((adapters.shell ?? serveIndex)());
   }
+  return await serveVaultFile(request, vaultPath, adapters);
+}
+
+async function serveVaultFile(
+  request: PathfinderRequest,
+  vaultPath: string,
+  adapters: CatchAllAdapters,
+) {
   const lease = await adapters.auth.readLease(request._raw);
   try {
-    return negotiated(servedFileResponse(
+    const response = servedFileResponse(
       adapters.files.get(vaultPath, lease.assertCurrent),
       request._raw,
       lease,
-    ));
+    );
+    if (adapters.noStore) response.headers.set("cache-control", "no-store");
+    return negotiated(response);
   } catch (error) {
     if (error instanceof FileNotFoundError) {
       throw new HttpError(404, file_not_found);
@@ -124,6 +159,40 @@ export async function catchAll(request: PathfinderRequest, adapters: {
     }
     throw error;
   }
+}
+
+/** Uses the same admitted file response as the original direct adapter. */
+export async function vaultCatchAll(
+  request: PathfinderRequest,
+  routes: VaultRoutes,
+) {
+  const target = routes.locate(request._raw);
+  if (target.kind === "app") {
+    // Known pages are discovered endpoints. An API miss is never an SPA page.
+    const local = target.path.slice(3);
+    if (
+      !local || local.includes("..") ||
+      /^(?:api|mcp|brand|plugins)(?:\/|$)/.test(local)
+    ) throw targetNotFound();
+    return serveStatic(local);
+  }
+  if (target.kind === "picker") return negotiated(routes.shell());
+  if (target.kind !== "vault" || target.path.split("/", 1)[0] === "_") {
+    throw targetNotFound();
+  }
+  const { auth, bundle } = await routes.bind(request._raw, target.name);
+  if (isDocumentNavigation(request.headers) || target.path === "") {
+    const lease = await auth.readLease(request._raw);
+    lease.assertCurrent();
+    const response = await protectPrivateResponse(lease, routes.shell());
+    response.headers.set("cache-control", "no-store");
+    return negotiated(response);
+  }
+  return await serveVaultFile(request, target.path, {
+    auth,
+    files: bundle.files,
+    noStore: true,
+  });
 }
 
 export function createIdentityCatchAll(

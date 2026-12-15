@@ -3,11 +3,9 @@
 // dedicated read surfaces, not arbitrary Worker callbacks, admit View.
 export const operation = "editNotes";
 import { HttpError, type PathfinderRequest } from "@pathfinder/pathfinder";
-import { state } from "@server/state.ts";
-import {
-  activeAuth,
-  type createInstanceAuth,
-} from "@server/auth/middleware.ts";
+import type { Context } from "@pathfinder/pathfinder";
+import { routeAuth, routeServices } from "@server/vaults/route_adapters.ts";
+import { type createInstanceAuth } from "@server/auth/middleware.ts";
 import type { PluginRuntime } from "@server/plugins/runtime.ts";
 import { deliverAdmissionRefusals } from "@server/auth/admission_refusal.ts";
 import { outcomeWithPrivateJson } from "@server/auth/http_policy.ts";
@@ -63,8 +61,8 @@ export function createIdentityPluginCommand(
 
 /** POST /_/api/plugin-host/<id>/commands/<command> — invoke a registered
  * server command; the result is the command's actual return value. */
-export default function (request: PathfinderRequest) {
-  const runtime = state.plugins?.runtime;
+export default function (request: PathfinderRequest, context?: Context) {
+  const runtime = routeServices(context).plugins?.runtime;
   if (!runtime) throw new HttpError(404, "Not Found");
-  return createIdentityPluginCommand(activeAuth(), runtime)(request);
+  return createIdentityPluginCommand(routeAuth(context), runtime)(request);
 }
