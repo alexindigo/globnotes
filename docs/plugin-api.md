@@ -808,6 +808,13 @@ or `{settings:{page:"page-id",key:"folder-field"}}` referencing the owning plugi
 declared folder/effective value. Empty adds no grant, never cwd; roots do not grant
 `/`, siblings or ungranted missing ancestors. Raw Worker write/env/run stays denied.
 
+Mediated read/write grants and auxiliary filesystem grants may cover the owning
+vault or an external folder such as `/srv/note-backups`. An external grant cannot
+enter a separate registered vault, including an inactive vault or one registered
+after the plugin started. A parent vault can still access notes within its own
+tree, including nested vault notes; a nested vault cannot reach the rest of
+its parent tree. Reserved metadata is always excluded.
+
 The server-only completion facade is distinct from deferred action acceptance:
 
 ```ts

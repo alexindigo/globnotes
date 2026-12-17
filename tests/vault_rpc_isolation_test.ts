@@ -3,21 +3,146 @@ import {
   assert,
   assertEquals,
   assertNotEquals,
+  assertRejects,
   assertThrows,
 } from "@std/assert";
 import { DatabaseSync } from "node:sqlite";
 import { FileNotFoundError } from "../server/files/file_serving.ts";
 import { isReadableNotePath } from "../server/helpers.ts";
+import { captureDirectoryIdentity } from "../server/hub/reserved_roots.ts";
+import {
+  classifyWriteTarget,
+  readGrantCovers,
+} from "../server/plugins/lifecycle.ts";
+import { readManifest } from "../server/plugins/manifest.ts";
+import { renderPluginRpc, servicePluginRpc } from "../server/plugins/rpc.ts";
 import type { VaultServices } from "../server/vaults/services.ts";
 import { createUuid } from "../shared/uuid.ts";
 import { identityFixture, VAULT_A, VAULT_B } from "./helpers/identity.ts";
 import { driverDeclaration, minimalDriver } from "./helpers/driver_fixture.ts";
 import { pluginReady } from "./helpers/plugin_ready.ts";
+import { withPluginFixture } from "./helpers/plugin_fixture.ts";
+import { fixtureGate } from "./helpers/fixture_coordination.ts";
 import { vaultServicesFixture } from "./helpers/vault_services.ts";
 import { done, pending, waitUntil } from "./helpers/wait.ts";
 
 const plugin = "same-plugin";
 const hiddenPlugin = "hidden-plugin";
+
+Deno.test("cross-vault denial: mediated grants, service RPC and render RPC reject foreign targets before a read", () =>
+  withPluginFixture(async ({ root, vault, statePath, install }, scope) => {
+    const foreign = `${root}/foreign`;
+    Deno.mkdirSync(foreign);
+    const target = `${foreign}/missing.txt`;
+    const manifest = readManifest(
+      await install("foreign-policy", {}, {
+        "main.js": "export const fixture = true;",
+      }),
+    );
+    manifest.capabilities.read = ["vault", foreign];
+    manifest.capabilities.write = ["vault", foreign];
+    const identity = captureDirectoryIdentity(foreign);
+    const foreignVaultRoots = () => [identity];
+    const deps = { vaultPath: vault, statePath, foreignVaultRoots };
+    const message = "path is outside the plugin's declared read grants";
+    const render = renderPluginRpc({ ...deps, mediatedRender: true });
+    const service = servicePluginRpc({ ...deps, actions: () => null });
+    const retire = fixtureGate(scope);
+    const authority = {
+      role: "service" as const,
+      pre: false,
+      generation: "foreign-policy",
+      generationRetired: retire.promise,
+      current: () => true,
+      generationCurrent: () => true,
+      release: Promise.resolve({ status: "settled" as const }),
+    };
+    try {
+      const failures = await Promise.allSettled([
+        assertRejects(
+          () => render(manifest, "readFile", [target]),
+          Error,
+          message,
+        ),
+        assertRejects(
+          () => service(manifest, "files.read", [target], authority),
+          Error,
+          message,
+        ),
+      ]);
+      assertEquals(
+        [
+          failures[0].status,
+          failures[1].status,
+          readGrantCovers(
+            manifest,
+            vault,
+            statePath,
+            target,
+            foreignVaultRoots,
+          ),
+        ],
+        ["fulfilled", "fulfilled", false],
+      );
+      assertThrows(
+        () =>
+          classifyWriteTarget(
+            manifest,
+            vault,
+            statePath,
+            target,
+            foreignVaultRoots,
+          ),
+        Error,
+        "path is outside the plugin's declared grants",
+      );
+    } finally {
+      retire.resolve();
+      await retire.promise;
+    }
+  }));
+
+Deno.test("render RPC allows a nested note to its parent vault and keeps parent siblings and nested metadata private", () =>
+  withPluginFixture(async ({ vault, statePath, install }) => {
+    const child = `${vault}/child`;
+    Deno.mkdirSync(`${child}/.globnotes`, { recursive: true });
+    Deno.writeTextFileSync(`${child}/note.md`, "nested note");
+    const manifest = readManifest(
+      await install("nested-policy", {}, {
+        "main.js": "export const fixture = true;",
+      }),
+    );
+    manifest.capabilities.read = ["vault", vault];
+    const parentRoot = captureDirectoryIdentity(vault);
+    const childRoot = captureDirectoryIdentity(child);
+    const parent = renderPluginRpc({
+      vaultPath: vault,
+      statePath,
+      mediatedRender: true,
+      foreignVaultRoots: () => [childRoot],
+    });
+    const nested = renderPluginRpc({
+      vaultPath: child,
+      statePath: `${child}/.globnotes`,
+      mediatedRender: true,
+      foreignVaultRoots: () => [parentRoot],
+    });
+    const result = await parent(manifest, "readFile", [`${child}/note.md`]) as {
+      body: Uint8Array;
+    };
+    assertEquals(new TextDecoder().decode(result.body), "nested note");
+    const message = "path is outside the plugin's declared read grants";
+    await assertRejects(
+      () => parent(manifest, "readFile", [`${child}/.globnotes/missing`]),
+      Error,
+      message,
+    );
+    await assertRejects(
+      () => nested(manifest, "readFile", [`${vault}/sibling.md`]),
+      Error,
+      message,
+    );
+  }));
 
 function seedVault(root: string, name: string) {
   const folder = `${root}/${name}`;

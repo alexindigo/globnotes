@@ -9,7 +9,11 @@ import type { FileSystemNotes } from "../notes/file_system.ts";
 import type { FileServing } from "../files/file_serving.ts";
 import type { PluginActions } from "./actions.ts";
 import type { RpcAuthority } from "./host.ts";
-import { readGrantCovers, resolveGrantedPath } from "./lifecycle.ts";
+import {
+  type ForeignVaultRoots,
+  resolveReadGrant,
+  snapshotForeignVaultRoots,
+} from "./lifecycle.ts";
 import { ReservedRoots } from "../hub/reserved_roots.ts";
 import type { PluginManifest } from "./manifest.ts";
 import { readExternalFileBytes } from "../hub/effects.ts";
@@ -108,6 +112,7 @@ interface ReadRpcDeps {
   vaultPath: string;
   statePath: string;
   reservedRoots?: ReservedRoots;
+  foreignVaultRoots?: ForeignVaultRoots;
   reads?: PluginReads;
   mediatedRender?: boolean;
   managedFs?(): VaultFs;
@@ -129,18 +134,22 @@ function projectedRead(
   args: unknown[],
   role: "render" | "service",
 ): unknown {
-  const covers = (target: string) =>
-    readGrantCovers(
+  const foreignVaultRoots = snapshotForeignVaultRoots(deps.foreignVaultRoots);
+  const resolve = (target: string) =>
+    resolveReadGrant(
       manifest,
       deps.vaultPath,
       deps.reservedRoots ?? deps.statePath,
       target,
+      foreignVaultRoots,
     );
-  const eligible = (note: string) => covers(note + ".md");
+  const eligible = (note: string) => resolve(note + ".md") !== null;
   const check = (target: string) => {
-    if (!covers(target)) {
+    const resolved = resolve(target);
+    if (resolved === null) {
       throw new Error("path is outside the plugin's declared read grants");
     }
+    return resolved;
   };
   const reads = () => {
     if (!deps.reads) throw new Error("Vault read adapters are unavailable");
@@ -158,17 +167,12 @@ function projectedRead(
       return reads().notes.getPaths().filter(eligible);
     case "readFile":
     case "files.read": {
-      check(args[0] as string);
+      const requested = args[0] as string;
+      const resolved = check(requested);
       if (
         role === "service" ||
-        (deps.mediatedRender && isAbsolute(args[0] as string))
+        (deps.mediatedRender && isAbsolute(requested))
       ) {
-        const requested = args[0] as string;
-        const resolved = resolveGrantedPath(
-          deps.vaultPath,
-          requested,
-          manifest.capabilities.read,
-        );
         const fs = deps.managedFs!();
         assertNoVaultGrantSymlinks(
           fs.root.configured,
@@ -275,6 +279,7 @@ export function servicePluginRpc(
             method,
             args,
             authority.current,
+            deps.foreignVaultRoots,
           );
         if (authority.disclose && authority.prepareDisclosure) {
           authority.disclose(authority.prepareDisclosure(prepare));

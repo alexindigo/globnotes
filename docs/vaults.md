@@ -29,6 +29,12 @@ supported. Vault reads and writes refuse symlinks below that root. The shared
 and search additionally exclude dot-prefixed paths and the top-level `_`
 namespace. The plugin auxiliary filesystem applies its own grant and link policy.
 
+Plugin grants allow files in the owning vault and explicitly granted external
+folders outside the other registered vaults. Other vaults' notes roots are
+protected even when inactive or newly registered. A parent vault's grants can
+still cover notes inside a nested vault, while the nested vault's external
+grants cannot reach the rest of the parent. Metadata remains reserved.
+
 ## Prepared browser context
 
 The visible vault list and server layout are separate from the accepted route.

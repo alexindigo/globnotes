@@ -96,6 +96,7 @@ export interface PluginManagerOptions {
   catalog?: PluginCatalogReader;
   persistence?: PersistenceAdapters;
   reservedRoots?: RuntimeAdapters["reservedRoots"];
+  foreignVaultRoots?: RuntimeAdapters["foreignVaultRoots"];
   /** Evaluated at pool start/respawn: all worker roles get write:false
    * while setup is pending or the vault is read-only. */
   renderWritable?: () => boolean;
@@ -147,6 +148,7 @@ export class PluginManager {
       vaultPath: this.vaultPath,
       statePath: this.statePath,
       reservedRoots: options.reservedRoots,
+      foreignVaultRoots: options.foreignVaultRoots,
     });
     this.workerCount = workerCount ?? settings.renderWorkers;
     this.options = options;
@@ -640,6 +642,7 @@ export class PluginManager {
       statePath: this.statePath,
       reads,
       reservedRoots: this.options.reservedRoots,
+      foreignVaultRoots: this.options.foreignVaultRoots,
       mediatedRender: !!this.options.catalog,
     });
   }

@@ -87,6 +87,47 @@ export function matchesDirectoryIdentity(
     info.dev === identity.dev && info.ino === identity.ino;
 }
 
+/** Foreign notes roots are independent of reserved metadata. Callers with a
+ * resolved binding can supply both canonical paths and its node observations. */
+export function isForeignVaultTarget(
+  ownNotesRoot: string,
+  foreignVaultRoots: readonly DirectoryIdentity[],
+  absoluteTarget: string,
+  observedNodes?: readonly ObservedNode[],
+  canonicalTarget?: string,
+): boolean {
+  if (!foreignVaultRoots.length) return false;
+  const absolute = path.resolve(absoluteTarget);
+  const target = canonicalTarget ?? realpathLoose(absolute);
+  const own = canonicalTarget === undefined
+    ? realpathLoose(path.resolve(ownNotesRoot))
+    : ownNotesRoot;
+  if (within(own, target)) return false;
+  if (
+    foreignVaultRoots.some((root) =>
+      within(root.canonical, target) || within(root.configured, absolute)
+    )
+  ) return true;
+  const matches = (node: FileIdentity) =>
+    foreignVaultRoots.some((root) => matchesDirectoryIdentity(node, root));
+  if (observedNodes) {
+    return observedNodes.some((node) =>
+      matches(node) ||
+      foreignVaultRoots.some((root) =>
+        within(root.configured, node.path) || within(root.canonical, node.path)
+      )
+    );
+  }
+  for (let current = target;; current = path.dirname(current)) {
+    try {
+      if (matches(Deno.lstatSync(current))) return true;
+    } catch (error) {
+      if (!missingRoute(error)) throw error;
+    }
+    if (current === path.dirname(current)) return false;
+  }
+}
+
 type ReservedDirectory = DirectoryIdentity & { readonly refreshOnUse: boolean };
 
 export class ReservedRoots {

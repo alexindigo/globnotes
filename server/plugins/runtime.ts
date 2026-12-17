@@ -22,7 +22,11 @@ import { changesAuthority, followPluginChanges } from "./changes.ts";
 import { MetadataWatches } from "../metadata/service.ts";
 import { CHANGES_API_VERSION } from "./change_contract.ts";
 import type { DisplacementOffer, Versioning } from "../hub/versioning.ts";
-import { type PluginInvalidationDomain, readGrantCovers } from "./lifecycle.ts";
+import {
+  type ForeignVaultRoots,
+  type PluginInvalidationDomain,
+  readGrantCovers,
+} from "./lifecycle.ts";
 import { PluginHost, type RpcAuthority, type WorkLane } from "./host.ts";
 import { processClock } from "../observed_time.ts";
 import type { ServiceJobs } from "./service_jobs.ts";
@@ -74,6 +78,7 @@ export interface RuntimeAdapters {
   vaultPath: string;
   statePath: string;
   reservedRoots?: ReservedRoots;
+  foreignVaultRoots?: ForeignVaultRoots;
   operational(): boolean;
   writable(): boolean;
   commit<T>(effect: () => Promise<T>): Promise<T>;
@@ -349,7 +354,11 @@ export class PluginRuntime implements Versioning {
       }
       if (manifest.changes) {
         if (!this.adapters.hub) throw new Error("changes feed is unavailable");
-        changesAuthority(manifest, this.adapters.hub);
+        changesAuthority(
+          manifest,
+          this.adapters.hub,
+          this.adapters.foreignVaultRoots,
+        );
       }
       const host: PluginHost = new PluginHost(
         manifest,
@@ -564,6 +573,7 @@ export class PluginRuntime implements Versioning {
       if (this.adapters.metadata) {
         entry.metadata = new MetadataWatches({
           projection: this.adapters.metadata,
+          foreignVaultRoots: this.adapters.foreignVaultRoots,
           manifest,
           host,
           current: () =>
@@ -583,6 +593,7 @@ export class PluginRuntime implements Versioning {
         entry.changes = followPluginChanges({
           manifest,
           hub: this.adapters.hub!,
+          foreignVaultRoots: this.adapters.foreignVaultRoots,
           host,
           current: () =>
             currentActivation() && entry.host === host &&
@@ -1114,6 +1125,7 @@ export class PluginRuntime implements Versioning {
         this.adapters.reservedRoots ?? this.adapters.hub?.reserved ??
           this.adapters.statePath,
         path,
+        this.adapters.foreignVaultRoots,
       );
   }
   /** Post-commit admission only. Each host owns a bounded FIFO and its ordinary

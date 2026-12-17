@@ -5,8 +5,10 @@ import * as path from "@std/path";
 import { type StorageEffect, VaultEffects } from "../hub/effects.ts";
 import { HubGate } from "../hub/gate.ts";
 import {
+  type DirectoryIdentity,
   hasReservedRequestedSegment,
   hasReservedSegment,
+  isForeignVaultTarget,
   ReservedRoots,
 } from "../hub/reserved_roots.ts";
 import {
@@ -34,6 +36,7 @@ export interface AuxiliaryFsAdapters {
   vaultPath: string;
   statePath: string;
   reservedRoots?: ReservedRoots;
+  foreignVaultRoots?: () => readonly DirectoryIdentity[];
   operational(): boolean;
   writable(): boolean;
   settings(manifest: PluginManifest): FsSettingsLease;
@@ -424,8 +427,9 @@ export class AuxiliaryFilesystem {
     }
     const rooted = (target: string) =>
       path.isAbsolute(target) ? target : vault.canonical + "/" + target;
-    const grants = (kind: "read" | "write"): (GrantBinding | null)[] =>
-      (manifest.capabilities.filesystem?.[kind] ?? []).map(
+    const grants = (kind: "read" | "write"): (GrantBinding | null)[] => {
+      const foreign = this.adapters.foreignVaultRoots?.() ?? [];
+      return (manifest.capabilities.filesystem?.[kind] ?? []).map(
         (grant: FilesystemGrant) => {
           let value: string;
           if (typeof grant === "string") {
@@ -447,6 +451,13 @@ export class AuxiliaryFilesystem {
               configured,
               root.canonical,
               observedNodes(root),
+            ) ||
+            isForeignVaultTarget(
+              vault.canonical,
+              foreign,
+              configured,
+              observedNodes(root),
+              root.canonical,
             )
           ) return null;
           if (root.invalidTraversal || root.canonical === "/") {
@@ -455,6 +466,7 @@ export class AuxiliaryFilesystem {
           return { configured, root };
         },
       );
+    };
     let roots: (GrantBinding | null)[];
     try {
       roots = grants(mutating ? "write" : "read");
@@ -471,7 +483,9 @@ export class AuxiliaryFilesystem {
         hasReservedSegment(target, this.adapters.vaultPath) ||
         hasReservedSegment(target, vault.canonical)
       ) throw new FsError("fs_denied");
-      const binding = resolveBinding(rooted(target));
+      const absolute = rooted(target);
+      const binding = resolveBinding(absolute);
+      const nodes = observedNodes(binding);
       const candidates = roots.flatMap((grant, index) =>
         grant ? [{ ...grant, index }] : []
       )
@@ -502,8 +516,15 @@ export class AuxiliaryFilesystem {
         ) ||
         this.#reserved.isReservedAbsolute(
           binding.canonical,
-          observedNodes(binding),
+          nodes,
           vault.canonical,
+        ) ||
+        isForeignVaultTarget(
+          vault.canonical,
+          this.adapters.foreignVaultRoots?.() ?? [],
+          absolute,
+          nodes,
+          binding.canonical,
         )
       ) {
         throw new FsError("fs_denied");

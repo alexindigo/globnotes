@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Block plugin filesystem grants from entering other registered vaults while
+  preserving access to external backup folders and the owning vault's tree.
 - Keep vault and instance metadata out of sync, recursive watches, plugin
   grants, and note reference rewrites, including nested `.globnotes` folders.
   A `.globnotes` folder above a vault or a plugin's granted root does not by

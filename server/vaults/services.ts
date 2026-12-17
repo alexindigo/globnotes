@@ -33,7 +33,11 @@ import {
 } from "../plugins/catalog.ts";
 import { PluginDataStore } from "../plugins/data.ts";
 import { PluginEndpoints } from "../plugins/endpoints.ts";
-import { AsyncLock, type PluginLifecycle } from "../plugins/lifecycle.ts";
+import {
+  AsyncLock,
+  type ForeignVaultRoots,
+  type PluginLifecycle,
+} from "../plugins/lifecycle.ts";
 import { PluginManager } from "../plugins/manager.ts";
 import { type PluginReads, servicePluginRpc } from "../plugins/rpc.ts";
 import { Fts5Indexer, type IndexerAdapters } from "../search/fts5.ts";
@@ -42,6 +46,7 @@ import type { VaultRegistry } from "./registry.ts";
 /** Shared single-vault and registry preflight. No work or store writes here. */
 export function prepareVaultServices(config: GlobalConfig, options: {
   reservedRoots?: ReservedRoots;
+  foreignVaultRoots?: ForeignVaultRoots;
   protectedRoots?: () => readonly string[];
   catalog?: PluginCatalogReader;
   pathPrefix?: () => string;
@@ -54,6 +59,7 @@ export function prepareVaultServices(config: GlobalConfig, options: {
       stateRoots: [statePath, config.resolved.instancePath],
     }),
     protectedRoots,
+    foreignVaultRoots,
     index,
     pathPrefix = () => config.pathPrefix,
   } = options;
@@ -79,6 +85,7 @@ export function prepareVaultServices(config: GlobalConfig, options: {
     statePath,
     {
       reservedRoots,
+      foreignVaultRoots,
       admitted: () => phase === "active",
       catalog: options.catalog,
       renderWritable: () => phase === "active" && !!lifecycle?.writable(),
@@ -145,6 +152,7 @@ export function prepareVaultServices(config: GlobalConfig, options: {
         vaultPath,
         statePath,
         reservedRoots,
+        foreignVaultRoots,
       });
       const pluginData = new PluginDataStore(statePath, {
         commit,
@@ -160,6 +168,7 @@ export function prepareVaultServices(config: GlobalConfig, options: {
         vaultPath,
         statePath,
         reservedRoots,
+        foreignVaultRoots,
         operational: () => policy.operational(),
         writable: () => policy.writable(),
         settings: (manifest) =>
@@ -185,11 +194,17 @@ export function prepareVaultServices(config: GlobalConfig, options: {
         hub,
         metadata,
         reservedRoots,
+        foreignVaultRoots,
         operational: () => policy.operational(),
         writable: () => policy.writable(),
         commit,
         sanitizeFact: (manifest, fact) =>
-          policy.applyReadGrants(manifest, fact as never, reservedRoots),
+          policy.applyReadGrants(
+            manifest,
+            fact as never,
+            reservedRoots,
+            foreignVaultRoots,
+          ),
         changed: (domain) => policy.notifyInvalidation(domain),
         rpc: servicePluginRpc({
           vaultPath,
@@ -199,6 +214,7 @@ export function prepareVaultServices(config: GlobalConfig, options: {
           metadata,
           reads,
           reservedRoots,
+          foreignVaultRoots,
         }),
       });
       custody.defer(() => plugins.close());
@@ -455,6 +471,7 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
         });
         const prepared = prepareVaultServices(resolved, {
           reservedRoots: registry.reservedRoots(),
+          foreignVaultRoots: () => registry.foreignVaultRoots(id),
           protectedRoots: () => registry.protectedRoots(id),
           catalog: pluginCatalog.reader,
           index,

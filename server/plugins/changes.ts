@@ -3,7 +3,11 @@ import { createHash } from "node:crypto";
 import { LogFollower } from "../hub/follower.ts";
 import type { VaultHub } from "../hub/hub.ts";
 import type { PluginManifest } from "./manifest.ts";
-import { readGrantCovers, resolveGrantedPath } from "./lifecycle.ts";
+import {
+  type ForeignVaultRoots,
+  readGrantCovers,
+  resolveGrantedPath,
+} from "./lifecycle.ts";
 import { PluginContractError } from "./contracts.ts";
 import type { PluginHost } from "./host.ts";
 import type { FollowerStatus } from "../hub/follower.ts";
@@ -12,8 +16,17 @@ import type { FollowerStatus } from "../hub/follower.ts";
 export function changesAuthority(
   manifest: PluginManifest,
   hub: VaultHub,
+  foreignVaultRoots?: ForeignVaultRoots,
 ): string {
-  if (!readGrantCovers(manifest, hub.root, hub.reserved, hub.root)) {
+  if (
+    !readGrantCovers(
+      manifest,
+      hub.root,
+      hub.reserved,
+      hub.root,
+      foreignVaultRoots,
+    )
+  ) {
     throw new PluginContractError(
       403,
       "changes_read_grant_required",
@@ -35,6 +48,7 @@ export function followPluginChanges(options: {
   manifest: PluginManifest;
   hub: VaultHub;
   host: PluginHost;
+  foreignVaultRoots?: ForeignVaultRoots;
   current(): boolean;
   changed(status: FollowerStatus): void;
 }): LogFollower {
@@ -49,7 +63,7 @@ export function followPluginChanges(options: {
   return new LogFollower({
     hub,
     get authorityKey() {
-      return changesAuthority(manifest, hub);
+      return changesAuthority(manifest, hub, options.foreignVaultRoots);
     },
     cursor: {
       load: () => hub.store.pluginCursor(manifest.id),

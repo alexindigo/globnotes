@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { createHash } from "node:crypto";
-import { readGrantCovers, resolveGrantedPath } from "../plugins/lifecycle.ts";
+import {
+  type ForeignVaultRoots,
+  readGrantCovers,
+  resolveGrantedPath,
+  snapshotForeignVaultRoots,
+} from "../plugins/lifecycle.ts";
 import type { PluginManifest } from "../plugins/manifest.ts";
 import type { PluginHost } from "../plugins/host.ts";
 import { type ObservedClock, processClock } from "../observed_time.ts";
@@ -20,9 +25,11 @@ export function metadataRead(
   method: string,
   args: unknown[],
   current: () => boolean,
+  foreignVaultRoots?: ForeignVaultRoots,
 ): unknown {
   if (!current()) throw new Error("metadata owner retired");
   if (args.length !== 1) throw new Error("metadata expects one argument");
+  const foreign = snapshotForeignVaultRoots(foreignVaultRoots);
   const requested = method === "metadata.get" ? metadataPath(args[0]) : null;
   if (
     requested !== null && !readGrantCovers(
@@ -30,6 +37,7 @@ export function metadataRead(
       projection.hub.root,
       projection.hub.reserved,
       requested,
+      foreign,
     )
   ) throw new Error("path is outside the plugin's declared read grants");
   // Pagination also expires when canonical read roots change without a source edit.
@@ -39,6 +47,7 @@ export function metadataRead(
         projection.hub.root,
         grant === "vault" ? projection.hub.root : grant,
         [grant],
+        foreign,
       );
     } catch {
       return null;
@@ -86,6 +95,7 @@ export class MetadataWatches {
       projection: MetadataProjection;
       manifest: PluginManifest;
       host: PluginHost;
+      foreignVaultRoots?: ForeignVaultRoots;
       current(): boolean;
       failed(): void;
       clock?: ObservedClock;
@@ -157,6 +167,7 @@ export class MetadataWatches {
                 "metadata.query",
                 [watch.query],
                 () => this.#current(id),
+                this.options.foreignVaultRoots,
               ),
             ];
           },

@@ -10,6 +10,7 @@ import { type ActionReceipt, PLUGIN_LIMITS } from "./contracts.ts";
 import { createUuid } from "../../shared/uuid.ts";
 import {
   classifyWriteTarget,
+  type ForeignVaultRoots,
   projectActionReceipt,
   requesterAuthority,
 } from "./lifecycle.ts";
@@ -37,6 +38,7 @@ export interface ActionAdapters {
   vaultPath: string;
   statePath: string;
   reservedRoots?: ReservedRoots;
+  foreignVaultRoots?: ForeignVaultRoots;
   limits?: { receipts?: number; causalDepth?: number };
 }
 
@@ -121,6 +123,7 @@ export class PluginActions {
       ctx.generation,
       ctx.current,
       ctx.viewer,
+      this.#adapters.foreignVaultRoots,
     );
     const input = (args ?? {}) as Record<string, unknown>;
     if (!input || typeof input !== "object" || Array.isArray(input)) {
@@ -153,6 +156,7 @@ export class PluginActions {
         this.#adapters.vaultPath,
         this.#adapters.reservedRoots ?? this.#adapters.statePath,
         input.path as string,
+        this.#adapters.foreignVaultRoots,
       );
     } else {
       if (typeof input.path !== "string") {
@@ -292,6 +296,7 @@ export class PluginActions {
         ctx.generation,
         ctx.current,
         ctx.viewer,
+        this.#adapters.foreignVaultRoots,
       );
       if (action === "create") {
         const note = await this.#adapters.operations.createNote(
@@ -331,6 +336,7 @@ export class PluginActions {
           this.#adapters.vaultPath,
           this.#adapters.reservedRoots ?? this.#adapters.statePath,
           a.path as string,
+          this.#adapters.foreignVaultRoots,
         );
         const bytes = a.bytes instanceof Uint8Array
           ? a.bytes
@@ -439,6 +445,7 @@ export class PluginActions {
       this.#adapters.vaultPath,
       this.#adapters.reservedRoots ?? this.#adapters.statePath,
       receipt,
+      this.#adapters.foreignVaultRoots,
     );
     try {
       this.#adapters.runtime()?.actionResult(
@@ -479,6 +486,7 @@ export class PluginActions {
         this.#adapters.vaultPath,
         this.#adapters.reservedRoots ?? this.#adapters.statePath,
         receipt,
+        this.#adapters.foreignVaultRoots,
       );
     }
     return {

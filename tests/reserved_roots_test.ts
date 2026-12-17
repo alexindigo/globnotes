@@ -10,6 +10,7 @@ import {
   asReservedRoots,
   captureDirectoryIdentity,
   hasReservedSegment,
+  isForeignVaultTarget,
   isReservedSegment,
   matchesDirectoryIdentity,
   ReservedRoots,
@@ -32,6 +33,7 @@ import {
   readGrantCovers,
 } from "../server/plugins/lifecycle.ts";
 import { readManifest } from "../server/plugins/manifest.ts";
+import { VaultLayout } from "../server/vaults/layout.ts";
 import { observeFile, verifyHealthyRoot } from "../server/hub/scanner.ts";
 import { readableVaultPath } from "../server/hub/browser_changes.ts";
 import { withPluginFixture } from "./helpers/plugin_fixture.ts";
@@ -41,6 +43,65 @@ import {
 } from "./helpers/directory_names.ts";
 import { testEnvironment, testServices } from "./helpers/environment.ts";
 import { fixtureGate } from "./helpers/fixture_coordination.ts";
+
+Deno.test("foreign vault targets use canonical containment, missing paths and directory identities", () =>
+  withPluginFixture(({ root, vault }) => {
+    const child = `${vault}/child`;
+    const foreign = `${root}/other`;
+    const alias = `${vault}/other-alias`;
+    const moved = `${root}/moved`;
+    const offline = `${root}/offline`;
+    Deno.mkdirSync(child);
+    Deno.mkdirSync(foreign);
+    Deno.symlinkSync(foreign, alias);
+    const own = captureDirectoryIdentity(vault);
+    const nested = captureDirectoryIdentity(child);
+    const other = captureDirectoryIdentity(foreign);
+    const missing = captureDirectoryIdentity(offline);
+    assertEquals([
+      isForeignVaultTarget(vault, [], `${foreign}/future.md`),
+      isForeignVaultTarget(vault, [nested], `${child}/future.md`),
+      isForeignVaultTarget(child, [own], `${child}/future.md`),
+      isForeignVaultTarget(child, [own], `${vault}/sibling.md`),
+      isForeignVaultTarget(vault, [other], `${alias}/future.md`),
+      isForeignVaultTarget(vault, [other], `${foreign}-backup/future.md`),
+      isForeignVaultTarget(vault, [missing], `${offline}/future.md`),
+    ], [false, false, false, true, true, false, true]);
+    Deno.renameSync(foreign, moved);
+    assertEquals([
+      isForeignVaultTarget(vault, [other], `${moved}/future.md`),
+      isForeignVaultTarget(vault, [other], `${moved}/future.md`, [{
+        path: moved,
+        dev: other.dev,
+        ino: other.ino,
+      }], `${moved}/future.md`),
+    ], [true, true]);
+  }));
+
+Deno.test("foreign vault roots retain inactive declarations and their observed directory identities", () =>
+  withPluginFixture(({ root, vault }) => {
+    const inactive = `${root}/inactive`;
+    const absent = `${root}/absent`;
+    Deno.mkdirSync(inactive);
+    const layout = new VaultLayout(
+      0,
+      `${root}/instance`,
+      null,
+      [vault, inactive, absent].map((notes, i) => ({
+        id: String(i),
+        notes: { configured: notes, canonical: notes },
+        metadata: {
+          configured: `${notes}/.globnotes`,
+          canonical: `${notes}/.globnotes`,
+        },
+        state: i === 0 ? "active" : "inactive",
+      })),
+    );
+    assertEquals(layout.foreignVaultRootsFor("0"), [
+      captureDirectoryIdentity(inactive),
+      captureDirectoryIdentity(absent),
+    ]);
+  }));
 
 Deno.test("reserved roots: exact case-insensitive segments, with either path separator", () => {
   const spellings = [

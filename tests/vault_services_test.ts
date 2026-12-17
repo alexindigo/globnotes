@@ -15,6 +15,9 @@ import {
   type StorageEffect,
 } from "../server/hub/effects.ts";
 import { createMcpVault } from "../server/mcp/vault.ts";
+import type { RpcAuthority } from "../server/plugins/host.ts";
+import { readManifest } from "../server/plugins/manifest.ts";
+import { servicePluginRpc } from "../server/plugins/rpc.ts";
 import { VaultRootError } from "../server/vaults/layout.ts";
 import {
   directoryNames,
@@ -480,6 +483,139 @@ Deno.test("parent effects cannot move an ancestor of a newly registered nested v
     assertEquals(directoryNames(source), ["child"]);
     assertEquals(directoryNames(childPath), ["kept.md"]);
     assertEquals(Deno.readTextFileSync(`${childPath}/kept.md`), "nested note");
+  }));
+
+Deno.test("plugin RPC reads foreign roots once per call and refreshes them when a vault is registered", () =>
+  identityFixture(async (root, scope) => {
+    const { registry, services } = vaultServicesFixture(root, scope);
+    const alpha = `${root}/alpha`;
+    const beta = `${root}/beta`;
+    const gamma = `${root}/gamma`;
+    for (const folder of [alpha, beta, gamma]) Deno.mkdirSync(folder);
+    registry.register(a, createUuid(), 0);
+    registry.register(b, createUuid(), 1);
+    const bundle = await services.open(a.id);
+    assert(bundle);
+    await services.activate(a.id);
+    const manifestPath = `${root}/fixture-policy`;
+    Deno.mkdirSync(manifestPath);
+    Deno.writeTextFileSync(
+      `${manifestPath}/manifest.json`,
+      JSON.stringify({
+        id: "fixture-policy",
+        capabilities: {
+          read: ["vault", beta, gamma],
+          write: ["vault", beta, gamma],
+        },
+      }),
+    );
+    Deno.writeTextFileSync(
+      `${manifestPath}/main.js`,
+      "export const fixture = true;",
+    );
+    const manifest = readManifest(manifestPath);
+    const future = `${gamma}/not-created.txt`;
+    const own = ["first", "second"];
+    const external = `${gamma}/yet-unregistered`;
+    const paths = [...own, external, `${beta}/.obsidian/missing`];
+    const hits = paths.map((path) => ({ path, title: path, lastModified: 0 }));
+    let lookups = 0;
+    let registryUnavailable = false;
+    const rpc = servicePluginRpc({
+      vaultPath: alpha,
+      statePath: bundle.config.statePath,
+      reservedRoots: bundle.hub.reserved,
+      foreignVaultRoots() {
+        lookups++;
+        if (registryUnavailable) throw new Error("registry unavailable");
+        return registry.foreignVaultRoots(a.id);
+      },
+      actions: () => bundle.actions,
+      metadata: bundle.metadata,
+      reads: {
+        notes: { get: (name) => bundle.notes.get(name), getPaths: () => paths },
+        indexer: { search: () => hits, resolveAlias: (name) => name },
+        files: bundle.files,
+        pathPrefix: () => "/alpha",
+      },
+    });
+    const retired = fixtureGate(scope);
+    const authority: RpcAuthority = {
+      role: "service",
+      pre: false,
+      generation: "fixture-policy",
+      current: () => true,
+      generationCurrent: () => true,
+      release: Promise.resolve({ status: "settled" }),
+      generationRetired: retired.promise,
+    };
+    const observe = async (method: string, args: unknown[] = []) => {
+      const before = lookups;
+      const value = await rpc(manifest, method, args, authority);
+      return { value, lookups: lookups - before };
+    };
+    try {
+      const prefix = await observe("pathPrefix");
+      const listed = await observe("listPaths");
+      const searched = await observe("search", ["fixture"]);
+      const metadata = await observe("metadata.query", [{}]);
+      registry.register(
+        { id: createUuid(), name: "gamma", origin: "adopted" },
+        createUuid(),
+        registry.snapshot().revision,
+      );
+      const afterRegistration = await observe("listPaths");
+      registryUnavailable = true;
+      const unavailable = await observe("listPaths");
+      registryUnavailable = false;
+      const recovered = await observe("listPaths");
+      assertEquals(
+        {
+          prefix,
+          listed,
+          searched,
+          metadataLookups: metadata.lookups,
+          afterRegistration,
+          unavailable,
+          recovered,
+        },
+        {
+          prefix: { value: "/alpha", lookups: 0 },
+          listed: { value: [...own, external], lookups: 1 },
+          searched: { value: hits.slice(0, 3), lookups: 1 },
+          metadataLookups: 1,
+          afterRegistration: { value: own, lookups: 1 },
+          unavailable: { value: [], lookups: 1 },
+          recovered: { value: own, lookups: 1 },
+        },
+      );
+      assertThrows(
+        () =>
+          bundle.actions.request(manifest, "file-write", {
+            path: future,
+            bytes: new Uint8Array([7]),
+            base: { kind: "absent" },
+          }, {
+            pluginId: manifest.id,
+            generation: "fixture-policy",
+            causalDepth: 0,
+            current: () => true,
+            release: Promise.resolve({ status: "settled" }),
+            generationRetired: retired.promise,
+          }),
+        Error,
+        "path is outside the plugin's declared grants",
+      );
+      assertEquals(bundle.actions.retentionCounts(), {
+        rings: 0,
+        receipts: 0,
+        unfinished: 0,
+      });
+      assertEquals(directoryNames(gamma), []);
+    } finally {
+      retired.resolve();
+      await retired.promise;
+    }
   }));
 
 Deno.test("services revalidate missing registered storage before opening it", () =>

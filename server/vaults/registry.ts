@@ -1077,6 +1077,10 @@ export function openVaultRegistry(options: {
       assertLive();
       return layout.reservedRoots();
     },
+    foreignVaultRoots(id: string) {
+      assertLive();
+      return layout.foreignVaultRootsFor(id);
+    },
     protectedRoots(id: string) {
       assertLive();
       return layout.protectedRootsFor(id);

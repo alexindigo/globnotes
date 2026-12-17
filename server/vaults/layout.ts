@@ -321,6 +321,12 @@ export class VaultLayout {
     });
   }
 
+  foreignVaultRootsFor(vaultId: string): readonly DirectoryIdentity[] {
+    return this.#members.flatMap(({ id, notes }) =>
+      id === vaultId ? [] : stateIdentity(notes)
+    );
+  }
+
   protectedRootsFor(vaultId: string): readonly string[] {
     const reserved = [
       this.#metadata[0].root,

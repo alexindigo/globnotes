@@ -20,7 +20,10 @@ import {
   type FsStat,
   type OperationFact,
 } from "../server/plugins/contracts.ts";
-import { ReservedRoots } from "../server/hub/reserved_roots.ts";
+import {
+  captureDirectoryIdentity,
+  ReservedRoots,
+} from "../server/hub/reserved_roots.ts";
 import { FileServing } from "../server/files/file_serving.ts";
 import { FileSystemNotes } from "../server/notes/file_system.ts";
 import { testEnvironment, testServices } from "./helpers/environment.ts";
@@ -32,6 +35,128 @@ import {
 } from "../server/plugins/lifecycle.ts";
 import { fixtureLifecycle, GlobalConfig } from "./helpers/config.ts";
 import { fixtureGate } from "./helpers/fixture_coordination.ts";
+
+Deno.test("cross-vault denial: auxiliary filesystem refuses a foreign stat even when the requested file is absent", () =>
+  withPluginFixture(async ({ root, vault, statePath, install }, scope) => {
+    const foreign = `${root}/foreign`;
+    Deno.mkdirSync(foreign);
+    const manifest = readManifest(
+      await install("foreign-files", {}, {
+        "main.js": "export const fixture = true;",
+      }),
+    );
+    manifest.capabilities.filesystem = { read: [root], write: [root] };
+    const identity = captureDirectoryIdentity(foreign);
+    let basePath = foreign;
+    const adapters = {
+      vaultPath: vault,
+      statePath,
+      foreignVaultRoots: () => [identity],
+      operational: () => true,
+      writable: () => true,
+      settings: () => ({
+        sourceKey: "fixture-source",
+        codeFingerprint: "fixture-code",
+        values: { backup: { basePath } },
+        assertCurrent() {},
+      }),
+      commit: async <T>(effect: () => T | Promise<T>) => await effect(),
+    };
+    const filesystem = new AuxiliaryFilesystem(adapters);
+    const retire = fixtureGate(scope);
+    const authority: RpcAuthority = {
+      role: "service",
+      pre: false,
+      generation: "foreign-files",
+      generationRetired: retire.promise,
+      current: () => true,
+      generationCurrent: () => true,
+      release: Promise.resolve({ status: "settled" }),
+      source: {
+        key: "fixture-source",
+        codeFingerprint: "fixture-code",
+        settingsRevision: 0,
+        revision: 0,
+      },
+    };
+    try {
+      const error = await assertRejects(
+        () =>
+          filesystem.rpc(
+            manifest,
+            "fs.stat",
+            [`${foreign}/missing`],
+            authority,
+          ),
+        FsError,
+        "Auxiliary filesystem operation failed (fs_denied); target effect: none.",
+      );
+      assertEquals([error.code, error.effect], ["fs_denied", "none"]);
+      const outside = `${root}/outside/backups`;
+      const file = `${outside}/kept.bin`;
+      const hidden = `${foreign}/.obsidian`;
+      Deno.mkdirSync(outside, { recursive: true });
+      Deno.mkdirSync(hidden);
+      const bytes = new Uint8Array([7]);
+      const absent = { kind: "absent" };
+      await filesystem.rpc(manifest, "fs.writeFile", [file, bytes, {
+        expect: absent,
+      }], authority);
+      assertEquals(
+        await filesystem.rpc(manifest, "fs.readFile", [file], authority),
+        bytes,
+      );
+      const stat = await filesystem.rpc(
+        manifest,
+        "fs.stat",
+        [file],
+        authority,
+      ) as FsStat;
+      const rename = { sourceToken: stat.token, destination: absent };
+      const forbidden: [string, unknown[]][] = [
+        ["readFile", [`${hidden}/missing`]],
+        ["writeFile", [`${hidden}/missing`, bytes, { expect: absent }]],
+        ["mkdir", [`${hidden}/folder`]],
+        ["remove", [`${hidden}/missing`, { token: stat.token }]],
+        ["rename", [file, `${hidden}/missing`, rename]],
+        ["rename", [`${hidden}/missing`, `${outside}/renamed`, rename]],
+      ];
+      for (const [method, args] of forbidden) {
+        const denied = await assertRejects(
+          () => filesystem.rpc(manifest, `fs.${method}`, args, authority),
+          FsError,
+          "Auxiliary filesystem operation failed (fs_denied); target effect: none.",
+        );
+        assertEquals([denied.code, denied.effect], ["fs_denied", "none"]);
+      }
+      assertEquals(directoryNames(hidden), []);
+      assertEquals(directoryNames(outside), ["kept.bin"]);
+      assertEquals(Deno.readFileSync(file), bytes);
+      manifest.capabilities.filesystem.read = [
+        { settings: { page: "backup", key: "basePath" } },
+        "vault",
+      ];
+      assertEquals(
+        await filesystem.rpc(manifest, "fs.stat", ["absent"], authority),
+        null,
+      );
+      const settingsError = await assertRejects(
+        () =>
+          filesystem.rpc(manifest, "fs.stat", [`${hidden}/missing`], authority),
+        FsError,
+        "Auxiliary filesystem operation failed (fs_denied); target effect: none.",
+      );
+      assertEquals(settingsError.code, "fs_denied");
+      basePath = outside;
+      assertEquals(
+        await filesystem.rpc(manifest, "fs.readFile", [file], authority),
+        bytes,
+      );
+    } finally {
+      retire.resolve();
+      await retire.promise;
+    }
+  }));
 
 for (
   const grants of [
