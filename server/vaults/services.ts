@@ -15,7 +15,7 @@ import { HubGate } from "../hub/gate.ts";
 import { VaultHub } from "../hub/hub.ts";
 import { ReservedRoots } from "../hub/reserved_roots.ts";
 import { subscribeExternalFacts, subscribeIndex } from "../hub/subscribers.ts";
-import { VaultRoot } from "../hub/vault_fs.ts";
+import { VaultFs, VaultRoot } from "../hub/vault_fs.ts";
 import { logger } from "../logger.ts";
 import { MetadataProjection } from "../metadata/projection.ts";
 import { FileSystemNotes } from "../notes/file_system.ts";
@@ -62,13 +62,6 @@ export function prepareVaultServices(config: GlobalConfig, options: {
     reservedRoots.withAdditional(statePath),
   );
   const effects = new VaultEffects(root, { protectedRoots });
-  const notes = new FileSystemNotes(
-    vaultPath,
-    {},
-    settings.notes,
-    effects,
-    reservedRoots,
-  );
   let lifecycle: PluginLifecycle | undefined;
   let phase: "prepared" | "open" | "active" | "closing" | "closed" = "prepared";
   let opening = false;
@@ -111,14 +104,28 @@ export function prepareVaultServices(config: GlobalConfig, options: {
     const custody = createOwnershipScope();
     try {
       reservedRoots.refreshIdentities();
+      const fs = new VaultFs(
+        root.withReservedState(Deno.realPathSync(statePath)),
+      );
+      const notes = new FileSystemNotes(
+        vaultPath,
+        {},
+        settings.notes,
+        effects,
+        reservedRoots,
+        fs,
+      );
       const indexer = new Fts5Indexer(statePath, settings.index, index, {
-        notesPath: vaultPath,
-        listAllNoteFilenames: () => notes.listAllNoteFilenames(),
+        fs,
+        inventory: () =>
+          fs.root.verifyHealthy({ requireReadable: true }).ok
+            ? { ok: true, files: hub.store.files() }
+            : { ok: false },
         syncCompleted: (fact) => policy.syncCompleted(fact),
       });
       custody.defer(() => indexer.close());
-      const files = new FileServing(vaultPath, effects, reservedRoots);
-      const hub = new VaultHub(root, statePath, settings.hub);
+      const files = new FileServing(vaultPath, effects, reservedRoots, fs);
+      const hub = new VaultHub(fs, statePath, settings.hub);
       custody.defer(() => hub.stop());
       const gate = new HubGate({ hub, versioning: () => plugins.runtime });
       const operationLock = new AsyncLock();

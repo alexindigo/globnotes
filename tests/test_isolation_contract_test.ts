@@ -36,7 +36,7 @@ const SELF = path.fromFileUrl(import.meta.url);
 
 interface Rule {
   id: string;
-  /** Directories (relative to the repo root) whose source files are scanned. */
+  /** Files or source directories, relative to the repository root. */
   scopes: string[];
   pattern: RegExp;
   /** Files (relative to the repo root) that own the resource. */
@@ -452,6 +452,29 @@ const RULES: Rule[] = [
       "every vault effect goes through the hub gate: server/hub/effects.ts performs it only under a gate pass (base checked, versioning offered, hub recorded). Lines elsewhere may write only the canonical state directory or the client build, listed in STATE_WRITES_ALLOWED with their reason",
   },
   {
+    id: "single-vault-reader",
+    scopes: [
+      "server/notes/file_system.ts",
+      "server/notes/operations.ts",
+      "server/files/file_serving.ts",
+      "server/search/fts5.ts",
+      "server/metadata/projection.ts",
+      "server/hub/scanner.ts",
+      "server/hub/conflicts.ts",
+      "server/hub/browser_changes.ts",
+      "server/hub/drivers/paths.ts",
+      "server/hub/subscribers.ts",
+    ],
+    pattern:
+      /\bDeno\s*(?:\.\s*(?:readFile|readTextFile|readDir|stat|lstat|open|realPath)(?:Sync)?\b|\[\s*["'`](?:readFile|readTextFile|readDir|stat|lstat|open|realPath)(?:Sync)?["'`]\s*\])|["'`](?:jsr:)?@std\/fs(?:@[^/"'`]+)?(?:\/walk(?:\.ts)?)?["'`]/,
+    allowed: [{
+      file: "server/search/fts5.ts",
+      line: "if (!Deno.statSync(stateDir).isDirectory) {",
+      reason: "The search indexer owns its separate SQLite state directory.",
+    }],
+    why: "Vault content and tracked file reads use the owning VaultFs.",
+  },
+  {
     id: "single-gate-pass-owner",
     scopes: ["server", "tests"],
     pattern: /\bwithGatePass\s*\(/,
@@ -521,7 +544,8 @@ async function scan(rule: Rule): Promise<string[]> {
   const violations: string[] = [];
   const used = new Set<number>();
   for (const scope of rule.scopes) {
-    for (const file of sources(path.join(ROOT, scope))) {
+    const target = path.join(ROOT, scope);
+    for (const file of SOURCE.test(scope) ? [target] : sources(target)) {
       const relative = path.relative(ROOT, file);
       if (file === SELF || rule.owners?.includes(relative)) continue;
       if (rule.exempt?.some((entry) => within(relative, entry.path))) continue;
@@ -708,6 +732,20 @@ Deno.test("isolation contract: rules see constructs split across lines", () => {
     ),
     [{ line: 1, text: "Deno.listen({" }],
   );
+});
+
+Deno.test("isolation contract: single-vault-reader rejects raw reads and walk imports", () => {
+  const bypass = [
+    `import { walk } from "@std/fs/walk";`,
+    "const read = Deno.readTextFileSync;",
+    `const stat = Deno["lstatSync"];`,
+    `const file = fs.readText("note.md", "content");`,
+  ];
+  assertEquals(matches(rule("single-vault-reader"), bypass.join("\n")), [
+    { line: 1, text: bypass[0] },
+    { line: 2, text: bypass[1] },
+    { line: 3, text: bypass[2] },
+  ]);
 });
 
 for (const rule of RULES) {

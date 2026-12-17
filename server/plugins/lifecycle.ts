@@ -15,6 +15,7 @@ import {
   type ReservedRoots,
 } from "../hub/reserved_roots.ts";
 import { OperationError } from "./errors.ts";
+import { assertNoVaultGrantSymlinks } from "../hub/vault_fs.ts";
 import type { ViewerAuthority } from "../auth/authority.ts";
 import {
   type AuthorityCallback,
@@ -528,6 +529,7 @@ export function classifyWriteTarget(
     "reserved host/plugin state is writable only through its owned data/settings service",
   );
   if (isSubpath(vaultRoot, resolved)) {
+    assertNoVaultGrantSymlinks(vaultPath, vaultRoot, target, resolved);
     if (resolved.endsWith(".md")) {
       const rel = path.relative(vaultRoot, resolved).replace(/\\/g, "/");
       const notePath = rel.slice(0, -".md".length);

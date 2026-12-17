@@ -20,7 +20,7 @@ import {
   NoteChangedError,
   type NoteExpectation,
 } from "./expectation.ts";
-import { guessType } from "../files/mimetypes.ts";
+import { readExternalFileBytes } from "../hub/effects.ts";
 import { FileSystemNotes, type StorageEffect } from "./file_system.ts";
 import {
   type Base,
@@ -61,11 +61,16 @@ import {
   readConflict,
   readConflictVersion,
 } from "../hub/conflicts.ts";
-import { readableVaultPath } from "../hub/browser_changes.ts";
+import { readableTrackedPath } from "../hub/browser_changes.ts";
 import { DriverPeers, PeerRevisionConflict } from "../hub/drivers/peers.ts";
 import { type DriverImport, planImport } from "../hub/drivers/importer.ts";
 import { driverTarget } from "../hub/drivers/paths.ts";
 import type { PeerAcknowledgement } from "../hub/store.ts";
+import {
+  isAbsenceError,
+  type VaultFs,
+  VaultPathError,
+} from "../hub/vault_fs.ts";
 
 type SaveResult = NonNullable<Note["saveResult"]>;
 
@@ -781,7 +786,13 @@ export class NoteOperations {
       };
       const originals = new Map<string, string>();
       for (const change of changes) {
-        originals.set(change.path, Deno.readTextFileSync(change.path));
+        originals.set(
+          change.path,
+          this.adapters.notes.fs.readText(
+            toNotePath(change.path) + MARKDOWN_EXT,
+            "content",
+          ).text,
+        );
       }
       const changedPaths = changes.map((c) => toNotePath(c.path));
       const deadline = processClock.now() +
@@ -833,7 +844,11 @@ export class NoteOperations {
         () => {
           for (const change of changes) {
             if (
-              Deno.readTextFileSync(change.path) !== originals.get(change.path)
+              this.adapters.notes.fs.readText(
+                toNotePath(change.path) + MARKDOWN_EXT,
+                "content",
+              ).text !==
+                originals.get(change.path)
             ) {
               throw new Error(`'${toNotePath(change.path)}' changed on disk`);
             }
@@ -938,10 +953,8 @@ export class NoteOperations {
         : this.adapters.lifecycle.epoch;
       let target = requested;
       requester?.authorize([target.absolutePath], operationId);
-      let existed = this.#fileExists(target.absolutePath);
-      let beforeBytes = existed
-        ? await Deno.readFile(target.absolutePath)
-        : null;
+      let beforeBytes = this.#readPluginWriteTarget(target.absolutePath);
+      let existed = beforeBytes !== null;
       this.#admission(ctx, operationId);
       if (!base) throw baseRequired(operationId);
       let conflictOf: string | null = null;
@@ -992,15 +1005,14 @@ export class NoteOperations {
               requester.resolve(target.requestedPath) !== target.absolutePath
             ) throw new Error("canonical file-write target changed");
           }
-          const nowExists = this.#fileExists(target.absolutePath);
-          if (nowExists !== existed) {
+          const current = this.#readPluginWriteTarget(target.absolutePath);
+          if ((current !== null) !== existed) {
             throw new Error(
               "target existence changed while the write was pending",
             );
           }
           const displaced = beforeBytes;
-          if (displaced) {
-            const current = Deno.readFileSync(target.absolutePath);
+          if (displaced && current) {
             if (
               current.length !== displaced.length ||
               !current.every((b, i) => b === displaced[i])
@@ -1104,12 +1116,8 @@ export class NoteOperations {
       }
       assertReviewed(detail, request);
       const pair = detail;
-      const original = readableVaultPath(
-        hub.root,
-        hub.reserved,
-        pair.original.path,
-      )!;
-      const copy = readableVaultPath(hub.root, hub.reserved, pair.copy.path)!;
+      const original = readableTrackedPath(hub.fs, pair.original.path)!;
+      const copy = readableTrackedPath(hub.fs, pair.copy.path)!;
       if (original === copy) throw new HttpError(404, "Conflict not found.");
       const replacing = request.action === "copy" || request.action === "merge";
       if (
@@ -1125,7 +1133,7 @@ export class NoteOperations {
       const bytes = request.action === "merge"
         ? new TextEncoder().encode(request.content!)
         : request.action === "copy"
-        ? Deno.readFileSync(copy)
+        ? hub.fs.readBytes(pair.copy.path, {}, "tracked").bytes
         : null;
       if (
         request.action === "copy" && versionOf(bytes!) !== pair.copy.version
@@ -1202,9 +1210,9 @@ export class NoteOperations {
           if (
             fresh.original.path !== pair.original.path ||
             fresh.copy.path !== pair.copy.path ||
-            readableVaultPath(hub.root, hub.reserved, fresh.original.path) !==
+            readableTrackedPath(hub.fs, fresh.original.path) !==
               original ||
-            readableVaultPath(hub.root, hub.reserved, fresh.copy.path) !== copy
+            readableTrackedPath(hub.fs, fresh.copy.path) !== copy
           ) throw new ConflictStaleError(id);
         },
         () => {
@@ -1407,12 +1415,7 @@ export class NoteOperations {
             throw new TypeError("too_large");
           }
           hub.scanNow([input.path]);
-          let bytes: Uint8Array | null = null;
-          try {
-            bytes = Deno.readFileSync(absolute);
-          } catch (error) {
-            if (!(error instanceof Deno.errors.NotFound)) throw error;
-          }
+          const bytes = readTrackedBytesIfPresent(hub.fs, input.path);
           const version = bytes ? versionOf(bytes) : null;
           if (version !== input.expectedVersion) {
             results.push({ path: input.path, status: "replan" });
@@ -1464,12 +1467,8 @@ export class NoteOperations {
           for (let i = planned.length - 1; i >= 0; i--) {
             const item = planned[i];
             driverTarget(hub, item.input.path);
-            let current: string | null = null;
-            try {
-              current = versionOf(Deno.readFileSync(item.absolute));
-            } catch (error) {
-              if (!(error instanceof Deno.errors.NotFound)) throw error;
-            }
+            const bytes = readTrackedBytesIfPresent(hub.fs, item.input.path);
+            const current = bytes ? versionOf(bytes) : null;
             if (current !== item.version) {
               results.push({ path: item.input.path, status: "replan" });
               planned.splice(i, 1);
@@ -1506,7 +1505,10 @@ export class NoteOperations {
                     );
                   }
                   if (
-                    versionOf(Deno.readFileSync(target)) !==
+                    versionOf(
+                      hub.fs.readBytes(copyPath ?? input.path, {}, "tracked")
+                        .bytes,
+                    ) !==
                       versionOf(disposition.bytes)
                   ) throw new Error("Driver effect could not be verified");
                   // Mapping describes the endpoint bytes, including after a merge/copy.
@@ -1777,41 +1779,37 @@ export class NoteOperations {
   }
 
   #vaultRelative(filename: string): string | null {
-    if (this.adapters.hub) return this.adapters.hub.relativePath(filename);
-    const relative = path.relative(this.adapters.notes.storagePath, filename)
-      .replace(/\\/g, "/");
-    return relative === ".." || relative.startsWith("../") ||
-        path.isAbsolute(relative)
-      ? null
-      : relative;
+    return this.adapters.notes.fs.root.relativePath(filename);
   }
 
   #exists(notePath: string): boolean {
     try {
-      this.adapters.notes.get(notePath);
-      return true;
-    } catch {
-      return false;
+      const entry = this.adapters.notes.fs.inspect(
+        notePath + MARKDOWN_EXT,
+        "content",
+      );
+      return entry?.kind === "file";
+    } catch (error) {
+      if (error instanceof VaultPathError) return false;
+      throw error;
     }
   }
 
-  #fileExists(filePath: string): boolean {
-    try {
-      return Deno.statSync(filePath).isFile;
-    } catch {
-      return false;
-    }
+  #readPluginWriteTarget(filePath: string): Uint8Array | null {
+    const fs = this.adapters.notes.fs;
+    const relative = fs.root.relativePath(filePath);
+    return relative === null
+      ? readExternalFileBytes(filePath, { regularOnly: true })
+      : readTrackedBytesIfPresent(fs, relative);
   }
 
   #recordManaged(notePath: string): void {
     const filename = notePath + MARKDOWN_EXT;
     try {
-      const filePath = path.join(
-        this.adapters.notes.storagePath,
-        filename,
-      );
-      const mtime = (Deno.statSync(filePath).mtime?.getTime() ?? 0) / 1000;
-      this.adapters.lifecycle.recordManaged(filename, mtime);
+      const file = this.adapters.notes.fs.inspect(filename, "content");
+      if (file) {
+        this.adapters.lifecycle.recordManaged(filename, file.mtimeMs / 1000);
+      }
     } catch {
       // File vanished immediately after commit; the scan reports the truth.
     }
@@ -1827,17 +1825,14 @@ function snapshot(note: Note): NoteSnapshot {
   };
 }
 
-/** Mediated plugin read: media type + bytes, used by ctx.files.read and the
- * legacy ctx.readFile RPC. */
-export function readManagedFile(absolutePath: string): {
-  mediaType: string;
-  body: Uint8Array;
-  version: string;
-} {
-  const body = Deno.readFileSync(absolutePath);
-  return {
-    mediaType: guessType(absolutePath) ?? "application/octet-stream",
-    body,
-    version: versionOf(body),
-  };
+function readTrackedBytesIfPresent(
+  fs: VaultFs,
+  relative: string,
+): Uint8Array | null {
+  try {
+    return fs.readBytes(relative, {}, "tracked").bytes;
+  } catch (error) {
+    if (isAbsenceError(error)) return null;
+    throw error;
+  }
 }

@@ -21,10 +21,17 @@ import { translateQuery } from "@server/search/query.ts";
 import { extractTags } from "@server/search/tags.ts";
 import { resolveTitleInfo } from "@server/search/titles.ts";
 import type { OperationFact } from "../plugins/contracts.ts";
+import { ReservedRoots } from "../hub/reserved_roots.ts";
+import { VaultFs, VaultRoot } from "../hub/vault_fs.ts";
+
+type InventoryFile = { diskPath: string; mtimeMs: number };
+type IndexInventory = { ok: true; files: readonly InventoryFile[] } | {
+  ok: false;
+};
 
 interface IndexVault {
-  readonly notesPath: string;
-  listAllNoteFilenames(): string[];
+  readonly fs: VaultFs;
+  inventory?(): IndexInventory;
   syncCompleted(fact: OperationFact): void;
 }
 
@@ -62,13 +69,13 @@ const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * defaults are the real ones; tests inject failures or instrumentation
  * through them (ARCHITECTURE: default adapters). */
 export interface IndexerAdapters {
-  readText(filepath: string): string;
+  readText(filename: string, fs: VaultFs): ReturnType<VaultFs["readText"]>;
   openDatabase(filepath: string): DatabaseSync;
   pace(milliseconds: number): Promise<unknown>;
 }
 
 export const fileAdapters: IndexerAdapters = {
-  readText: (filepath) => Deno.readTextFileSync(filepath),
+  readText: (filename, fs) => fs.readText(filename, "content"),
   openDatabase: (filepath) => new DatabaseSync(filepath),
   pace: delay,
 };
@@ -86,6 +93,7 @@ export class Fts5Indexer implements Indexer {
   #background?: Promise<void>;
   #closing?: Promise<void>;
   #retired = false;
+  #fs?: VaultFs;
 
   constructor(
     stateDir: string,
@@ -95,6 +103,7 @@ export class Fts5Indexer implements Indexer {
   ) {
     this.#settings = settings;
     this.#adapters = { ...fileAdapters, ...adapters };
+    this.#fs = vault?.fs;
     // The arg IS the state dir (index.sqlite's home) — no join; the
     // caller resolves GLOBNOTES_INDEX_PATH vs <vault>/.globnotes.
     if (!Deno.statSync(stateDir).isDirectory) {
@@ -305,16 +314,17 @@ export class Fts5Indexer implements Indexer {
    * note API can't address (`?`, `:`, `*`…), and Python indexes them just
    * the same (its sync reads by filename, not via the validated path). */
   #indexFile(filename: string): void {
-    const filepath = this.#filepath(filename);
-    const content = this.#adapters.readText(filepath);
-    const mtime = (Deno.statSync(filepath).mtime?.getTime() ?? 0) / 1000;
+    const { text: content, mtimeMs } = this.#adapters.readText(
+      filename,
+      this.#vaultFs(),
+    );
     const { contentExTags, tagSet } = extractTags(content);
     this.#upsertNote(
       this.#stripExt(filename),
       contentExTags,
       tagSet,
       filename,
-      mtime,
+      mtimeMs / 1000,
       resolveTitleInfo(this.#basename(filename), content),
     );
   }
@@ -479,16 +489,48 @@ export class Fts5Indexer implements Indexer {
     });
   }
 
-  #fileExists(filename: string): boolean {
-    try {
-      return Deno.statSync(this.#filepath(filename)).isFile;
-    } catch {
-      return false;
-    }
+  #vaultFs(): VaultFs {
+    return this.#fs ??= state.notes?.fs ?? new VaultFs(
+      new VaultRoot(
+        state.config.notesPath,
+        ReservedRoots.fromStatePath(path.dirname(this.#indexPath)),
+      ),
+    );
   }
 
-  #filepath(filename: string): string {
-    return path.join(this.vault?.notesPath ?? state.config.notesPath, filename);
+  #contentInventory(): {
+    mtimes: Map<string, number>;
+    unknown: readonly string[];
+  } | null {
+    const fs = this.#vaultFs();
+    if (this.vault?.inventory) {
+      const inventory = this.vault.inventory();
+      if (!inventory.ok) return null;
+      const files = inventory.files.filter(({ diskPath }) =>
+        diskPath.endsWith(MARKDOWN_EXT) &&
+        fs.acceptsTrackedPath(diskPath, "content")
+      );
+      return {
+        mtimes: new Map(
+          files.map(({ diskPath, mtimeMs }) => [diskPath, mtimeMs / 1000]),
+        ),
+        unknown: [],
+      };
+    }
+    if (!fs.root.verifyHealthy().ok) return null;
+    const walked = fs.walk([""], "content");
+    const unknown = walked.unknown.map(({ path }) => path);
+    if (unknown.includes("")) return null;
+    return {
+      mtimes: new Map(
+        walked.entries
+          .filter(({ kind, relative }) =>
+            kind === "file" && relative.endsWith(MARKDOWN_EXT)
+          )
+          .map(({ relative, mtimeMs }) => [relative, (mtimeMs ?? 0) / 1000]),
+      ),
+      unknown,
+    };
   }
 
   /** Kick off the batched full-index sync in the background
@@ -522,42 +564,55 @@ export class Fts5Indexer implements Indexer {
       failed: 0,
     };
     try {
-      const fsFiles = new Set(
-        (this.vault ?? state.notes).listAllNoteFilenames(),
-      );
+      const inventory = this.#contentInventory();
+      if (!inventory) {
+        logger.warning(
+          "Background index sync skipped: vault content inventory is unavailable",
+        );
+        return;
+      }
+      const { mtimes, unknown } = inventory;
+      if (this.#rebuilt && unknown.length > 0) {
+        this.#rebuildBlocked = true;
+        logger.warning(
+          "Search index rebuild publication blocked: vault content inventory is incomplete",
+        );
+      }
       // All indexed mtimes in one scan: a lookup per file by filename is a
       // full scan of the FTS5 table each, quadratic in the vault size.
       const indexedMtimes = this.#indexedMtimes();
       const indexed = [...indexedMtimes.keys()];
-      // Full-precision mtimes (Python compares datetimes exactly; floored
-      // seconds miss same-second external writes).
-      const fsMtime = (filename: string) =>
-        (Deno.statSync(this.#filepath(filename)).mtime?.getTime() ?? 0) / 1000;
-
       // Retry a prior process's obligation separately from inventory work. A
       // pinned WAL must not stop indexing new notes or publishing sync progress.
       this.#retryErasure("report");
 
-      // Prune deleted; update modified. Python stats each INDEXED file
-      // directly for deletion (the filename-list cache must not hide
-      // external deletes).
+      // Trust the hub's observation of presence. A failed read is not a deletion.
+      // The standalone walk likewise cannot establish absence under unknown routes.
       this.#transaction(() => {
         for (const filename of indexed) {
-          this.#perNote(filename, "update", () => {
-            if (!this.#fileExists(filename)) {
+          const mtime = mtimes.get(filename);
+          if (mtime === indexedMtimes.get(filename)) continue;
+          if (
+            mtime === undefined &&
+            unknown.some((scope) =>
+              filename === scope || filename.startsWith(scope + "/")
+            )
+          ) continue;
+          const updated = this.#perNote(filename, "update", () => {
+            if (mtime === undefined) {
               this.#deleteByFilename(filename);
               logger.info(`'${filename}' removed from index`);
-            } else if (indexedMtimes.get(filename) !== fsMtime(filename)) {
-              // File changed on disk since last index.
+            } else {
               this.reindexNote(this.#stripExt(filename));
               logger.info(`'${filename}' updated`);
             }
           });
+          if (!updated) this.#status.failed++;
         }
       }, "report");
 
       // Add new — breadth-first so top-level notes are indexed early.
-      const newFiles = [...fsFiles]
+      const newFiles = [...mtimes.keys()]
         .filter((f) => !indexedMtimes.has(f))
         .sort((a, b) => a.split("/").length - b.split("/").length);
       this.#status.total = newFiles.length;
@@ -586,7 +641,9 @@ export class Fts5Indexer implements Indexer {
       if (this.#retired) return;
       if (newFiles.length > 0) {
         logger.info(
-          `Initial index sync complete (${this.#status.done} indexed, ${this.#status.failed} failed of ${newFiles.length} notes)`,
+          `Initial index sync complete (${this.#status.done} indexed, ${
+            newFiles.length - this.#status.done
+          } failed of ${newFiles.length} notes)`,
         );
       }
       if (this.#rebuilt) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { currentBase } from "./helpers/storage.ts";
 import { assert, assertEquals, assertRejects } from "@std/assert";
+import { NoteExistsError } from "../server/notes/models.ts";
 import { requesterAuthority } from "../server/plugins/lifecycle.ts";
 import { readManifest } from "../server/plugins/manifest.ts";
 import { hubOperationsFixture } from "./helpers/hub_fixture.ts";
@@ -64,6 +65,31 @@ Deno.test("hub operations: create/save/rename/delete and uploads are globnotes w
     await f.close();
   }
 });
+
+Deno.test("hub operations: create with stale refusal rejects a directory as a name collision", async () => {
+  const f = await hubOperationsFixture();
+  try {
+    const occupied = `${f.vault}/Draft.md`;
+    Deno.mkdirSync(occupied);
+    await assertRejects(
+      () =>
+        f.operations.createNote(
+          { path: "Draft", content: "new draft" },
+          f.api(),
+          undefined,
+          undefined,
+          "refuse",
+        ),
+      NoteExistsError,
+      "Failed to create 'Draft':",
+    );
+    assert(Deno.statSync(occupied).isDirectory);
+    assertEquals(f.batches, []);
+  } finally {
+    await f.close();
+  }
+});
+
 Deno.test("hub operations: partial storage failures record actual effects and release expectation", async () => {
   let fail = false;
   const f = await hubOperationsFixture({

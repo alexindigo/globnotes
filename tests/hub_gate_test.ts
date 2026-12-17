@@ -10,7 +10,9 @@ import { assert, assertEquals, assertThrows } from "@std/assert";
 import * as path from "@std/path";
 import {
   isStagingName,
+  readExternalFileBytes,
   STAGING_PREFIX,
+  type StorageEffect,
   UngatedVaultWrite,
   VaultEffects,
 } from "../server/hub/effects.ts";
@@ -23,7 +25,8 @@ import {
 } from "../server/hub/gate.ts";
 import { VaultHub } from "../server/hub/hub.ts";
 import { versionOf } from "../server/hub/merge.ts";
-import { decodeNote, FileSystemNotes } from "../server/notes/file_system.ts";
+import { decodeVaultText, VaultSymlinkError } from "../server/hub/vault_fs.ts";
+import { FileSystemNotes } from "../server/notes/file_system.ts";
 import { auxiliaryFixture } from "./helpers/auxiliary_fixture.ts";
 import { testEnvironment } from "./helpers/environment.ts";
 
@@ -132,6 +135,56 @@ Deno.test("hub gate: effects are recorded with their origin; staging never enter
   }
 });
 
+Deno.test("hub gate: an admitted effect cannot traverse a vault symlink", () => {
+  const v = vaultWithHub();
+  try {
+    Deno.mkdirSync(`${v.vault}/real`);
+    Deno.writeTextFileSync(`${v.vault}/real/file.bin`, "original");
+    Deno.symlinkSync("real", `${v.vault}/link`);
+    const target = `${v.vault}/link/file.bin`;
+    const journal: StorageEffect[] = [];
+    assertThrows(
+      () =>
+        v.gate.apply(
+          [target],
+          "test",
+          journal,
+          () => v.effects.replace(target, "replacement"),
+        ),
+      VaultSymlinkError,
+      "Vault route contains a symlink",
+    );
+    assertEquals(journal, []);
+    assertEquals(Deno.readTextFileSync(`${v.vault}/real/file.bin`), "original");
+
+    const dangling = `${v.vault}/dangling`;
+    Deno.symlinkSync("missing", dangling);
+    v.gate.apply([dangling], "test", [], () => v.effects.remove(dangling));
+    assertEquals(occupied(dangling), false);
+  } finally {
+    v.close();
+  }
+});
+
+Deno.test("external write base reads a regular file and does not open another kind of entry", () => {
+  const v = vaultWithHub();
+  try {
+    const external = `${v.root}/external.bin`;
+    Deno.writeFileSync(external, new Uint8Array([1, 2]));
+    assertEquals(
+      readExternalFileBytes(external, { regularOnly: true }),
+      new Uint8Array([1, 2]),
+    );
+    assertEquals(readExternalFileBytes(v.root, { regularOnly: true }), null);
+    assertEquals(
+      readExternalFileBytes(`${v.root}/absent`, { regularOnly: true }),
+      null,
+    );
+  } finally {
+    v.close();
+  }
+});
+
 Deno.test("hub gate: bases resolve per content type", () => {
   const text = (content: string) => ({
     version: versionOf(new TextEncoder().encode(content)),
@@ -221,7 +274,7 @@ Deno.test("hub gate: a note's version is its raw-byte hash, equal to the hub's",
         Deno.readTextFileSync(`${v.vault}/${name}.md`),
         "decoded as before",
       );
-      assertEquals(decodeNote(bytes), note.content);
+      assertEquals(decodeVaultText(bytes), note.content);
       assertEquals(note.version, versionOf(bytes));
       assertEquals(note.version, v.hub.fileState(`${name}.md`)!.hash);
     }

@@ -6,6 +6,7 @@ import {
   hashPassword,
   isValidNotePath,
   resolveInRoot,
+  resolveReadableInRoot,
   verifyPassword,
 } from "../server/helpers.ts";
 
@@ -100,14 +101,21 @@ Deno.test("resolveInRoot: rejects symlink escape", async () => {
   }
 });
 
-Deno.test("resolveInRoot: allows symlink that stays inside", async () => {
+Deno.test("root resolution: refuses descendant symlinks and accepts a symlinked root", async () => {
   const tmp = await Deno.makeTempDir();
   try {
     const root = `${tmp}/root`;
     await Deno.mkdir(`${root}/real`, { recursive: true });
     await Deno.symlink(`${root}/real`, `${root}/link`);
-    const resolved = resolveInRoot(root, "link/note.md");
-    assertEquals(resolved, `${await Deno.realPath(root)}/real/note.md`);
+    await Deno.writeTextFile(`${root}/real/note.md`, "note");
+    await Deno.symlink(root, `${tmp}/alias`);
+    for (const resolve of [resolveInRoot, resolveReadableInRoot]) {
+      assertEquals(
+        resolve(`${tmp}/alias`, "real/note.md"),
+        `${root}/real/note.md`,
+      );
+      assertThrows(() => resolve(root, "link/note.md"), Error, "symlink");
+    }
   } finally {
     await Deno.remove(tmp, { recursive: true });
   }

@@ -340,6 +340,47 @@ Deno.test("plugin bases: binary file writes compare versions, never merge", asyn
   });
 });
 
+Deno.test("plugin write actions refuse in-vault note and binary symlinks before resolving them", async () => {
+  await withWriter(async (w) => {
+    for (const extension of ["md", "bin"]) {
+      await w.outside(`original.${extension}`, "original");
+      await Deno.symlink(
+        `original.${extension}`,
+        `${w.vault}/alias.${extension}`,
+      );
+      await assertRejects(
+        () =>
+          w.file(`alias.${extension}`, "replacement", {
+            base: {
+              kind: "version",
+              version: w.version(`original.${extension}`),
+            },
+          }),
+        Error,
+        "plugin handler failed",
+      );
+      assertEquals(w.read(`original.${extension}`), "original");
+    }
+  });
+});
+
+Deno.test("managed plugin reads keep tracked dotfiles but refuse in-vault symlinks", async () => {
+  await withWriter(async (w) => {
+    await Deno.mkdir(`${w.vault}/.obsidian`);
+    await w.outside(".obsidian/config.json", "{}");
+    await Deno.symlink(".obsidian", `${w.vault}/alias`);
+    assertEquals(
+      await w.command("readFile", { path: ".obsidian/config.json" }),
+      { version: w.version(".obsidian/config.json"), size: 2 },
+    );
+    await assertRejects(
+      () => w.command("readFile", { path: "alias/config.json" }),
+      Error,
+      "plugin handler failed",
+    );
+  });
+});
+
 Deno.test("plugin contract 2: published everywhere; render Workers cannot write files", async () => {
   assertEquals(PLUGIN_CONTRACT_VERSION, 2);
   await withWriter(async (w) => {

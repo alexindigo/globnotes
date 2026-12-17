@@ -10,14 +10,22 @@ import {
  * of the Python server. Boots real server subprocesses.
  */
 
-import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertStrictEquals,
+  assertStringIncludes,
+  assertThrows,
+} from "@std/assert";
 import * as path from "@std/path";
+import { FileServing, ValueError } from "../server/files/file_serving.ts";
 import { rewriteIndexHtml } from "../server/helpers.ts";
+import { VaultStorageIoError } from "../server/hub/vault_fs.ts";
 import { bootServer, type TestServer } from "./helpers/boot.ts";
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
 
-Deno.test("review round 2: HTTP file and note routes deny metadata aliases and serve ordinary aliases", async () => {
+Deno.test("HTTP file and note routes refuse both metadata and ordinary aliases", async () => {
   const server = await bootWithApp();
   try {
     const metadata = path.join(server.vault, ".globnotes");
@@ -57,13 +65,48 @@ Deno.test("review round 2: HTTP file and note routes deny metadata aliases and s
     const hiddenBody = await hiddenNote.text();
     assert([400, 404].includes(hiddenNote.status));
     assertEquals(hiddenBody.includes("# Private fixture"), false);
-    const ordinary = await fetch(`${server.baseUrl}/ordinary-link.md?raw=1`);
-    assertEquals([ordinary.status, await ordinary.text()], [
-      200,
-      "# Visible note",
-    ]);
+    for (
+      const route of [
+        "/ordinary-link.md?raw=1",
+        "/_/api/files/ordinary-link.md",
+        "/_/api/notes/ordinary-link",
+      ]
+    ) {
+      const ordinary = await fetch(server.baseUrl + route);
+      assertEquals(ordinary.status, 404, route);
+      assertEquals((await ordinary.text()).includes("# Visible note"), false);
+    }
   } finally {
     await cleanup(server);
+  }
+});
+
+Deno.test("file serving distinguishes permission failure from refusal or malformed input", async () => {
+  const vault = await Deno.makeTempDir();
+  const target = path.join(vault, "Locked.bin");
+  const stat = Deno.statSync;
+  const lstat = Deno.lstatSync;
+  const denied = new Deno.errors.PermissionDenied("locked fixture");
+  try {
+    await Deno.writeTextFile(target, "private");
+    const files = new FileServing(vault);
+    Deno.statSync = (file) => {
+      if (file === target) throw denied;
+      return stat(file);
+    };
+    Deno.lstatSync = (file) => {
+      if (file === target) throw denied;
+      return lstat(file);
+    };
+    assertStrictEquals(
+      assertThrows(() => files.get("Locked.bin"), VaultStorageIoError).cause,
+      denied,
+    );
+    assertThrows(() => files.get("directory\\file"), ValueError);
+  } finally {
+    Deno.statSync = stat;
+    Deno.lstatSync = lstat;
+    await Deno.remove(vault, { recursive: true });
   }
 });
 
@@ -209,10 +252,10 @@ Deno.test("files: API get", async (t) => {
     });
 
     await t.step(
-      "traversal attempt → 404 (hidden dot-segment check)",
+      "malformed traversal attempt returns 400",
       async () => {
         const res = await api("..%2Fetc%2Fpasswd");
-        assertEquals(res.status, 404);
+        assertEquals(res.status, 400);
         await res.body?.cancel();
       },
     );

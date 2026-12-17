@@ -13,14 +13,13 @@ import {
 } from "./contracts.ts";
 import { type ParsedMetadata, parseMetadata } from "./parse.ts";
 import type { ObservedClock } from "../observed_time.ts";
+import type { VaultFs } from "../hub/vault_fs.ts";
 
 class ReplanMetadata extends Error {}
 
-async function readCurrent(path: string): Promise<Uint8Array> {
-  const file = await Deno.open(path, { read: true });
+async function readCurrent(fs: VaultFs, relative: string): Promise<Uint8Array> {
+  const { handle: file, info } = fs.openRead(relative, "tracked");
   try {
-    const info = await file.stat();
-    if (!info.isFile) throw new Error("not a file");
     if (info.size > METADATA_LIMITS.body) throw new RangeError("too_large");
     const chunks: Uint8Array[] = [];
     let size = 0;
@@ -297,8 +296,12 @@ export class MetadataProjection {
       if (this.hub.fileState(path)!.size > METADATA_LIMITS.body) {
         throw new RangeError("too_large");
       }
-      const bytes = await (this.adapters.read ?? readCurrent)(target);
-      if (this.#stopped) return null;
+      const bytes = await (this.adapters.read
+        ? this.adapters.read(target)
+        : readCurrent(this.hub.fs, path));
+      if (this.#stopped) {
+        return null;
+      }
       this.#paths.target(path);
       if (bytes.length > METADATA_LIMITS.body) {
         throw new RangeError("too_large");

@@ -439,3 +439,67 @@ Deno.test("VaultFs walk keeps sorted tracked siblings and isolates an unreadable
       restore();
     }
   }));
+
+Deno.test("VaultFs content namespace excludes machinery but keeps readable names and a symlinked root", () =>
+  fixture((fs, vault, parent) => {
+    const name = "Question?:*.md";
+    const bytes = new Uint8Array([0xef, 0xbb, 0xbf, 0x3f, 0xff]);
+    Deno.writeFileSync(`${vault}/${name}`, bytes);
+    for (const dir of [".hidden", ".obsidian", "_"]) {
+      Deno.mkdirSync(`${vault}/${dir}`);
+      Deno.writeTextFileSync(`${vault}/${dir}/note.md`, "excluded");
+    }
+    Deno.symlinkSync(name, `${vault}/alias.md`);
+    Deno.symlinkSync(".obsidian", `${vault}/alias`);
+    Deno.symlinkSync(vault, `${parent}/root-alias`);
+    const aliased = new VaultFs(
+      new VaultRoot(`${parent}/root-alias`, fs.root.reserved),
+    );
+    assertEquals(
+      aliased.walk([""], "content").entries.map(({ relative }) => relative),
+      ["", name],
+    );
+    assertEquals(
+      aliased.listDir("", "content").map(({ relative }) => relative),
+      [name],
+    );
+    const inspected = aliased.inspect(name, "content")!;
+    assertEquals(aliased.readText(name), {
+      text: "\uFEFF?\uFFFD",
+      size: bytes.length,
+      mtimeMs: inspected.mtimeMs,
+    });
+    assertEquals(
+      aliased.resolveWriteTarget("fresh/new.md"),
+      `${vault}/fresh/new.md`,
+    );
+    for (
+      const excluded of [
+        ".hidden/note.md",
+        ".obsidian/note.md",
+        "_/note.md",
+        "alias.md",
+        "alias/note.md",
+        "state/private.md",
+      ]
+    ) {
+      assertEquals(
+        assertThrows(() => aliased.inspect(excluded, "content"), VaultPathError)
+          .kind,
+        "refused",
+      );
+    }
+    assertEquals(
+      assertThrows(
+        () => aliased.inspect("bad\\name.md", "content"),
+        VaultPathError,
+      ).kind,
+      "malformed",
+    );
+    assertThrows(
+      () => aliased.resolveWriteTarget("alias/never-created.md"),
+      VaultPathError,
+      "symlink",
+    );
+    assertEquals(aliased.inspect(".obsidian/note.md")?.kind, "file");
+  }));

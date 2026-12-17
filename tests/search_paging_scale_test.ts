@@ -47,15 +47,25 @@ Deno.test("search paging: first and deep scoped pages materialize only their row
       GLOBNOTES__INDEX_BATCHDELAY: "0",
       GLOBNOTES__INDEX_BATCHSIZE: "2000",
     });
+    const notes = new FileSystemNotes(vault, {}, testServices(env).notes);
+    // All documents have equal token counts and marker frequency, hence tied
+    // relevance. Fix inventory order so rowid ties follow fixture order.
     const indexer = new Fts5Indexer(
       testMetadata(path.join(vault, ".globnotes")),
       testServices(env).index,
       work.adapters,
+      {
+        fs: notes.fs,
+        inventory: () => ({
+          ok: true,
+          files: fixture.map(({ path, modified }) => ({
+            diskPath: `${path}.md`,
+            mtimeMs: modified * 1000,
+          })),
+        }),
+        syncCompleted() {},
+      },
     );
-    const notes = new FileSystemNotes(vault, {}, testServices(env).notes);
-    // All documents have equal token counts and marker frequency, hence tied
-    // relevance. Fix inventory order so rowid ties follow fixture order.
-    notes.listAllNoteFilenames = () => fixture.map((note) => `${note.path}.md`);
     initState(
       new GlobalConfig(env),
       null,

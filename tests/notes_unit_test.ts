@@ -188,12 +188,41 @@ Deno.test("index: external nested files are indexed", () =>
   }));
 
 Deno.test("index: hidden dirs are not indexed", () =>
-  withState(async ({ indexer, notes }) => {
+  withState(async ({ indexer, notes, vault }) => {
+    for (
+      const [dir, filename] of [
+        [".hidden", "secret.md"],
+        [".obsidian", "note.md"],
+        ["_", "app.md"],
+      ]
+    ) {
+      Deno.mkdirSync(path.join(vault, dir));
+      Deno.writeTextFileSync(path.join(vault, dir, filename), "excluded");
+    }
     notes.create({ path: "real/note", content: "x" });
     indexer.startBackgroundSync();
     await awaitIndexReady(indexer);
-    const titles = indexer.search("*").map((r) => r.path);
-    assert(titles.every((t) => !t.startsWith(".")));
+    assertEquals(notes.listAllNoteFilenames(), ["real/note.md"]);
+    assertEquals(indexer.search("*").map((r) => r.path), ["real/note"]);
+  }));
+
+Deno.test("in-vault symlinks are refused by note reads, search indexing and creates", () =>
+  withState(async ({ notes, indexer, vault }) => {
+    Deno.mkdirSync(path.join(vault, "real"));
+    Deno.writeTextFileSync(path.join(vault, "real", "note.md"), "unique");
+    Deno.symlinkSync("real/note.md", path.join(vault, "alias.md"));
+    Deno.symlinkSync("real", path.join(vault, "directory-alias"));
+    indexer.startBackgroundSync();
+    await indexer.settle();
+    assertThrows(() => notes.get("alias"), NoteNotFoundError);
+    assertThrows(() => indexer.reindexNote("alias"), Error, "symlink");
+    assertEquals(indexer.search("unique").map((r) => r.path), ["real/note"]);
+    assertThrows(
+      () =>
+        notes.create({ path: "directory-alias/new", content: "never written" }),
+      InvalidPathError,
+    );
+    assertEquals(directoryNames(path.join(vault, "real")), ["note.md"]);
   }));
 
 Deno.test("index: search matches path segment", () =>
@@ -639,7 +668,7 @@ for (const phase of ["preparation", "commit"] as const) {
     }));
 }
 
-Deno.test("review round 4: moving a directory attachment symlink leaves its target metadata in place", () =>
+Deno.test("note move leaves a symlinked attachment and its target in place", () =>
   withState(({ notes, vault }) => {
     const shared = path.join(vault, "shared");
     const metadata = path.join(shared, ".globnotes", "fixture.json");
@@ -657,17 +686,10 @@ Deno.test("review round 4: moving a directory attachment symlink leaves its targ
       { newPath: "destination/note" },
       "move",
     );
-    assertEquals(
-      prepared.attachments.map((
-        { oldPath, directory },
-      ) => [oldPath, directory]),
-      [
-        ["source/assets", true],
-      ],
-    );
-    assertEquals(notes.commitUpdate(prepared).content, "[assets](./assets)");
-    assertEquals(directoryNames(source), ["keep.txt"]);
-    assertEquals(directoryNames(destination), ["assets", "note.md"]);
-    assertEquals(Deno.readLinkSync(path.join(destination, "assets")), shared);
+    assertEquals(prepared.attachments, []);
+    assertEquals(notes.commitUpdate(prepared).content, content);
+    assertEquals(directoryNames(source), ["assets", "keep.txt"]);
+    assertEquals(directoryNames(destination), ["note.md"]);
+    assertEquals(Deno.readLinkSync(path.join(source, "assets")), shared);
     assertEquals(Deno.readTextFileSync(metadata), "metadata");
   }));

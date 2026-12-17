@@ -308,6 +308,34 @@ Deno.test("conflict resolution: exact binary/invalid UTF-8/large/extensionless c
   }
 });
 
+Deno.test("conflict resolution: copy choice reads reviewed bytes in the tracked namespace", async () => {
+  const f = await hubOperationsFixture();
+  try {
+    const reviewed = pair(f);
+    const copy = Deno.readFileSync(`${f.vault}/copy.md`);
+    const readBytes = f.hub.fs.readBytes.bind(f.hub.fs);
+    const reads: Array<[string, string | undefined]> = [];
+    f.hub.fs.readBytes = (relative, options, namespace) => {
+      reads.push([relative, namespace]);
+      return readBytes(relative, options, namespace);
+    };
+    const result = await f.operations.resolveConflict("pair", {
+      ...reviewed,
+      action: "copy",
+    }, f.api());
+    assert("action" in result);
+    assertEquals(reads, [["copy.md", "tracked"]]);
+    assertEquals(result.removed, ["copy.md"]);
+    assertEquals(result.remaining, [{
+      path: "original.md",
+      version: versionOf(copy),
+    }]);
+    assertEquals(Deno.readFileSync(`${f.vault}/original.md`), copy);
+  } finally {
+    await f.close();
+  }
+});
+
 Deno.test("conflict resolution: one selected copy closes, shared relationships close only on actual deletion", async () => {
   const f = await hubOperationsFixture();
   try {

@@ -271,15 +271,13 @@ Deno.test("identity HTTP reads: actual file read and lazy body delivery recheck 
       `${f.root}/notes/attachment.txt`,
       "private attachment",
     );
-    const get = createIdentityFileGet(
-      f.auth,
-      new FileServing(`${f.root}/notes`),
-    );
-    const read = Deno.readFileSync;
+    const files = new FileServing(`${f.root}/notes`);
+    const get = createIdentityFileGet(f.auth, files);
+    const read = files.fs.readBytes.bind(files.fs);
     const events: string[] = [];
-    Deno.readFileSync = (path) => {
-      const bytes = read(path);
-      if (String(path).endsWith("attachment.txt")) {
+    files.fs.readBytes = (...args) => {
+      const bytes = read(...args);
+      if (args[0] === "attachment.txt") {
         events.push("read");
         f.policy("none");
       }
@@ -292,7 +290,7 @@ Deno.test("identity HTTP reads: actual file read and lazy body delivery recheck 
         "Access policy changed while this operation was pending; it was not applied.",
       );
     } finally {
-      Deno.readFileSync = read;
+      files.fs.readBytes = read;
     }
     assertEquals(events, ["read"]);
     f.policy("view");

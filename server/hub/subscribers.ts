@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 /** Projections of committed hub batches. Ordering is index first, facts second. */
-import * as path from "@std/path";
 import { createUuid } from "../../shared/uuid.ts";
 import type { PluginLifecycle } from "../plugins/lifecycle.ts";
 import type { Indexer } from "../state.ts";
@@ -8,8 +7,11 @@ import type { VaultHub } from "./hub.ts";
 import type { ChangeEntry } from "./types.ts";
 import { logger } from "../logger.ts";
 
-const notePath = (name: string | null) =>
-  name?.endsWith(".md") ? name.slice(0, -3) : null;
+function notePath(hub: VaultHub, name: string | null): string | null {
+  return name?.endsWith(".md") && hub.fs.acceptsTrackedPath(name, "content")
+    ? name.slice(0, -3)
+    : null;
+}
 
 function projectEntries(
   entries: ChangeEntry[],
@@ -31,7 +33,8 @@ export function subscribeIndex(hub: VaultHub, indexer: Indexer): () => void {
   return hub.subscribe((entries) => {
     const project = () =>
       projectEntries(entries, "index", (entry) => {
-        const current = notePath(entry.path), old = notePath(entry.oldPath);
+        const current = notePath(hub, entry.path),
+          old = notePath(hub, entry.oldPath);
         if (entry.kind === "renamed" && old !== null) {
           indexer.deleteFromIndex(old);
         }
@@ -53,12 +56,12 @@ export function subscribeExternalFacts(
   return hub.subscribe((entries) => {
     const changed = new Set<string>();
     const publish = (action: "create" | "save" | "delete", name: string) => {
-      const current = notePath(name);
+      const current = notePath(hub, name);
       if (current === null) return;
-      changed.add(current);
       const content = action === "delete"
         ? null
-        : Deno.readTextFileSync(path.join(hub.root, name));
+        : hub.fs.readText(name, "content").text;
+      changed.add(current);
       lifecycle.observe({
         operationId: createUuid(),
         action,

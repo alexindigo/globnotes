@@ -7,6 +7,7 @@
  */
 
 import * as path from "@std/path";
+import { assertNoVaultSymlinks } from "./hub/vault_fs.ts";
 
 export function camelCase(snakeCaseStr: string): string {
   /** Return the given snake_case string in camelCase. */
@@ -90,42 +91,19 @@ export function isReadableNotePath(value: string): string {
  * create-time isValidNotePath; containment check identical. */
 export function resolveReadableInRoot(root: string, relPath: string): string {
   isReadableNotePath(relPath);
-  const rootReal = realpathSync(root);
-  const resolved = realpathSync(path.join(rootReal, relPath));
-  if (!isSubpath(rootReal, resolved)) {
-    throw new Error(`'${relPath}' resolves outside the root directory`);
-  }
-  return resolved;
+  const rootReal = Deno.realPathSync(root);
+  assertNoVaultSymlinks(rootReal, relPath);
+  return path.join(rootReal, relPath);
 }
 
 export function resolveInRoot(root: string, relPath: string): string {
   /** Resolve relPath inside root and verify containment.
-   * Returns the absolute, symlink-resolved path. Throws if relPath is not a
-   * valid note path or if the resolved path escapes root ('..' or symlinks). */
+   * Returns the absolute path under the canonical root. Refuses symlinks
+   * below that root, but allows a missing write target. */
   isValidNotePath(relPath);
-  const rootReal = realpathSync(root);
-  const resolved = realpathSync(path.join(rootReal, relPath));
-  if (!isSubpath(rootReal, resolved)) {
-    throw new Error(`'${relPath}' resolves outside the root directory`);
-  }
-  return resolved;
-}
-
-/** realpath that tolerates the final path not existing yet (new files):
- * resolves the deepest existing ancestor and appends the remainder. */
-function realpathSync(p: string): string {
-  try {
-    return Deno.realPathSync(p);
-  } catch {
-    const parent = path.dirname(p);
-    if (parent === p) return p; // filesystem root, give up
-    return path.join(realpathSync(parent), path.basename(p));
-  }
-}
-
-function isSubpath(root: string, candidate: string): boolean {
-  const rel = path.relative(root, candidate);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  const rootReal = Deno.realPathSync(root);
+  assertNoVaultSymlinks(rootReal, relPath, { allowMissing: true });
+  return path.join(rootReal, relPath);
 }
 
 // region Password hashing

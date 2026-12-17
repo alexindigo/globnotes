@@ -40,6 +40,7 @@ import {
 import { pluginSettled } from "./helpers/plugin_ready.ts";
 import { done, pending as waitPending, waitUntil } from "./helpers/wait.ts";
 import { processClock } from "../server/observed_time.ts";
+import { bounded } from "./helpers/worker_liveness.ts";
 
 for (
   const change of [
@@ -59,12 +60,12 @@ for (
     let prepared: OperationFact | undefined,
       pending: Promise<unknown> | undefined;
     try {
-      Deno.mkdirSync(`${b.fixture.vault}/a`);
+      const chosen = `${b.fixture.vault}/chosen`;
+      Deno.mkdirSync(chosen);
       Deno.mkdirSync(`${b.fixture.vault}/b`);
-      Deno.symlinkSync("a", `${b.fixture.vault}/chosen`);
       if (change === "unchanged-collision") {
         Deno.writeTextFileSync(
-          `${b.fixture.vault}/a/photo.png`,
+          `${chosen}/photo.png`,
           "preserved existing photo",
         );
       }
@@ -89,12 +90,12 @@ for (
         (value) => ({ ok: true, value }),
         (error) => ({ ok: false, status: error.status, code: error.code }),
       );
-      await reached.promise;
+      await bounded(reached.promise, "pre-upload receives the prepared target");
       const filename = prepared!.metadata!.filename as string,
-        originalTarget = `${b.fixture.vault}/a/${filename}`;
+        originalTarget = `${chosen}/${filename}`;
       if (change === "retarget") {
-        Deno.removeSync(`${b.fixture.vault}/chosen`);
-        Deno.symlinkSync("b", `${b.fixture.vault}/chosen`);
+        Deno.renameSync(chosen, `${b.fixture.vault}/a`);
+        Deno.symlinkSync("b", chosen);
       }
       if (change === "directory-occupation") Deno.mkdirSync(originalTarget);
       if (change === "symlink-occupation") {
@@ -125,7 +126,7 @@ for (
           new Uint8Array([4, 5, 6]),
         );
         assertEquals(
-          Deno.readTextFileSync(`${b.fixture.vault}/a/photo.png`),
+          Deno.readTextFileSync(`${chosen}/photo.png`),
           "preserved existing photo",
         );
       } else {

@@ -13,6 +13,7 @@ import {
 import { NoteChangedError } from "../notes/expectation.ts";
 import { OperationError } from "../plugins/errors.ts";
 import { IndexUnavailableError } from "./vault.ts";
+import { VaultStorageIoError } from "../hub/vault_fs.ts";
 
 export const READ_ONLY_MESSAGE =
   "This globnotes instance is read-only: notes can be searched and read, " +
@@ -130,7 +131,11 @@ function internalMessage(error: unknown, path?: string): string {
     return `globnotes can't read ${named} as a note: a folder is in its ` +
       "place on the server's disk. Use globnotes_list_folder to look inside.";
   }
-  if (error instanceof Deno.errors.PermissionDenied) {
+  if (
+    error instanceof Deno.errors.PermissionDenied ||
+    (error instanceof VaultStorageIoError &&
+      error.cause instanceof Deno.errors.PermissionDenied)
+  ) {
     return `globnotes has no permission to access ${named} on the server's ` +
       "disk, so nothing was read or changed. The server's administrator can " +
       "fix the file permissions.";

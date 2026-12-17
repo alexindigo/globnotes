@@ -11,9 +11,9 @@ export function indexWork() {
   let outerTransactions = 0, depth = 0;
   const databases: DatabaseSync[] = [];
   const adapters: Partial<IndexerAdapters> = {
-    readText(filepath) {
-      reads.push(filepath);
-      return fileAdapters.readText(filepath);
+    readText(filename, fs) {
+      reads.push(`${fs.root.canonical}/${filename}`);
+      return fileAdapters.readText(filename, fs);
     },
     openDatabase(filepath) {
       const db = new DatabaseSync(filepath);

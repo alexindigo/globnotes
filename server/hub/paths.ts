@@ -2,6 +2,11 @@
 import { createHmac } from "node:crypto";
 import * as path from "@std/path";
 
+/** Staging names are reserved in every tracked namespace. */
+export const STAGING_PREFIX = ".globnotes-staging-";
+export const isStagingName = (name: string): boolean =>
+  path.basename(name).startsWith(STAGING_PREFIX);
+
 export const pathKey = (value: string): string => value.normalize("NFC");
 export function anonymousPath(secret: string, value: string): string {
   return createHmac(

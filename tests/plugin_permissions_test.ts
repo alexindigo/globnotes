@@ -198,17 +198,20 @@ for (const stateInVault of [false, true]) {
         `${b.fixture.statePath}/config.json`,
         '{"auth_type":"none","host_config_marker":"PRIVATE CONFIG"}',
       );
-      if (stateInVault) {
-        Deno.symlinkSync(note, `${b.fixture.vault}/Alias-state.md`);
-      }
       const stateDirectory = path.relative(
         b.fixture.vault,
         b.fixture.statePath,
       );
       b.indexer.reindexNote("Public");
       if (stateInVault) {
+        // Keep the stale index row that a regular note could have left behind
+        // when its path was replaced by a symlink to host state.
+        const alias = `${b.fixture.vault}/Alias-state.md`;
+        Deno.writeTextFileSync(alias, body);
         b.indexer.reindexNote(`${stateDirectory}/Host`);
         b.indexer.reindexNote("Alias-state");
+        Deno.removeSync(alias);
+        Deno.symlinkSync(note, alias);
       }
       await b.fixture.install("renderer", {
         capabilities: { read: ["vault", b.fixture.statePath] },

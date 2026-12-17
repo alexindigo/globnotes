@@ -12,8 +12,9 @@
 import * as path from "@std/path";
 import { createUuid } from "../../shared/uuid.ts";
 import { containsDirectoryPath } from "../vaults/layout.ts";
-import { within } from "./paths.ts";
+import { isStagingName, STAGING_PREFIX, within } from "./paths.ts";
 import { hasReservedSegment } from "./reserved_roots.ts";
+import { assertNoVaultSymlinks, isAbsenceError } from "./vault_fs.ts";
 
 export interface StorageEffect {
   kind: "write" | "rename" | "remove" | "mkdir";
@@ -27,10 +28,22 @@ export interface Displacement {
   destination?: string;
 }
 
-/** Reserved basename prefix of gate staging files (hub/scanner.ts skips it). */
-export const STAGING_PREFIX = ".globnotes-staging-";
-export const isStagingName = (name: string): boolean =>
-  path.basename(name).startsWith(STAGING_PREFIX);
+export { isStagingName, STAGING_PREFIX } from "./paths.ts";
+
+/** Read a grant-checked file outside the vault. Write bases only describe
+ * regular files, so probing a base never opens a directory or special file. */
+export function readExternalFileBytes(
+  file: string,
+  { regularOnly = false }: { regularOnly?: boolean } = {},
+): Uint8Array | null {
+  try {
+    if (regularOnly && !Deno.statSync(file).isFile) return null;
+    return Deno.readFileSync(file);
+  } catch (error) {
+    if (isAbsenceError(error)) return null;
+    throw error;
+  }
+}
 
 /** A vault effect was attempted outside the hub gate. */
 export class UngatedVaultWrite extends Error {
@@ -112,6 +125,7 @@ export function withGatePass<T>(
  * external roots) need no pass; targets inside it need a live pass. */
 export class VaultEffects {
   readonly #roots: string[];
+  readonly #canonical: string;
   readonly #protectedRoots?: () => readonly string[];
   constructor(
     vaultRoot: string | { configured: string; canonical: string },
@@ -120,6 +134,7 @@ export class VaultEffects {
     const roots = typeof vaultRoot === "string"
       ? [path.resolve(vaultRoot), canonicalLoose(vaultRoot)]
       : [vaultRoot.configured, vaultRoot.canonical];
+    this.#canonical = roots[1];
     this.#roots = [...new Set(roots)];
     this.#protectedRoots = options.protectedRoots;
   }
@@ -134,7 +149,7 @@ export class VaultEffects {
 
   /** A directory effect is also admitted on the route to a covered path:
    * creating a covered file's missing parents, pruning its emptied ones. */
-  #admit(target: string, directory = false): void {
+  #admit(target: string, directory = false, allowSymlinkLeaf = false): void {
     if (!this.inVault(target)) return;
     const canonical = canonicalLoose(target);
     if (
@@ -142,6 +157,17 @@ export class VaultEffects {
         within(root, canonical) || (directory && within(canonical, root))
       )
     ) throw new UngatedVaultWrite(target);
+    this.#checkRoute(target, allowSymlinkLeaf);
+  }
+
+  #checkRoute(target: string, allowSymlinkLeaf = false): void {
+    const resolved = path.resolve(target);
+    const root = this.#roots.find((root) => within(root, resolved));
+    if (root === undefined) return;
+    assertNoVaultSymlinks(this.#canonical, path.relative(root, resolved), {
+      allowMissing: true,
+      allowSymlinkLeaf,
+    });
   }
   #record(effect: StorageEffect): void {
     active?.journal.push(effect);
@@ -243,7 +269,7 @@ export class VaultEffects {
     committed?.();
   }
   remove(file: string): void {
-    this.#admit(file);
+    this.#admit(file, false, true);
     if (this.#protectedRoots) {
       assertNotProtectingSubtree(file, this.#protectedRoots(), this.#roots);
     }
@@ -268,6 +294,7 @@ export class VaultEffects {
   /** A new staging file in `directory` (reserved name, mode 0600). Needs no
    * pass: staging is not vault content and is never reported. */
   async stage(directory: string): Promise<{ path: string; file: Deno.FsFile }> {
+    this.#checkRoute(directory);
     const staging = path.join(directory, `${STAGING_PREFIX}${createUuid()}`);
     const file = await Deno.open(staging, {
       read: true,
@@ -280,6 +307,7 @@ export class VaultEffects {
   /** Publish a staging file onto `target` (replacing it when present). */
   publish(staging: string, target: string): void {
     if (!isStagingName(staging)) throw new Error("not a staging file");
+    this.#checkRoute(staging);
     this.#admit(target);
     const committed = active?.capture?.([{ kind: "replace", file: target }]);
     Deno.renameSync(staging, target);
@@ -289,6 +317,7 @@ export class VaultEffects {
   /** Remove a leftover staging file. */
   discard(staging: string): void {
     if (!isStagingName(staging)) throw new Error("not a staging file");
+    this.#checkRoute(staging, true);
     Deno.removeSync(staging);
   }
 }

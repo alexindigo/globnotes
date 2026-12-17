@@ -309,6 +309,8 @@ Deno.test("mcp protocol: storage failures don't show server paths", async () => 
     await Deno.writeTextFile(path.join(vault, "Locked.md"), "# Locked\n");
     await Deno.chmod(path.join(vault, "Locked.md"), 0o000);
     await Deno.symlink(outside, path.join(vault, "Elsewhere"));
+    await Deno.writeTextFile(path.join(vault, "Visible.md"), "visible fixture");
+    await Deno.symlink("Visible.md", path.join(vault, "Alias.md"));
     const cases: [string, Record<string, unknown>, string][] = [
       [
         "globnotes_get_note",
@@ -319,7 +321,8 @@ Deno.test("mcp protocol: storage failures don't show server paths", async () => 
         path: "Folder",
         expected_hash: "0".repeat(64),
       }, "can't read 'Folder'"],
-      ["globnotes_list_folder", { path: "Elsewhere" }, "Invalid folder"],
+      ["globnotes_list_folder", { path: "Elsewhere" }, "not found"],
+      ["globnotes_get_note", { path: "Alias" }, "not found"],
       ["globnotes_list_folder", { path: "Locked.md" }, "not found"],
       ["globnotes_get_note", { path: "x".repeat(300) }, "unexpected server"],
       ["globnotes_search_notes", { query: '"open' }, "can't parse the query"],

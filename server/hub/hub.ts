@@ -112,7 +112,7 @@ export class VaultHub {
     return this.#stateRoot;
   }
   constructor(
-    notesPath: string | VaultRoot,
+    notesPath: string | VaultRoot | VaultFs,
     statePath: string,
     settings: HubSettings = serviceSettings(config()).hub,
     options: {
@@ -127,14 +127,20 @@ export class VaultHub {
       throw new Error("Hub scanIntervalMs must be positive and finite");
     }
     this.#stateRoot = Deno.realPathSync(statePath);
+    const supplied = notesPath instanceof VaultFs ? notesPath : undefined;
     const binding = typeof notesPath === "string"
       ? new VaultRoot(
         notesPath,
         options.reservedRoots ?? ReservedRoots.fromStatePath(statePath),
       )
+      : notesPath instanceof VaultFs
+      ? notesPath.root
       : notesPath;
     const root = binding.withReservedState(this.#stateRoot);
-    this.fs = new VaultFs(root);
+    if (supplied && root !== binding) {
+      throw new Error("Vault reader does not reserve the hub store path");
+    }
+    this.fs = supplied ?? new VaultFs(root);
     this.root = root.canonical;
     this.reserved = root.reserved;
     this.store = new HubStore(statePath, options);

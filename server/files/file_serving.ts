@@ -11,15 +11,17 @@
  */
 
 import * as path from "@std/path";
-import {
-  isValidNotePath,
-  resolveInRoot,
-  resolveReadableInRoot,
-} from "../helpers.ts";
+import { isValidNotePath } from "../helpers.ts";
 import { logger } from "../logger.ts";
 import { guessType } from "./mimetypes.ts";
 import { VaultEffects } from "../hub/effects.ts";
 import { ReservedRoots } from "../hub/reserved_roots.ts";
+import {
+  isAbsenceError,
+  VaultFs,
+  VaultPathError,
+  VaultRoot,
+} from "../hub/vault_fs.ts";
 
 const MARKDOWN_EXT = ".md";
 
@@ -98,52 +100,46 @@ export class FileServing {
   readonly storagePath: string;
   /** Vault effects run only inside the hub gate (server/hub/gate.ts). */
   readonly effects: VaultEffects;
-  private readonly reservedRoots: ReservedRoots;
+  readonly fs: VaultFs;
 
   constructor(
     storagePath: string,
     effects: VaultEffects = new VaultEffects(storagePath),
     reservedRoots?: ReservedRoots,
+    fs?: VaultFs,
   ) {
     this.storagePath = storagePath;
     this.effects = effects;
     try {
-      if (!Deno.statSync(this.storagePath).isDirectory) {
-        throw new Error("not a directory");
-      }
+      this.fs = fs ?? new VaultFs(
+        new VaultRoot(
+          storagePath,
+          reservedRoots ??
+            ReservedRoots.fromStatePath(path.join(storagePath, ".globnotes")),
+        ),
+      );
     } catch {
       throw new NotADirectoryError(
         `'${this.storagePath}' is not a valid directory.`,
       );
     }
-    this.reservedRoots = reservedRoots ??
-      ReservedRoots.fromStatePath(path.join(storagePath, ".globnotes"));
   }
 
   get(relPath: string, assertCurrent: () => void = () => {}): ServedFile {
     assertCurrent();
-    // Hidden files and directories are none of the app's business.
-    if (relPath.split("/").some((s) => s.startsWith("."))) {
-      throw new FileNotFoundError(`'${relPath}' not found.`);
-    }
-    let filepath: string;
+    let body: Uint8Array;
     try {
-      // Existing vault files share the notes' readable-name containment rule.
-      filepath = resolveReadableInRoot(this.storagePath, relPath);
-    } catch {
-      throw new ValueError(`'${relPath}' resolves outside the root directory`);
-    }
-    if (this.reservedRoots.isReservedVaultPath(this.storagePath, filepath)) {
-      throw new FileNotFoundError(`'${relPath}' not found.`);
-    }
-    try {
-      if (!Deno.statSync(filepath).isFile) {
-        throw new Error("not a file");
+      ({ bytes: body } = this.fs.readBytes(relPath, {}, "content"));
+    } catch (error) {
+      if (error instanceof VaultPathError && error.kind === "malformed") {
+        throw new ValueError("Invalid file path.");
       }
-    } catch {
-      throw new FileNotFoundError(`'${relPath}' not found.`);
+      if (error instanceof VaultPathError || isAbsenceError(error)) {
+        throw new FileNotFoundError(`'${relPath}' not found.`);
+      }
+      throw error;
     }
-    const ext = path.extname(filepath).toLowerCase();
+    const ext = path.extname(relPath).toLowerCase();
     const headers: Record<string, string> = {};
     let downloadName: string | null = null;
     let mediaType: string;
@@ -155,15 +151,14 @@ export class FileServing {
       mediaType = "image/svg+xml";
       headers["Content-Security-Policy"] = "script-src 'none'";
     } else {
-      mediaType = guessType(filepath) ?? "application/octet-stream";
+      mediaType = guessType(relPath) ?? "application/octet-stream";
       // Starlette appends charset to text/* types.
       if (mediaType.startsWith("text/")) mediaType += "; charset=utf-8";
     }
     if (!INLINE_EXTENSIONS.has(ext) && !TEXT_EXTENSIONS.has(ext)) {
       // Forced download.
-      downloadName = path.basename(filepath);
+      downloadName = path.basename(relPath);
     }
-    const body = Deno.readFileSync(filepath);
     assertCurrent();
     return {
       body,
@@ -188,41 +183,42 @@ export class FileServing {
     directory: string,
     rawFilename: string,
   ): { directory: string; filename: string; filepath: string } {
-    const targetDir = this.resolveCreateDirectory(directory);
+    this.#validateUploadDirectory(directory);
     const filename = FileServing.validatedFilename(rawFilename);
-    let filepath = path.join(targetDir, filename);
-    this.#assertUploadPath(filepath);
+    const relative = directory ? `${directory}/${filename}` : filename;
+    let target = this.#uploadTarget(relative);
     let resolved = filename;
+    if (target.entry?.kind === "file") {
+      resolved = FileServing.datetimeSuffixFilename(filename);
+      target = this.#uploadTarget(
+        directory ? `${directory}/${resolved}` : resolved,
+      );
+    }
+    return { directory, filename: resolved, filepath: target.absolute };
+  }
+
+  #validateUploadDirectory(directory: string): void {
+    if (!directory) return;
     try {
-      if (Deno.statSync(filepath).isFile) {
-        resolved = FileServing.datetimeSuffixFilename(filename);
-        filepath = path.join(targetDir, resolved);
+      isValidNotePath(directory);
+    } catch {
+      throw new ValueError(`Invalid directory '${directory}'.`);
+    }
+  }
+
+  #uploadTarget(relative: string) {
+    try {
+      const entry = this.fs.inspect(relative, "content");
+      return {
+        entry,
+        absolute: entry?.absolute ??
+          path.join(this.fs.root.canonical, relative),
+      };
+    } catch (error) {
+      if (error instanceof VaultPathError) {
+        throw new ValueError("Invalid upload path.");
       }
-    } catch {
-      // Path doesn't exist yet — fine.
-    }
-    if (resolved !== filename) this.#assertUploadPath(filepath);
-    return { directory, filename: resolved, filepath };
-  }
-
-  private resolveCreateDirectory(directory: string): string {
-    let target: string;
-    try {
-      target = directory
-        ? resolveInRoot(this.storagePath, directory)
-        : Deno.realPathSync(this.storagePath);
-    } catch {
-      throw new ValueError(`Invalid directory '${directory}'.`);
-    }
-    if (this.reservedRoots.isReservedVaultPath(this.storagePath, target)) {
-      throw new ValueError(`Invalid directory '${directory}'.`);
-    }
-    return target;
-  }
-
-  #assertUploadPath(filepath: string): void {
-    if (this.reservedRoots.isReservedVaultPath(this.storagePath, filepath)) {
-      throw new ValueError("Invalid upload path.");
+      throw error;
     }
   }
 
@@ -230,21 +226,17 @@ export class FileServing {
   revalidateCreate(
     prepared: { directory: string; filename: string; filepath: string },
   ): void {
-    const current = path.join(
-      this.resolveCreateDirectory(prepared.directory),
-      prepared.filename,
-    );
-    this.#assertUploadPath(current);
-    if (current !== prepared.filepath) {
+    this.#validateUploadDirectory(prepared.directory);
+    const relative = prepared.directory
+      ? `${prepared.directory}/${prepared.filename}`
+      : prepared.filename;
+    const current = this.#uploadTarget(relative);
+    if (current.absolute !== prepared.filepath) {
       throw new ValueError("Canonical upload destination changed.");
     }
-    try {
-      Deno.lstatSync(current);
-    } catch (error) {
-      if (error instanceof Deno.errors.NotFound) return;
-      throw error;
+    if (current.entry !== null) {
+      throw new ValueError("Disclosed upload target is now occupied.");
     }
-    throw new ValueError("Disclosed upload target is now occupied.");
   }
 
   /** Effectful commit of a prepared upload. createNew: a name disclosed to

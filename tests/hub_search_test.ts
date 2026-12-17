@@ -223,3 +223,33 @@ Deno.test("hub projections: a vanished first entry does not drop later index val
     await f.close();
   }
 });
+
+Deno.test("hub projections keep tracked hidden notes out of search and external note facts", async () => {
+  const f = await hubOperationsFixture();
+  try {
+    const indexer = (await f.scope.acquire(
+      () => new Fts5Indexer(testMetadata(f.config.statePath)),
+      (owner) => owner.close(),
+    )).value;
+    const facts: OperationFact[] = [], syncs: OperationFact[] = [];
+    f.scope.defer(subscribeIndex(f.hub, indexer));
+    f.scope.defer(subscribeExternalFacts(f.hub, f.lifecycle));
+    f.lifecycle.onFact((fact) => facts.push(fact));
+    f.lifecycle.onSync((fact) => syncs.push(fact));
+    Deno.mkdirSync(`${f.vault}/.obsidian`);
+    Deno.writeTextFileSync(`${f.vault}/.obsidian/hidden.md`, "tracked only");
+    Deno.writeTextFileSync(`${f.vault}/visible.md`, "visible content");
+    f.hub.scanNow();
+    assertEquals(f.hub.store.files().map(({ diskPath }) => diskPath), [
+      ".obsidian/hidden.md",
+      "visible.md",
+    ]);
+    assertEquals(indexer.search("*").map(({ path }) => path), ["visible"]);
+    assertEquals(facts.map(({ path, after }) => [path, after?.content]), [
+      ["visible", "visible content"],
+    ]);
+    assertEquals(syncs.map(({ changedPaths }) => changedPaths), [["visible"]]);
+  } finally {
+    await f.close();
+  }
+});

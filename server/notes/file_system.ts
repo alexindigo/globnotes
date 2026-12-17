@@ -16,19 +16,13 @@ import {
   NoteExistsError,
   NoteNotFoundError,
 } from "./models.ts";
-import {
-  isReadableNotePath,
-  isValidNotePath,
-  resolveInRoot,
-  resolveReadableInRoot,
-} from "@server/helpers.ts";
+import { isValidNotePath } from "@server/helpers.ts";
 import {
   resolveTitleInfo,
   rewriteFirstH1,
   sanitizeBasename,
 } from "@server/search/titles.ts";
 import { logger } from "@server/logger.ts";
-import { walk } from "@std/fs/walk";
 import * as nodePath from "@std/path";
 import {
   type StorageEffect,
@@ -38,14 +32,17 @@ import {
 import { freeName, occupied } from "../hub/gate.ts";
 export type { StorageEffect } from "../hub/effects.ts";
 import { versionOf } from "../hub/merge.ts";
-import { hasReservedSegment, ReservedRoots } from "../hub/reserved_roots.ts";
+import { ReservedRoots } from "../hub/reserved_roots.ts";
+import {
+  decodeVaultText,
+  isAbsenceError,
+  validateVaultPath,
+  VaultFs,
+  VaultPathError,
+  VaultRoot,
+} from "../hub/vault_fs.ts";
 
 const MARKDOWN_EXT = ".md";
-
-/** Note text as Deno.readTextFileSync decodes it: lossy UTF-8, BOM kept. */
-export function decodeNote(bytes: Uint8Array): string {
-  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
-}
 
 // Regex patterns ported from file_system.py.
 const LOCAL_REF_MD = /(!?\[[^\]]*\])\(\s*([^)\s]+)\s*\)/g;
@@ -113,26 +110,9 @@ export interface PreparedNoteCreate {
   requiredPaths: string[];
 }
 
-function missingParents(filename: string): string[] {
-  const parents: string[] = [];
-  let parent = nodePath.dirname(filename);
-  while (true) {
-    try {
-      Deno.statSync(parent);
-      break;
-    } catch (error) {
-      if (!(error instanceof Deno.errors.NotFound)) throw error;
-    }
-    parents.push(parent);
-    const next = nodePath.dirname(parent);
-    if (next === parent) break;
-    parent = next;
-  }
-  return parents;
-}
-
 export class FileSystemNotes {
   readonly storagePath: string;
+  readonly fs: VaultFs;
   #scanCache: { ts: number; names: string[] } | null = null;
   #scanCacheTtl: number;
 
@@ -143,12 +123,14 @@ export class FileSystemNotes {
     probes: StorageProbes = {},
     settings: NotesSettings = serviceSettings(config()).notes,
     effects: VaultEffects = new VaultEffects(storagePath),
-    private readonly reservedRoots = ReservedRoots.fromStatePath(
+    reservedRoots = ReservedRoots.fromStatePath(
       nodePath.join(storagePath, ".globnotes"),
     ),
+    fs?: VaultFs,
   ) {
     this.storagePath = storagePath;
     this.effects = effects;
+    this.fs = fs ?? new VaultFs(new VaultRoot(storagePath, reservedRoots));
     this.probes = probes;
     this.#scanCacheTtl = settings.scanCacheTtlMs;
   }
@@ -169,7 +151,7 @@ export class FileSystemNotes {
       path,
       filename: filepath,
       content: data.content ?? "",
-      requiredPaths: [filepath, ...missingParents(filepath)],
+      requiredPaths: [filepath, ...this.#missingParents(filepath)],
     };
   }
   commitCreate(prepared: PreparedNoteCreate): Note {
@@ -195,16 +177,25 @@ export class FileSystemNotes {
 
   get(path: string): Note {
     this.#validateReadablePath(path);
-    const filepath = this.#readablePath(path);
     try {
-      return this.#noteFromFile(path, filepath);
-    } catch (e) {
-      if (e instanceof Deno.errors.NotFound) {
+      return this.#noteFromFile(
+        path,
+        nodePath.join(this.fs.root.canonical, path + MARKDOWN_EXT),
+      );
+    } catch (error) {
+      if (
+        error instanceof VaultPathError &&
+        error.cause instanceof Deno.errors.IsADirectory
+      ) {
+        throw error.cause;
+      }
+      if (isAbsenceError(error)) {
         throw new NoteNotFoundError(
           "The specified note cannot be found.",
         );
       }
-      throw e;
+      if (error instanceof VaultPathError) throw this.#readPathError(error);
+      throw error;
     }
   }
 
@@ -235,11 +226,11 @@ export class FileSystemNotes {
       newDir = nodePath.dirname(targetFile);
     if (renaming && (fileRefs === "move" || fileRefs === "relink")) {
       refs = this.#scanLocalRefs(content, oldDir);
-      const oldRel = nodePath.relative(this.storagePath, oldDir).replace(
+      const oldRel = nodePath.relative(this.fs.root.canonical, oldDir).replace(
         /\\/g,
         "/",
       );
-      const newRel = nodePath.relative(this.storagePath, newDir).replace(
+      const newRel = nodePath.relative(this.fs.root.canonical, newDir).replace(
         /\\/g,
         "/",
       );
@@ -264,11 +255,11 @@ export class FileSystemNotes {
             destinationPath,
             (candidate) =>
               claimed.has(candidate) ||
-              occupied(nodePath.join(this.storagePath, candidate)),
+              occupied(nodePath.join(this.fs.root.canonical, candidate)),
           );
           claimed.add(destinationPath);
-          const source = nodePath.join(this.storagePath, ref.path),
-            destination = nodePath.join(this.storagePath, destinationPath);
+          const source = this.fs.resolveWriteTarget(ref.path),
+            destination = this.fs.resolveWriteTarget(destinationPath);
           attachments.push({
             oldPath: ref.path,
             newPath: destinationPath,
@@ -323,12 +314,12 @@ export class FileSystemNotes {
         ...new Set([
           sourceFile,
           targetFile,
-          ...missingParents(targetFile),
+          ...this.#missingParents(targetFile),
           ...attachments.flatMap(
             (file) => [
               file.source,
               file.destination,
-              ...missingParents(file.destination),
+              ...this.#missingParents(file.destination),
             ],
           ),
         ]),
@@ -401,16 +392,13 @@ export class FileSystemNotes {
       const newFilepath = prepared?.targetFile ?? this.#pathFromPath(newPath);
       const newDir = nodePath.dirname(newFilepath);
 
-      if (filepath !== newFilepath) {
-        try {
-          Deno.statSync(newFilepath);
-          throw new NoteExistsError(
-            `Failed to rename. '${newPath}' already exists.`,
-          );
-        } catch (e) {
-          if (e instanceof NoteExistsError) throw e;
-          // NotFound → available
-        }
+      if (
+        filepath !== newFilepath &&
+        this.fs.inspect(this.#relative(newFilepath), "content") !== null
+      ) {
+        throw new NoteExistsError(
+          `Failed to rename. '${newPath}' already exists.`,
+        );
       }
 
       const actionRefs = fileRefs === "move" || fileRefs === "relink";
@@ -426,7 +414,7 @@ export class FileSystemNotes {
           this.#scanLocalRefs(currentContent, oldDir);
 
         if (refs.length > 0) {
-          const root = this.storagePath;
+          const root = this.fs.root.canonical;
           let oldRelDir = nodePath.relative(root, oldDir).replace(/\\/g, "/");
           let newRelDir = nodePath.relative(root, newDir).replace(/\\/g, "/");
           if (oldRelDir === ".") oldRelDir = "";
@@ -547,6 +535,7 @@ export class FileSystemNotes {
           "The specified note cannot be found.",
         );
       }
+      if (e instanceof VaultPathError) throw this.#readPathError(e);
       throw e;
     }
     return this.#scanLocalRefs(content, nodePath.dirname(filepath));
@@ -554,22 +543,30 @@ export class FileSystemNotes {
 
   /** Pure preparation of the complete reference-rewrite change set: reads
    * every candidate note, computes rewritten contents, touches nothing. */
-  async prepareRefsRewrite(
+  prepareRefsRewrite(
     oldPath: string,
     newPath: string,
   ): Promise<{ path: string; content: string }[]> {
-    const root = this.storagePath;
+    return Promise.resolve().then(() =>
+      this.#collectRefRewrites(oldPath, newPath)
+    );
+  }
+
+  #collectRefRewrites(
+    oldPath: string,
+    newPath: string,
+  ): { path: string; content: string }[] {
+    const root = this.fs.root.canonical;
     const changes: { path: string; content: string }[] = [];
-    for await (
-      const entry of walk(root, { includeDirs: false, exts: [".md"] })
-    ) {
-      if (
-        hasReservedSegment(nodePath.relative(root, entry.path)) ||
-        this.reservedRoots.isReservedAbsolute(entry.path, undefined, root)
-      ) continue;
-      let content = this.#readFile(entry.path);
+    const walked = this.fs.walk([""], "content");
+    if (walked.unknown.length) throw walked.unknown[0].error;
+    for (const entry of walked.entries) {
+      if (entry.kind !== "file" || !entry.relative.endsWith(MARKDOWN_EXT)) {
+        continue;
+      }
+      let content = this.#readFile(entry.absolute);
       // URL spelling need not contain the raw filename (including escape case).
-      const noteDir = nodePath.dirname(entry.path);
+      const noteDir = nodePath.dirname(entry.absolute);
       const refs = this.#scanLocalRefs(content, noteDir, false);
       let changed = false;
       const noteRel = nodePath.relative(root, noteDir).replace(/\\/g, "/");
@@ -596,7 +593,7 @@ export class FileSystemNotes {
           );
         changed = true;
       }
-      if (changed) changes.push({ path: entry.path, content });
+      if (changed) changes.push({ path: entry.absolute, content });
     }
     return changes;
   }
@@ -656,27 +653,27 @@ export class FileSystemNotes {
     notes: string[];
   } {
     if (dirPath) this.#validateReadablePath(dirPath);
-    const resolved = dirPath ? this.#folderPath(dirPath) : this.storagePath;
-    let isDirectory;
+    let entries;
     try {
-      isDirectory = Deno.statSync(resolved).isDirectory;
-    } catch (e) {
-      if (e instanceof Deno.errors.NotFound) isDirectory = false;
-      else throw e;
-    }
-    if (!isDirectory) {
-      throw new NoteNotFoundError("The specified note cannot be found.");
+      if (dirPath) {
+        const folder = this.fs.inspect(dirPath, "content");
+        if (folder?.kind !== "directory") throw new Deno.errors.NotFound();
+      }
+      entries = this.fs.listDir(dirPath, "content");
+    } catch (error) {
+      if (isAbsenceError(error)) {
+        throw new NoteNotFoundError("The specified note cannot be found.");
+      }
+      if (error instanceof VaultPathError) throw this.#readPathError(error);
+      throw error;
     }
     const folders: { name: string; path: string }[] = [];
     const notes: string[] = [];
-    for (const entry of Deno.readDirSync(resolved)) {
-      if (entry.name.startsWith(".")) continue;
-      if (entry.isDirectory) {
-        const childPath = dirPath ? `${dirPath}/${entry.name}` : entry.name;
-        folders.push({ name: entry.name, path: childPath });
-      } else if (entry.name.endsWith(MARKDOWN_EXT)) {
-        const path = entry.name.slice(0, -MARKDOWN_EXT.length);
-        notes.push(dirPath ? `${dirPath}/${path}` : path);
+    for (const entry of entries) {
+      if (entry.kind === "directory") {
+        folders.push({ name: entry.name, path: entry.relative });
+      } else if (entry.kind === "file" && entry.name.endsWith(MARKDOWN_EXT)) {
+        notes.push(this.#stripExt(entry.relative));
       }
     }
     return {
@@ -694,7 +691,15 @@ export class FileSystemNotes {
   // region private helpers
 
   #pathFromPath(path: string): string {
-    return this.#resolveContentPath(path + MARKDOWN_EXT, resolveInRoot);
+    const relative = this.#validateNotePath(path + MARKDOWN_EXT);
+    try {
+      return this.fs.resolveWriteTarget(relative);
+    } catch (error) {
+      if (error instanceof VaultPathError) {
+        throw new InvalidPathError(error.message);
+      }
+      throw error;
+    }
   }
 
   /** isValidNotePath at the storage boundary: helpers throw plain Error,
@@ -707,49 +712,58 @@ export class FileSystemNotes {
     }
   }
 
-  /** Read-path: isReadableNotePath — the disk is the source of truth. */
-  #validateReadablePath(value: string): string {
+  /** Check the note stem before adding its on-disk extension. */
+  #validateReadablePath(value: string): void {
     try {
-      return isReadableNotePath(value);
-    } catch (e) {
-      throw new InvalidPathError((e as Error).message);
+      validateVaultPath(value, "content");
+    } catch (error) {
+      if (error instanceof VaultPathError) throw this.#readPathError(error);
+      throw error;
     }
   }
 
-  /** A folder inside the root (containment as for notes), as
-   * InvalidPathError. */
-  /** Read-path resolution for an existing folder: the readable-name rule
-   * (existing folders may hold characters a new name can't), same
-   * containment check. */
-  #folderPath(path: string): string {
-    return this.#resolveContentPath(path, resolveReadableInRoot);
+  #readPathError(error: VaultPathError): InvalidPathError | NoteNotFoundError {
+    return error.kind === "malformed"
+      ? new InvalidPathError(error.message)
+      : new NoteNotFoundError("The specified note cannot be found.");
   }
 
   #readablePath(path: string): string {
-    return this.#resolveContentPath(path + MARKDOWN_EXT, resolveReadableInRoot);
+    try {
+      return this.fs.resolveWriteTarget(path + MARKDOWN_EXT);
+    } catch (error) {
+      if (error instanceof VaultPathError) throw this.#readPathError(error);
+      throw error;
+    }
   }
 
-  #resolveContentPath(
-    relative: string,
-    resolve: (root: string, path: string) => string,
-  ): string {
-    let resolved: string;
-    try {
-      resolved = resolve(this.storagePath, relative);
-    } catch (e) {
-      throw new InvalidPathError((e as Error).message);
-    }
-    if (this.reservedRoots.isReservedVaultPath(this.storagePath, resolved)) {
-      throw new InvalidPathError("Invalid vault path.");
-    }
-    return resolved;
+  #relative(absolute: string): string {
+    const relative = this.fs.root.relativePath(absolute);
+    if (relative === null) throw new InvalidPathError("Invalid vault path.");
+    return relative;
+  }
+
+  #missingParents(filename: string): string[] {
+    const parents: string[] = [];
+    const root = this.fs.root.canonical;
+    for (
+      let parent = nodePath.dirname(filename);
+      parent !== root &&
+      this.fs.inspect(this.#relative(parent), "content") === null;
+      parent = nodePath.dirname(parent)
+    ) parents.push(parent);
+    return parents;
   }
 
   #noteFromFile(path: string, filepath: string): Note {
     logger.debug(`Reading from '${filepath}'`);
     // One read: the content and the version (raw-byte hash) describe the same bytes.
-    const bytes = Deno.readFileSync(filepath);
-    const content = decodeNote(bytes);
+    const { bytes, mtimeMs } = this.fs.readBytes(
+      this.#relative(filepath),
+      {},
+      "content",
+    );
+    const content = decodeVaultText(bytes);
     return {
       version: versionOf(bytes),
       path,
@@ -758,7 +772,7 @@ export class FileSystemNotes {
         nodePath.basename(path),
         content ?? "",
       ).title,
-      lastModified: (Deno.statSync(filepath).mtime?.getTime() ?? 0) / 1000,
+      lastModified: mtimeMs / 1000,
       movedFiles: [],
     };
   }
@@ -767,8 +781,8 @@ export class FileSystemNotes {
     dirPath: string,
     canPrune?: (path: string) => boolean,
   ): void {
-    const root = Deno.realPathSync(this.storagePath);
-    let d = Deno.realPathSync(dirPath);
+    const root = this.fs.root.canonical;
+    let d = dirPath;
     while (d !== root && nodePath.common([root, d]) === root) {
       if (canPrune && !canPrune(d)) break;
       try {
@@ -783,7 +797,7 @@ export class FileSystemNotes {
 
   #readFile(filePath: string): string {
     logger.debug(`Reading from '${filePath}'`);
-    return Deno.readTextFileSync(filePath);
+    return this.fs.readText(this.#relative(filePath), "content").text;
   }
 
   #writeFile(filePath: string, content: string, overwrite: boolean): void {
@@ -799,30 +813,21 @@ export class FileSystemNotes {
     this.#invalidateScanCache();
   }
 
-  /** All note filenames relative to the storage root, including hidden
-   * dirs (Python `_list_all_note_filenames`; public so the indexer can
-   * use it). TTL-cached; invalidated on writes. */
+  /** Content note filenames, relative to the vault. TTL-cached and
+   * invalidated when managed writes are recorded. */
   listAllNoteFilenames(): string[] {
     const ttl = this.#scanCacheTtl;
     const now = performance.now();
     if (this.#scanCache !== null && now - this.#scanCache.ts < ttl) {
       return this.#scanCache.names;
     }
-    const names: string[] = [];
-    const root = this.storagePath;
-
-    function walkDir(dir: string): void {
-      for (const entry of Deno.readDirSync(dir)) {
-        const full = nodePath.join(dir, entry.name);
-        if (entry.isDirectory) {
-          walkDir(full);
-        } else if (entry.name.endsWith(MARKDOWN_EXT)) {
-          names.push(nodePath.relative(root, full));
-        }
-      }
-    }
-    walkDir(root);
-    this.#scanCache = { ts: now, names };
+    const walked = this.fs.walk([""], "content");
+    const names = walked.entries
+      .filter(({ kind, relative }) =>
+        kind === "file" && relative.endsWith(MARKDOWN_EXT)
+      )
+      .map(({ relative }) => relative);
+    if (!walked.unknown.length) this.#scanCache = { ts: now, names };
     return names;
   }
 
@@ -831,19 +836,17 @@ export class FileSystemNotes {
   }
 
   #checkAttachmentMove(relative: string): boolean {
-    const resolved = this.#resolveContentPath(relative, resolveReadableInRoot);
-    const source = Deno.lstatSync(nodePath.join(this.storagePath, relative));
-    // Moving a symlink renames the link; its target and descendants stay put.
+    const source = this.fs.inspect(relative, "content");
+    if (!source) throw new Deno.errors.NotFound("Attachment not found");
     if (
-      source.isDirectory &&
-      this.reservedRoots.containsReservedDescendant(resolved)
+      source.kind === "directory" &&
+      this.fs.root.reserved.containsReservedDescendant(source.absolute)
     ) {
       throw new InvalidPathError(
         "Cannot move a directory attachment containing reserved vault data.",
       );
     }
-    return source.isDirectory ||
-      (source.isSymlink && Deno.statSync(resolved).isDirectory);
+    return source.kind === "directory";
   }
 
   #scanLocalRefs(
@@ -881,20 +884,19 @@ export class FileSystemNotes {
     out: FileRef[],
     checkExistence: boolean,
   ): void {
-    const oldRel = nodePath.relative(this.storagePath, oldDir).replace(
+    const oldRel = nodePath.relative(this.fs.root.canonical, oldDir).replace(
       /\\/g,
       "/",
     );
     const ref = FileSystemNotes.#localRef(url, oldRel);
     if (!ref) return;
     try {
-      const resolved = this.#resolveContentPath(
-        ref.path,
-        resolveReadableInRoot,
-      );
-      if (checkExistence) Deno.statSync(resolved);
-    } catch {
-      return;
+      if (this.fs.inspect(ref.path, "content") === null && checkExistence) {
+        return;
+      }
+    } catch (error) {
+      if (error instanceof VaultPathError) return;
+      throw error;
     }
     out.push(ref);
   }

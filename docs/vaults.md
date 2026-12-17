@@ -23,6 +23,12 @@ Programs on the server that can write to vault folders are trusted. The layout
 checks are path-based and compare physical directory identities where
 available.
 
+A configured notes root may be a symlink, and bind mounts inside a vault are
+supported. Vault reads and writes refuse symlinks below that root. The shared
+[vault reader](hub.md#observations) tracks ordinary dotfiles for sync; notes, files
+and search additionally exclude dot-prefixed paths and the top-level `_`
+namespace. The plugin auxiliary filesystem applies its own grant and link policy.
+
 ## Prepared browser context
 
 The visible vault list and server layout are separate from the accepted route.

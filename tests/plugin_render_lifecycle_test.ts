@@ -243,7 +243,28 @@ Deno.test("startup liveness: demanded render leases await both initialized repli
   }
 });
 
-Deno.test("review repairs: R22 failed demanded render construction cannot be reported permission reload ready", async () => {
+// Keep the Worker escalation real regardless of the invoking test runner's
+// permissions. All unrelated permissions retain the runner's bounds.
+const constructorEscalation = {
+  permissions: {
+    sys: false,
+    read: "inherit",
+    write: "inherit",
+    env: "inherit",
+    net: "inherit",
+    run: "inherit",
+    ffi: "inherit",
+    import: "inherit",
+  },
+} as const;
+
+Deno.test(
+  "review repairs: R22 failed demanded render construction cannot be reported permission reload ready",
+  constructorEscalation,
+  failedRenderReload,
+);
+
+async function failedRenderReload() {
   const b = await fixtureBundle(() => Promise.resolve(null), true);
   const NativeWorker = globalThis.Worker;
   let attempts = 0;
@@ -313,7 +334,7 @@ Deno.test("review repairs: R22 failed demanded render construction cannot be rep
     globalThis.Worker = NativeWorker;
     await b.close();
   }
-});
+}
 
 Deno.test("review repairs: R03 held same-code recovery binds fresh settings source and retains the healthy replica", async () => {
   const crashEntered = Promise.withResolvers<void>(),
@@ -979,7 +1000,13 @@ Deno.test("render owner: late service source-policy resolution cannot overwrite 
   }
 });
 
-Deno.test("render owner: real second-slot constructor escalation cleans the already constructed partial pool", async () => {
+Deno.test(
+  "render owner: real second-slot constructor escalation cleans the already constructed partial pool",
+  constructorEscalation,
+  cleanPartialRenderPool,
+);
+
+async function cleanPartialRenderPool() {
   const b = await fixtureBundle();
   const NativeWorker = globalThis.Worker;
   const constructed: Worker[] = [], terminated = new Set<Worker>();
@@ -1043,7 +1070,7 @@ Deno.test("render owner: real second-slot constructor escalation cleans the alre
     for (const worker of constructed) worker.terminate();
     await b.close();
   }
-});
+}
 
 Deno.test("render owner: real import failure detaches its candidate and explicit repair installs B", async () => {
   const b = await fixtureBundle();

@@ -44,13 +44,13 @@ function fixture() {
           opened.push(db);
           return db;
         },
-        readText(filename) {
-          if (filename.endsWith(`/${failRead}`)) {
+        readText(filename, fs) {
+          if (filename === failRead) {
             throw new Deno.errors.PermissionDenied(
               "injected rebuild acquisition failure",
             );
           }
-          return Deno.readTextFileSync(filename);
+          return fs.readText(filename, "content");
         },
       },
     );

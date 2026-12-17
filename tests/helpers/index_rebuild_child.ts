@@ -29,11 +29,11 @@ const index = new Fts5Indexer(testMetadata(storage), testServices(env).index, {
     }
     return new DatabaseSync(filename);
   },
-  readText(filename) {
-    if (boundary === "during-stage" && filename.endsWith("/second.md")) {
+  readText(filename, fs) {
+    if (boundary === "during-stage" && filename === "second.md") {
       Deno.exit(79);
     }
-    return Deno.readTextFileSync(filename);
+    return fs.readText(filename, "content");
   },
 });
 initState(

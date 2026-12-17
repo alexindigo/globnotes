@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { createHash } from "node:crypto";
 import * as path from "@std/path";
-import { isStagingName } from "./effects.ts";
-import { pathKey, within } from "./paths.ts";
+import { isStagingName, pathKey, within } from "./paths.ts";
 import {
   hasReservedTrackedSegment,
   type ReservedRoots,
@@ -10,6 +9,7 @@ import {
 import type { Observation } from "./types.ts";
 
 export type VaultPathErrorKind = "malformed" | "refused";
+export type VaultNamespace = "tracked" | "content";
 
 export class VaultPathError extends Error {
   constructor(
@@ -43,23 +43,103 @@ export function isAbsenceError(error: unknown): boolean {
       error.code === "ENOTDIR");
 }
 
+export function validateVaultPath(
+  relative: string,
+  namespace: VaultNamespace,
+): string[] {
+  const parts = relative.split("/");
+  if (
+    relative.includes("\0") ||
+    parts.some((part) => !part || part === "." || part === "..") ||
+    (namespace === "content" && relative.includes("\\"))
+  ) throw new VaultPathError("malformed", "Malformed vault path");
+  if (
+    hasReservedTrackedSegment(relative) || parts.some(isStagingName) ||
+    (namespace === "content" &&
+      (parts[0] === "_" || parts.some((part) => part.startsWith("."))))
+  ) throw new VaultPathError("refused", "Reserved vault path");
+  return parts;
+}
+
+function inspectRoute(
+  root: string,
+  parts: readonly string[],
+  allowSymlinkLeaf = false,
+  onEntry?: (info: Deno.FileInfo, index: number) => void,
+): Deno.FileInfo {
+  let absolute = root;
+  let info!: Deno.FileInfo;
+  for (const [index, part] of parts.entries()) {
+    absolute = path.join(absolute, part);
+    info = Deno.lstatSync(absolute);
+    if (info.isSymlink && (!allowSymlinkLeaf || index < parts.length - 1)) {
+      throw new VaultSymlinkError(parts.slice(0, index + 1).join("/"));
+    }
+    onEntry?.(info, index);
+  }
+  return info;
+}
+
+/** The caller supplies a canonical root and its uncanonicalized descendant.
+ * Removing a link itself is safe; using it as a route component is not. */
+export function assertNoVaultSymlinks(
+  root: string,
+  relative: string,
+  options: { allowMissing?: boolean; allowSymlinkLeaf?: boolean } = {},
+): void {
+  if (!relative) return;
+  try {
+    inspectRoute(
+      root,
+      relative.split(path.SEPARATOR),
+      options.allowSymlinkLeaf,
+    );
+  } catch (error) {
+    if (!options.allowMissing || !isAbsenceError(error)) throw error;
+  }
+}
+
+/** Check the original grant request when its resolved target is in the vault. */
+export function assertNoVaultGrantSymlinks(
+  configuredRoot: string,
+  canonicalRoot: string,
+  requested: string,
+  resolved: string,
+): void {
+  if (!within(canonicalRoot, resolved)) return;
+  const candidate = path.resolve(canonicalRoot, requested);
+  for (const root of [path.resolve(configuredRoot), canonicalRoot]) {
+    if (!within(root, candidate)) continue;
+    assertNoVaultSymlinks(canonicalRoot, path.relative(root, candidate), {
+      allowMissing: true,
+    });
+    return;
+  }
+}
+
 export type RootIdentity = { dev: number | null; ino: number | null };
+
+function verifyRootIdentity(
+  info: Deno.FileInfo,
+  expected: RootIdentity | null,
+): { ok: true; identity: RootIdentity } | { ok: false; reason: string } {
+  if (!info.isDirectory) {
+    return { ok: false, reason: "Vault root is not a directory" };
+  }
+  const identity = { dev: info.dev ?? null, ino: info.ino ?? null };
+  if (
+    expected && expected.dev !== null && expected.ino !== null &&
+    (identity.dev !== expected.dev || identity.ino !== expected.ino)
+  ) return { ok: false, reason: "Vault root identity changed" };
+  return { ok: true, identity };
+}
 
 export function verifyHealthyRoot(
   root: string,
   expected: RootIdentity | null,
 ): { ok: true; identity: RootIdentity } | { ok: false; reason: string } {
   try {
-    const info = Deno.statSync(root);
-    if (!info.isDirectory) {
-      return { ok: false, reason: "Vault root is not a directory" };
-    }
-    const identity = { dev: info.dev ?? null, ino: info.ino ?? null };
-    if (
-      expected && expected.dev !== null && expected.ino !== null &&
-      (identity.dev !== expected.dev || identity.ino !== expected.ino)
-    ) return { ok: false, reason: "Vault root identity changed" };
-    return { ok: true, identity };
+    return verifyRootIdentity(Deno.statSync(root), expected);
   } catch (error) {
     return { ok: false, reason: String(error) };
   }
@@ -94,8 +174,22 @@ export class VaultRoot {
     return reserved === this.reserved ? this : new VaultRoot(this, reserved);
   }
 
-  verifyHealthy(): ReturnType<typeof verifyHealthyRoot> {
-    return verifyHealthyRoot(this.canonical, this.#identity);
+  verifyHealthy(
+    { requireReadable = false }: { requireReadable?: boolean } = {},
+  ): ReturnType<typeof verifyHealthyRoot> {
+    const health = verifyHealthyRoot(this.canonical, this.#identity);
+    if (!requireReadable || !health.ok) return health;
+    // Check identity and read access on one handle without listing the vault.
+    try {
+      const directory = Deno.openSync(this.canonical, { read: true });
+      try {
+        return verifyRootIdentity(directory.statSync(), this.#identity);
+      } finally {
+        directory.close();
+      }
+    } catch (error) {
+      return { ok: false, reason: String(error) };
+    }
   }
 
   relativePath(absolute: string): string | null {
@@ -115,6 +209,8 @@ export interface VaultDirEntry {
   relative: string;
   absolute: string;
   kind: "file" | "directory" | "symlink" | "other";
+  /** Available for entries inspected during a walk. */
+  mtimeMs?: number;
 }
 
 export interface VaultEntry extends RootIdentity {
@@ -166,7 +262,7 @@ function closeRead(handle: Deno.FsFile) {
   }
 }
 
-/** Read and inspect the tracked hub namespace without following descendant links. */
+/** Read and inspect one vault without following descendant links. */
 export class VaultFs {
   constructor(readonly root: VaultRoot) {}
 
@@ -176,52 +272,54 @@ export class VaultFs {
     return check.identity;
   }
 
-  #reservedPath(
-    relative: string,
-    identity: RootIdentity,
-    reserved: ReservedRoots,
-  ): boolean {
-    return hasReservedTrackedSegment(relative) ||
-      relative.split("/").some(isStagingName) ||
-      reserved.matchesIdentity(identity);
+  /** Filter a previously observed tracked filename without re-observing disk.
+   * Filesystem reads and effects still check the current route independently. */
+  acceptsTrackedPath(relative: string, namespace: VaultNamespace): boolean {
+    try {
+      validateVaultPath(relative, namespace);
+      return true;
+    } catch (error) {
+      if (error instanceof VaultPathError) return false;
+      throw error;
+    }
   }
 
   inspect(
     relative: string,
-    reserved = this.root.reserved,
+    namespaceOrReserved: VaultNamespace | ReservedRoots = "tracked",
   ): VaultEntry | null {
-    const parts = relative.split("/");
-    if (
-      relative.includes("\0") ||
-      parts.some((part) => !part || part === "." || part === "..")
-    ) throw new VaultPathError("malformed", "Malformed vault path");
+    const namespace = typeof namespaceOrReserved === "string"
+      ? namespaceOrReserved
+      : "tracked";
+    const reserved = typeof namespaceOrReserved === "string"
+      ? this.root.reserved
+      : namespaceOrReserved;
+    const parts = validateVaultPath(relative, namespace);
     const rootIdentity = this.#healthyRoot();
     const target = path.join(this.root.canonical, relative);
-    let absolute = this.root.canonical;
     try {
-      if (this.#reservedPath(relative, rootIdentity, reserved)) {
+      if (reserved.matchesIdentity(rootIdentity)) {
         throw new VaultPathError("refused", "Reserved vault path");
       }
-      let info!: Deno.FileInfo;
-      for (const [index, part] of parts.entries()) {
-        absolute = path.join(absolute, part);
-        info = Deno.lstatSync(absolute);
-        if (info.isSymlink) {
-          throw new VaultSymlinkError(parts.slice(0, index + 1).join("/"));
-        }
-        if (reserved.matchesIdentity(info)) {
-          throw new VaultReservedEntryError(
-            parts.slice(0, index + 1).join("/"),
-            entryKind(info),
-          );
-        }
-      }
+      const info = inspectRoute(
+        this.root.canonical,
+        parts,
+        false,
+        (info, index) => {
+          if (reserved.matchesIdentity(info)) {
+            throw new VaultReservedEntryError(
+              parts.slice(0, index + 1).join("/"),
+              entryKind(info),
+            );
+          }
+        },
+      );
       if (reserved.containsCanonical(target)) {
         throw new VaultReservedEntryError(relative, entryKind(info));
       }
       return {
         relative,
-        absolute,
+        absolute: target,
         kind: entryKind(info),
         size: info.size,
         mtimeMs: info.mtime?.getTime() ?? 0,
@@ -252,13 +350,20 @@ export class VaultFs {
 
   openRead(
     relative: string,
-    reserved = this.root.reserved,
+    namespaceOrReserved: VaultNamespace | ReservedRoots = "tracked",
   ): { handle: Deno.FsFile; info: Deno.FileInfo; absolute: string } {
-    const entry = this.inspect(relative, reserved);
+    const entry = this.inspect(relative, namespaceOrReserved);
     if (!entry) throw new Deno.errors.NotFound("Vault file not found");
     if (entry.kind !== "file") {
-      throw new VaultPathError("refused", "Vault path is not a file");
+      throw new VaultPathError("refused", "Vault path is not a file", {
+        cause: entry.kind === "directory"
+          ? new Deno.errors.IsADirectory()
+          : undefined,
+      });
     }
+    const reserved = typeof namespaceOrReserved === "string"
+      ? this.root.reserved
+      : namespaceOrReserved;
     let handle: Deno.FsFile | undefined;
     try {
       handle = Deno.openSync(entry.absolute, { read: true });
@@ -292,14 +397,35 @@ export class VaultFs {
   readBytes(
     relative: string,
     options: { maxBytes?: number } = {},
+    namespace: VaultNamespace = "tracked",
   ): { bytes: Uint8Array; size: number; mtimeMs: number } {
     return retryUnstableRead(() =>
-      this.#readBytesOnce(relative, options.maxBytes)
+      this.#readBytesOnce(relative, options.maxBytes, namespace)
     );
   }
 
-  #readBytesOnce(relative: string, maxBytes: number | undefined) {
-    const { handle, info } = this.openRead(relative);
+  readText(
+    relative: string,
+    namespace: VaultNamespace = "content",
+  ): { text: string; size: number; mtimeMs: number } {
+    const { bytes, size, mtimeMs } = this.readBytes(relative, {}, namespace);
+    return { text: decodeVaultText(bytes), size, mtimeMs };
+  }
+
+  resolveWriteTarget(
+    relative: string,
+    namespace: VaultNamespace = "content",
+  ): string {
+    return this.inspect(relative, namespace)?.absolute ??
+      path.join(this.root.canonical, relative);
+  }
+
+  #readBytesOnce(
+    relative: string,
+    maxBytes: number | undefined,
+    namespace: VaultNamespace,
+  ) {
+    const { handle, info } = this.openRead(relative, namespace);
     try {
       if (maxBytes !== undefined && info.size > maxBytes) {
         throw new RangeError("Vault file exceeds maximum read size");
@@ -327,14 +453,20 @@ export class VaultFs {
   }
 
   /** Hash a tracked file; only confirmed absence returns null. */
-  hashFile(relative: string): Observation | null {
-    return retryUnstableRead(() => this.#hashFileOnce(relative));
+  hashFile(
+    relative: string,
+    namespace: VaultNamespace = "tracked",
+  ): Observation | null {
+    return retryUnstableRead(() => this.#hashFileOnce(relative, namespace));
   }
 
-  #hashFileOnce(relative: string): Observation | null {
+  #hashFileOnce(
+    relative: string,
+    namespace: VaultNamespace,
+  ): Observation | null {
     let opened: ReturnType<VaultFs["openRead"]>;
     try {
-      opened = this.openRead(relative);
+      opened = this.openRead(relative, namespace);
     } catch (error) {
       if (isAbsenceError(error)) return null;
       throw error;
@@ -366,11 +498,28 @@ export class VaultFs {
     }
   }
 
-  listDir(relative = ""): VaultDirEntry[] {
+  listDir(
+    relative = "",
+    namespace: VaultNamespace = "tracked",
+  ): VaultDirEntry[] {
+    const entries = this.#listDir(relative, namespace);
+    if (namespace === "tracked") return entries;
+    return entries.flatMap(({ relative, name }) => {
+      try {
+        const entry = this.inspect(relative, namespace);
+        return entry ? [{ ...entry, name }] : [];
+      } catch (error) {
+        if (error instanceof VaultPathError) return [];
+        throw error;
+      }
+    });
+  }
+
+  #listDir(relative: string, namespace: VaultNamespace): VaultDirEntry[] {
     const { canonical, reserved } = this.root;
     let absolute = canonical;
     if (relative) {
-      const entry = this.inspect(relative);
+      const entry = this.inspect(relative, namespace);
       if (!entry) throw new Deno.errors.NotFound("Vault directory not found");
       if (entry.kind !== "directory") {
         throw new VaultPathError("refused", "Vault path is not a directory");
@@ -392,16 +541,17 @@ export class VaultFs {
     }
     try {
       return [...Deno.readDirSync(absolute)]
-        .filter((entry) =>
-          !reserved.isReservedName(entry.name) && !isStagingName(entry.name)
-        )
         .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
-        .map((entry) => ({
+        .map((entry): VaultDirEntry => ({
           name: entry.name,
           relative: relative ? `${relative}/${entry.name}` : entry.name,
           absolute: path.join(absolute, entry.name),
           kind: entry.isSymlink ? "symlink" : entryKind(entry),
-        }));
+        }))
+        .filter((entry) =>
+          (namespace === "tracked" || entry.kind !== "symlink") &&
+          this.acceptsTrackedPath(entry.relative, namespace)
+        );
     } catch (cause) {
       throw new VaultStorageIoError("Could not list vault directory", {
         cause,
@@ -409,7 +559,10 @@ export class VaultFs {
     }
   }
 
-  walk(scopes: readonly string[] = [""]): {
+  walk(
+    scopes: readonly string[] = [""],
+    namespace: VaultNamespace = "tracked",
+  ): {
     entries: VaultDirEntry[];
     symlinks: number;
     unknown: Array<{ path: string; error: unknown }>;
@@ -427,7 +580,7 @@ export class VaultFs {
         return;
       }
       try {
-        const entry = relative ? this.inspect(relative) : {
+        const entry = relative ? this.inspect(relative, namespace) : {
           absolute: this.root.canonical,
           relative,
           kind: "directory",
@@ -436,12 +589,12 @@ export class VaultFs {
         const dirEntry = { ...entry, name: path.basename(relative) };
         if (entry.kind === "directory") {
           if (relative) entries.push(dirEntry);
-          const children = this.listDir(relative);
+          const children = this.#listDir(relative, namespace);
           if (!relative) entries.push(dirEntry);
           for (const child of children) visit(child.relative, child);
         } else entries.push(dirEntry);
       } catch (error) {
-        if (error instanceof VaultSymlinkError) {
+        if (namespace === "tracked" && error instanceof VaultSymlinkError) {
           symlinks++;
           if (error.relative === relative) {
             entries.push({
@@ -482,4 +635,9 @@ export class VaultFs {
       unknown,
     };
   }
+}
+
+/** Lossy UTF-8 that preserves a leading BOM, like Deno's text file API. */
+export function decodeVaultText(bytes: Uint8Array): string {
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
 }

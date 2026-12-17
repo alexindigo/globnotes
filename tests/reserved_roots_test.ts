@@ -22,7 +22,8 @@ import {
   ValueError,
 } from "../server/files/file_serving.ts";
 import { FileSystemNotes } from "../server/notes/file_system.ts";
-import { InvalidPathError } from "../server/notes/models.ts";
+import { InvalidPathError, NoteNotFoundError } from "../server/notes/models.ts";
+import { VaultStorageIoError } from "../server/hub/vault_fs.ts";
 import { AuxiliaryFilesystem } from "../server/plugins/auxiliary_fs.ts";
 import { FsError } from "../server/plugins/contracts.ts";
 import type { RpcAuthority } from "../server/plugins/host.ts";
@@ -640,17 +641,17 @@ Deno.test("review round 2: resolved content paths protect recorded metadata for 
     assertThrows(
       () => files.prepareCreate("alias", "new.bin"),
       ValueError,
-      "Invalid directory 'alias'.",
+      "Invalid upload path.",
     );
     assertThrows(
       () => notes.get("alias/hidden"),
-      InvalidPathError,
-      "Invalid vault path.",
+      NoteNotFoundError,
+      "The specified note cannot be found.",
     );
     assertThrows(
       () => notes.prepareCreate({ path: "alias/new", content: "new" }),
       InvalidPathError,
-      "Invalid vault path.",
+      "Vault route contains a symlink",
     );
     assertEquals(directoryNames(metadata), ["hidden.md"]);
   }));
@@ -684,7 +685,11 @@ Deno.test("reserved path lookup preserves storage errors for notes, file reads a
         ]
       ) {
         assertStrictEquals(
-          assertThrows(operation, Deno.errors.PermissionDenied, denied.message),
+          assertThrows(
+            operation,
+            VaultStorageIoError,
+            "Could not inspect vault path",
+          ).cause,
           denied,
         );
       }

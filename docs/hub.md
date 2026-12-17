@@ -26,9 +26,18 @@ with the synchronous managed storage effects/recording on the server thread.
 `scanNow()` is an in-process test seam, not an HTTP endpoint.
 
 `VaultRoot` binds the configured and canonical paths and verifies the directory's
-identity. Its `VaultFs` owns inspection and reads for the tracked hub namespace.
-Regular files in dot folders are included; reserved metadata roots, `.globnotes`
-segments and staging names are excluded. Symlinks are counted but not followed.
+identity. Its `VaultFs` owns inspection and reads in two namespaces:
+
+- `tracked` includes regular files in ordinary dot folders for the hub, sync,
+  versioning, metadata and grant-checked plugin file reads. It excludes recorded
+  metadata roots, `.globnotes` segments and staging names.
+- `content` also excludes all dot-prefixed segments, a top-level `_` segment
+  and malformed routes such as names containing a backslash. Notes, file
+  serving, search and reference rewrites use this namespace. Existing readable
+  names can contain punctuation that is disallowed for new notes.
+
+Symlinks below the root are counted by the tracked scanner and refused by both
+namespaces.
 Unchanged size+mtime skips hashing; SHA-256 is streamed otherwise. Unreadable
 subtrees are unknown, never interpreted as deletion. Only an unambiguous
 one-source/one-destination content-hash match in a scan is a rename.
@@ -48,7 +57,9 @@ merging, renaming or changing disk files.
 
 A configured vault root may be a symlink. `relativePath()` maps both that spelling
 and the real root into the same vault coordinates for expected paths, actual
-journals, watcher hints and operation facts. Descendant symlinks are still skipped.
+journals, watcher hints and operation facts. Vault writes refuse descendant
+symlinks too. Bind mounts continue to work and the separately grant-checked
+auxiliary filesystem keeps its own link policy.
 
 ## Managed effects
 
@@ -237,8 +248,11 @@ independent.
 
 The index is derived data and uses WAL `synchronous=NORMAL`; the hub's durability
 policy is separate. A crash or power loss may lose recent index transactions.
-Restart reconciles the index from the live folder, reapplying and physically
-erasing a deletion if its index transaction was lost. A current-format reopen
+Startup reconciles the index from the hub's tracked inventory projected into the
+content namespace. It skips a pass when the vault root is unavailable or has
+changed identity. A permission error reading one note keeps that note's previous
+row while other notes continue. Legacy rows outside the content namespace are
+erased locally without publishing hub or sync deletions. A current-format reopen
 also retries the erasure checkpoint at its first outer transaction, even when
 the committed deletion survived and there is no remaining row to reconcile.
 Completed erasure and rebuild publication still require the checked checkpoint.

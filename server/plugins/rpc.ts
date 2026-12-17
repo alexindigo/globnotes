@@ -10,9 +10,15 @@ import type { FileServing } from "../files/file_serving.ts";
 import type { PluginActions } from "./actions.ts";
 import type { RpcAuthority } from "./host.ts";
 import { readGrantCovers, resolveGrantedPath } from "./lifecycle.ts";
-import type { ReservedRoots } from "../hub/reserved_roots.ts";
+import { ReservedRoots } from "../hub/reserved_roots.ts";
 import type { PluginManifest } from "./manifest.ts";
-import { readManagedFile } from "../notes/operations.ts";
+import { readExternalFileBytes } from "../hub/effects.ts";
+import { guessType } from "../files/mimetypes.ts";
+import {
+  assertNoVaultGrantSymlinks,
+  VaultFs,
+  VaultRoot,
+} from "../hub/vault_fs.ts";
 import type { AuxiliaryFilesystem } from "./auxiliary_fs.ts";
 import { FsError } from "./contracts.ts";
 import { versionOf } from "../hub/merge.ts";
@@ -20,7 +26,9 @@ import type { MetadataProjection } from "../metadata/projection.ts";
 import { metadataRead } from "../metadata/service.ts";
 
 export interface PluginReads {
-  readonly notes: Pick<FileSystemNotes, "get" | "getPaths">;
+  readonly notes:
+    & Pick<FileSystemNotes, "get" | "getPaths">
+    & Partial<Pick<FileSystemNotes, "fs">>;
   readonly indexer: Pick<Indexer, "search" | "resolveAlias"> | null;
   readonly files: Pick<FileServing, "get">;
   pathPrefix(): string;
@@ -102,6 +110,7 @@ interface ReadRpcDeps {
   reservedRoots?: ReservedRoots;
   reads?: PluginReads;
   mediatedRender?: boolean;
+  managedFs?(): VaultFs;
 }
 const readMethods = new Set([
   "search",
@@ -154,13 +163,20 @@ function projectedRead(
         role === "service" ||
         (deps.mediatedRender && isAbsolute(args[0] as string))
       ) {
-        return readManagedFile(
-          resolveGrantedPath(
-            deps.vaultPath,
-            args[0] as string,
-            manifest.capabilities.read,
-          ),
+        const requested = args[0] as string;
+        const resolved = resolveGrantedPath(
+          deps.vaultPath,
+          requested,
+          manifest.capabilities.read,
         );
+        const fs = deps.managedFs!();
+        assertNoVaultGrantSymlinks(
+          fs.root.configured,
+          fs.root.canonical,
+          requested,
+          resolved,
+        );
+        return readManagedFile(fs, resolved);
       }
       const served = reads().files.get(args[0] as string);
       return {
@@ -187,6 +203,19 @@ function projectedRead(
   }
 }
 
+function readManagedFile(fs: VaultFs, target: string) {
+  const relative = fs.root.relativePath(target);
+  const body = relative === null
+    ? readExternalFileBytes(target)
+    : fs.readBytes(relative, {}, "tracked").bytes;
+  if (!body) throw new Deno.errors.NotFound("Plugin file not found");
+  return {
+    mediaType: guessType(target) ?? "application/octet-stream",
+    body,
+    version: versionOf(body),
+  };
+}
+
 /** The owning manager binds roots before any renderer is constructed. */
 export function renderPluginRpc(deps: ReadRpcDeps) {
   deps = captureReads(deps);
@@ -208,9 +237,17 @@ export function renderPluginRpc(deps: ReadRpcDeps) {
 }
 
 function captureReads<T extends ReadRpcDeps>(deps: T): T {
+  let fs = deps.reads?.notes.fs;
   return Object.freeze({
     ...deps,
     reads: deps.reads && Object.freeze({ ...deps.reads }),
+    managedFs: () =>
+      fs ??= new VaultFs(
+        new VaultRoot(
+          deps.vaultPath,
+          deps.reservedRoots ?? ReservedRoots.fromStatePath(deps.statePath),
+        ),
+      ),
   });
 }
 

@@ -70,6 +70,8 @@ Deno.test("vault order: preflight checks only, publication precedes open, activa
     assertStrictEquals(services.open(a.id), opening);
     const bundle = await opening;
     assert(bundle);
+    assertStrictEquals(bundle.notes.fs, bundle.hub.fs);
+    assertStrictEquals(bundle.files.fs, bundle.hub.fs);
     const [observed] = registry.snapshot().active;
     assertEquals(observed.record.metadataObserved, true);
     assertStrictEquals(bundle.identity.vault.acl, observed.acl);

@@ -15,24 +15,31 @@ import { testMetadata, testServices } from "./helpers/environment.ts";
  */
 
 import { assert, assertEquals } from "@std/assert";
+import { DatabaseSync } from "node:sqlite";
 import { logger } from "../server/logger.ts";
 import type { OperationFact } from "../server/plugins/contracts.ts";
 import type { PluginLifecycle } from "../server/plugins/lifecycle.ts";
-import { fileAdapters, Fts5Indexer } from "../server/search/fts5.ts";
+import {
+  fileAdapters,
+  Fts5Indexer,
+  type IndexerAdapters,
+} from "../server/search/fts5.ts";
 import { state } from "../server/state.ts";
+import { observeDirectoryReads } from "./helpers/directory_names.ts";
 import { testEnvironment } from "./helpers/environment.ts";
+import { hubOperationsFixture } from "./helpers/hub_fixture.ts";
 import { awaitIndexReady, restoreState, setupState } from "./helpers/state.ts";
 import { bounded } from "./helpers/worker_liveness.ts";
 
 /** A reader that fails for one note, as an unreadable file would. */
-const failingFor = (name: string) => ({
-  readText(filepath: string): string {
-    if (filepath.endsWith(`/${name}`)) {
+const failingFor = (name: string): Partial<IndexerAdapters> => ({
+  readText(filename, fs) {
+    if (filename === name) {
       throw new Deno.errors.PermissionDenied(
-        `Permission denied (injected): '${filepath}'`,
+        `Permission denied (injected): '${filename}'`,
       );
     }
-    return fileAdapters.readText(filepath);
+    return fileAdapters.readText(filename, fs);
   },
 });
 
@@ -107,24 +114,21 @@ Deno.test("index sync: a changed note that can't be read doesn't abort the pass"
     // A restart: fresh server state on the same vault and index, with an
     // indexer whose reads of a.md fail.
     setupState(vault);
-    // Put the failed addition before successful additions in the same batch.
-    state.notes.listAllNoteFilenames =
-      () => ["e.md", "d.md", "f.md", "a.md", "c.md"];
-    const faults = new Set(["a.md", "e.md"]);
+    // The standalone inventory is sorted, so d fails before e and f.
+    const faults = new Set(["a.md", "d.md"]);
     const reads: [string, string][] = [];
     const restarted = new Fts5Indexer(
       testMetadata(vault),
       testServices(testEnvironment({})).index,
       {
-        readText(filepath) {
-          const name = filepath.slice(vault.length + 1);
+        readText(name, fs) {
           if (faults.has(name)) {
             reads.push([name, "failed"]);
             throw new Deno.errors.PermissionDenied(
               `injected read failure: ${name}`,
             );
           }
-          const text = fileAdapters.readText(filepath);
+          const text = fileAdapters.readText(name, fs);
           reads.push([name, "read"]);
           return text;
         },
@@ -147,8 +151,8 @@ Deno.test("index sync: a changed note that can't be read doesn't abort the pass"
       "index pass completion after read failures",
     );
 
-    assertEquals(reads, [["a.md", "failed"], ["e.md", "failed"], [
-      "d.md",
+    assertEquals(reads, [["a.md", "failed"], ["d.md", "failed"], [
+      "e.md",
       "read",
     ], ["f.md", "read"]]);
     assertEquals(restarted.indexStatus, {
@@ -156,24 +160,24 @@ Deno.test("index sync: a changed note that can't be read doesn't abort the pass"
       initial: false,
       done: 2,
       total: 3,
-      failed: 1,
+      failed: 2,
     });
     assertEquals(restarted.search("*").map((r) => r.path).sort(), [
       "a",
       "c",
-      "d",
+      "e",
       "f",
     ]);
     assertEquals(restarted.search("bravo"), [], "the deleted note is pruned");
-    assertEquals(restarted.search("delta").map((r) => r.path), ["d"]);
+    assertEquals(restarted.search("echo").map((r) => r.path), ["e"]);
     assertEquals(restarted.search("charlie").map((r) => r.path), ["c"]);
     // The unreadable note keeps its previous entry and is retried next time.
     assertEquals(restarted.search("alpha").map((r) => r.path), ["a"]);
     assertEquals(restarted.search("alphanew"), []);
-    assertEquals(restarted.search("echo"), []);
+    assertEquals(restarted.search("delta"), []);
     assertEquals(errors, [
       "Index update of 'a.md' failed; the other notes continue: PermissionDenied: injected read failure: a.md",
-      "Index add of 'e.md' failed; the other notes continue: PermissionDenied: injected read failure: e.md",
+      "Index add of 'd.md' failed; the other notes continue: PermissionDenied: injected read failure: d.md",
     ]);
     assertEquals(
       facts.map(({ operationId: _id, timestamp: _time, ...fact }) => fact),
@@ -181,7 +185,7 @@ Deno.test("index sync: a changed note that can't be read doesn't abort the pass"
         action: "sync",
         origin: "external",
         initial: true,
-        changedPaths: ["d", "f"],
+        changedPaths: ["e", "f"],
       }],
     );
 
@@ -191,7 +195,7 @@ Deno.test("index sync: a changed note that can't be read doesn't abort the pass"
     completed = Promise.withResolvers<void>();
     restarted.startBackgroundSync();
     await bounded(completed.promise, "index retry completion");
-    assertEquals(reads, [["a.md", "read"], ["e.md", "read"]]);
+    assertEquals(reads, [["a.md", "read"], ["d.md", "read"]]);
     assertEquals(errors, []);
     assertEquals(restarted.indexStatus, {
       syncing: false,
@@ -202,7 +206,7 @@ Deno.test("index sync: a changed note that can't be read doesn't abort the pass"
     });
     assertEquals(restarted.search("alpha"), []);
     assertEquals(restarted.search("alphanew").map((r) => r.path), ["a"]);
-    assertEquals(restarted.search("echo").map((r) => r.path), ["e"]);
+    assertEquals(restarted.search("delta").map((r) => r.path), ["d"]);
     assertEquals(restarted.search("*").map((r) => r.path).sort(), [
       "a",
       "c",
@@ -217,13 +221,13 @@ Deno.test("index sync: a changed note that can't be read doesn't abort the pass"
           action: "sync",
           origin: "external",
           initial: true,
-          changedPaths: ["d", "f"],
+          changedPaths: ["e", "f"],
         },
         {
           action: "sync",
           origin: "external",
           initial: true,
-          changedPaths: ["e"],
+          changedPaths: ["d"],
         },
       ],
     );
@@ -231,5 +235,258 @@ Deno.test("index sync: a changed note that can't be read doesn't abort the pass"
     Object.assign(logger, original);
     restoreState(previous);
     await Deno.remove(vault, { recursive: true });
+  }
+});
+
+function readPublishedIndex(indexPath: string) {
+  const db = new DatabaseSync(indexPath, { readOnly: true });
+  try {
+    return {
+      format: Number(db.prepare("PRAGMA user_version").get()!.user_version),
+      files: db.prepare("SELECT filename FROM notes_fts ORDER BY filename")
+        .all().map(({ filename }) => filename),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+Deno.test("index rebuild does not publish across an unknown route and retries when it is readable", async () => {
+  const f = await hubOperationsFixture();
+  const warning = logger.warning;
+  const warnings: unknown[][] = [];
+  const nested = `${f.vault}/nested`;
+  let unreadable = true;
+  const restoreReads = observeDirectoryReads({
+    beforeRead(path) {
+      if (unreadable && path === nested) {
+        throw new Deno.errors.PermissionDenied("unreadable rebuild fixture");
+      }
+    },
+  });
+  try {
+    const settings = testServices(testEnvironment({})).index;
+    const vault = { fs: f.hub.fs, syncCompleted() {} };
+    const indexPath = `${f.config.statePath}/index.sqlite`;
+    Deno.mkdirSync(nested);
+    Deno.writeTextFileSync(`${nested}/a.md`, "nested note");
+    Deno.writeTextFileSync(`${f.vault}/sibling.md`, "readable note");
+    const initial = (await f.scope.acquire(
+      () => new Fts5Indexer(f.config.statePath, settings, {}, vault),
+      (owner) => owner.close(),
+    )).value;
+    initial.reindexNote("nested/a");
+    initial.startBackgroundSync();
+    await initial.settle();
+    assertEquals(initial.search("*").map(({ path }) => path).sort(), [
+      "nested/a",
+      "sibling",
+    ]);
+    await initial.close();
+
+    const { format } = readPublishedIndex(indexPath);
+    const legacyFormat = format - 1;
+    const db = new DatabaseSync(indexPath);
+    try {
+      db.exec(`PRAGMA user_version = ${legacyFormat}`);
+    } finally {
+      db.close();
+    }
+
+    const rebuild = (await f.scope.acquire(
+      () => new Fts5Indexer(f.config.statePath, settings, {}, vault),
+      (owner) => owner.close(),
+    )).value;
+    logger.warning = (...args) => warnings.push(args);
+    rebuild.startBackgroundSync();
+    await rebuild.settle();
+    assertEquals(readPublishedIndex(indexPath), {
+      format: legacyFormat,
+      files: ["nested/a.md", "sibling.md"],
+    });
+    assertEquals(rebuild.search("*").map(({ path }) => path), ["sibling"]);
+    assertEquals(warnings, [
+      ["Search index rebuild publication blocked: vault content inventory is incomplete"],
+    ]);
+
+    unreadable = false;
+    rebuild.startBackgroundSync();
+    await rebuild.settle();
+    assertEquals(readPublishedIndex(indexPath), {
+      format,
+      files: ["nested/a.md", "sibling.md"],
+    });
+  } finally {
+    logger.warning = warning;
+    restoreReads();
+    await f.close();
+  }
+});
+
+function hubIndexer(
+  f: Awaited<ReturnType<typeof hubOperationsFixture>>,
+): Fts5Indexer {
+  const vault = {
+    fs: f.hub.fs,
+    inventory: () =>
+      f.hub.fs.root.verifyHealthy({ requireReadable: true }).ok
+        ? { ok: true as const, files: f.hub.store.files() }
+        : { ok: false as const },
+    syncCompleted: (_fact: OperationFact) => {},
+  };
+  return new Fts5Indexer(
+    f.config.statePath,
+    testServices(testEnvironment({})).index,
+    {},
+    vault,
+  );
+}
+
+Deno.test("hub index sync uses observed inventory and warns without pruning after root replacement", async () => {
+  const f = await hubOperationsFixture();
+  try {
+    const indexer = (await f.scope.acquire(() =>
+      hubIndexer(f), (owner) => owner.close())).value;
+    await Deno.writeTextFile(`${f.vault}/known.md`, "known");
+    f.hub.scanNow();
+    await Deno.writeTextFile(`${f.vault}/unobserved.md`, "unobserved");
+    indexer.startBackgroundSync();
+    await indexer.settle();
+    const indexed = indexer.search("*");
+
+    await Deno.rename(f.vault, `${f.root}/displaced`);
+    await Deno.mkdir(f.vault);
+    assertEquals(f.hub.scanNow().unknown, [""]);
+    assertEquals(
+      f.hub.store.files().map(({ diskPath }) =>
+        diskPath
+      ),
+      [
+        "known.md",
+      ],
+    );
+    const warning = logger.warning;
+    const warnings: unknown[][] = [];
+    try {
+      logger.warning = (...args) => warnings.push(args);
+      indexer.startBackgroundSync();
+      await indexer.settle();
+    } finally {
+      logger.warning = warning;
+    }
+    assertEquals(warnings, [
+      ["Background index sync skipped: vault content inventory is unavailable"],
+    ]);
+    assertEquals(indexer.search("*"), indexed);
+    assertEquals(indexed.map(({ path }) => path), ["known"]);
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test("hub index sync retains a permission-denied row and still indexes its sibling", async () => {
+  const f = await hubOperationsFixture();
+  const stat = Deno.statSync;
+  const lstat = Deno.lstatSync;
+  const locked = `${f.vault}/locked.md`;
+  const denied = new Deno.errors.PermissionDenied("locked fixture");
+  try {
+    const indexer = (await f.scope.acquire(() =>
+      hubIndexer(f), (owner) => owner.close())).value;
+    await Deno.writeTextFile(locked, "original");
+    f.hub.scanNow();
+    indexer.startBackgroundSync();
+    await indexer.settle();
+    assertEquals(
+      indexer.search("original").map(({ path }) =>
+        path
+      ),
+      [
+        "locked",
+      ],
+    );
+
+    const modified = stat(locked).mtime!.getTime() / 1000 + 1;
+    await Deno.writeTextFile(locked, "replacement");
+    await Deno.utime(locked, modified, modified);
+    await Deno.writeTextFile(`${f.vault}/sibling.md`, "sibling");
+    f.hub.scanNow();
+    Deno.statSync = (file) => {
+      if (file === locked) throw denied;
+      return stat(file);
+    };
+    Deno.lstatSync = (file) => {
+      if (file === locked) throw denied;
+      return lstat(file);
+    };
+    indexer.startBackgroundSync();
+    await indexer.settle();
+    assertEquals(indexer.search("original").map(({ path }) => path), [
+      "locked",
+    ]);
+    assertEquals(indexer.search("replacement"), []);
+    assertEquals(indexer.search("sibling").map(({ path }) => path), [
+      "sibling",
+    ]);
+    assertEquals(indexer.indexStatus.failed, 1);
+  } finally {
+    Deno.statSync = stat;
+    Deno.lstatSync = lstat;
+    await f.close();
+  }
+});
+
+Deno.test("hub index sync quietly prunes a legacy dot-directory row still tracked by the hub", async () => {
+  const f = await hubOperationsFixture();
+  try {
+    await Deno.mkdir(`${f.vault}/.obsidian`);
+    await Deno.writeTextFile(`${f.vault}/.obsidian/old.md`, "legacy");
+    f.hub.scanNow();
+    const initial = hubIndexer(f);
+    await initial.close();
+    const db = new DatabaseSync(`${f.config.statePath}/index.sqlite`);
+    try {
+      db.prepare(
+        "INSERT INTO notes_fts(title, content, tags, filename, last_modified) VALUES (?, ?, ?, ?, ?)",
+      ).run(".obsidian/old", "legacy", "", ".obsidian/old.md", 0);
+    } finally {
+      db.close();
+    }
+    const indexer = hubIndexer(f);
+    try {
+      assertEquals(indexer.search("legacy").map(({ path }) => path), [
+        ".obsidian/old",
+      ]);
+      const batches = [...f.batches];
+      const open = Deno.openSync;
+      assertEquals(f.hub.fs.root.verifyHealthy().ok, true);
+      try {
+        Deno.openSync = (target, options) => {
+          if (target === f.vault) {
+            throw new Deno.errors.PermissionDenied("root is unreadable");
+          }
+          return open(target, options);
+        };
+        indexer.startBackgroundSync();
+        await indexer.settle();
+        assertEquals(indexer.search("legacy").map(({ path }) => path), [
+          ".obsidian/old",
+        ]);
+        assertEquals(f.batches, batches);
+      } finally {
+        Deno.openSync = open;
+      }
+      indexer.startBackgroundSync();
+      await indexer.settle();
+      assertEquals(indexer.search("legacy"), []);
+      assertEquals(f.hub.store.files().map(({ diskPath }) => diskPath), [
+        ".obsidian/old.md",
+      ]);
+      assertEquals(f.batches, batches);
+    } finally {
+      await indexer.close();
+    }
+  } finally {
+    await f.close();
   }
 });

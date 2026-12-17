@@ -1,10 +1,10 @@
 import { testMetadata, testServices } from "./helpers/environment.ts";
 // SPDX-License-Identifier: LGPL-3.0-only
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertThrows } from "@std/assert";
 import { planDirectoryWatches, VaultHub } from "../server/hub/hub.ts";
 import { contentVersion } from "../server/hub/merge.ts";
 import { ReservedRoots } from "../server/hub/reserved_roots.ts";
-import { VaultRoot } from "../server/hub/vault_fs.ts";
+import { VaultFs, VaultRoot } from "../server/hub/vault_fs.ts";
 import { readableTrackedPath } from "../server/hub/browser_changes.ts";
 import type { ChangeEntry } from "../server/hub/types.ts";
 import {
@@ -209,6 +209,12 @@ Deno.test("hub scanner: a supplied VaultRoot also reserves the HubStore path bef
     Deno.writeTextFileSync(`${state}/private.md`, "private");
     const reserved = new ReservedRoots({ stateRoots: [] });
     const binding = new VaultRoot(vault, reserved);
+    assertThrows(
+      () => new VaultHub(new VaultFs(binding), state, testServices().hub),
+      Error,
+      "Vault reader does not reserve the hub store path",
+    );
+    assertEquals(directoryNames(state), ["private.md"]);
     hub = new VaultHub(binding, state, testServices().hub);
     assert(hub.reserved.containsCanonical(`${state}/hub.sqlite`));
     assert(hub.fs.root.reserved === hub.reserved);

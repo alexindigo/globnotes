@@ -6,10 +6,12 @@
   grants, and note reference rewrites, including nested `.globnotes` folders.
   A `.globnotes` folder above a vault or a plugin's granted root does not by
   itself reserve the files inside that root.
-- Preserve the hub inventory, remote sync, and hub-driven incremental search
-  updates when a vault root disappears or changes identity. Restore its root
-  watch when the original directory returns. The independent startup search
-  scan will use the hub inventory in Phase 4b and is outside this guard.
+- Drive startup and incremental search from the hub inventory. Keep existing
+  index entries when a vault root disappears or changes identity, and restore
+  its root watch when the original directory returns.
+- Refuse descendant symlinks in vault reads and writes, while allowing a
+  symlinked vault root and bind mounts. Exclude dot-paths and the app's `_`
+  directory from notes and search; ordinary dotfiles stay tracked for sync.
 - Prepare stable vault registrations and validate that vault folders and
   metadata roots can safely share an instance.
 - Prepare independently owned vault services and background work while keeping
