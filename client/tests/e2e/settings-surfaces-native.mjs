@@ -4,7 +4,7 @@ import { showSidebar } from './sidebar-navigation-native.mjs';
 import { createServerWorkingDirectory } from '../../../tests/helpers/boot.ts';
 import { awaitHealthy, bootServer, nativeFixtureAdmin } from './harness-helpers.mjs';
 import { applicationServer, assertHttpTestUrl } from './http-origin.mjs';
-import { nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
+import { instancePlugins, nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
 import { signInNative, tokenExpression } from "./settings-access-native.mjs";
 import { finalizeNativeCase } from './native-case-finalization.mjs';
 import { assertSettingsActionHierarchy, assertSettingsHeaderRuleEdge, assertSettingsHeaderGeometry, assertSettingRowAlignment, assertSettingsVisualLanes, assertSettingsPaneEdges, assertSettingsProseMeasure, assertSettingsUiRules } from './settings-frame-native.mjs';
@@ -97,7 +97,7 @@ export async function exerciseSettingsSurfaces({port,directory,matrix=cells,fixt
     await Deno.writeTextFile(`${vault}/Note.md`,'# Surface matrix\n');await Deno.mkdir(`${vault}/Archive`);
     if(name==='main')await Deno.writeTextFile(`${state}/config.toml`, '[brand]\nname="Surface notes"\n');
     if(name==='main'){
-      const plugin=`${state}/plugins/surface-probe`;await Deno.mkdir(plugin,{recursive:true});
+      const plugin=`${instancePlugins(state)}/surface-probe`;await Deno.mkdir(plugin,{recursive:true});
       const page=id=>({id,label:id==='one'?'One':'LongUnbroken'.repeat(12),description:'A real declared page with multiple control types.',renderer:{kind:'declarative-v1',version:1},fields:[{key:'message',label:'Message',type:'text',default:'A retained value'},{key:'limit',label:'Limit',type:'number',default:2},{key:'body',label:'Body',type:'textarea',default:'Long text'},{key:'enabled',label:'Enabled',type:'toggle',default:false}]});
       await Deno.writeTextFile(`${plugin}/manifest.json`,JSON.stringify({id:'surface-probe',name:'Surface probe',runtime:{server:'service.js'},capabilities:{network:['surface.example:443']},settings:[page('one'),page('long')]}));
       await Deno.writeTextFile(`${plugin}/service.js`,"let sequence=0;export function activate(ctx){ctx.commands.register({id:'request',label:'Surface request',target:'server'},()=>ctx.permissions.requestAccess({kind:'network',hosts:['surface-'+(++sequence)+'.example:443'],reason:'Surface matrix request'}));}");

@@ -99,6 +99,7 @@ import QuickSwitcher from "./components/QuickSwitcher.vue";
 import CommandPalette from "./components/CommandPalette.vue";
 import LoadingIndicator from "./components/LoadingIndicator.vue";
 import router, { bindIdentityRouteSession } from "./router.js";
+import { readPathPrefix } from "./pathPrefix.js";
 import { DIALOG_HOST, isActionAvailable, modalStack } from "./modalState.js";
 import Modal from "./components/Modal.vue";
 import LoginForm from "./components/LoginForm.vue";
@@ -122,6 +123,7 @@ const isSettingsVisible = ref(false);
 const app = createIdentityApplication({
   config: () => globalStore.config, setConfig: value => { globalStore.config = value; },
   tokens: activeTokenStorage(), store: globalStore, currentRoute: () => router.currentRoute.value,
+  vaults: { prefix: readPathPrefix() },
   confirmDeparture: request => settingsModal.value.confirmDeparture(request),
   setSettingsVisible: value => { isSettingsVisible.value = value; },
   navigate: target => router.push(target), toast,
@@ -134,7 +136,8 @@ watch(() => app.session.state.reloadRequired, notice => {
   isQuickSwitcherVisible.value = isCommandPaletteVisible.value = isSettingsVisible.value = false;
 });
 const identityControllers = app.createSettings();
-const releases = [bindIdentityRouteSession(app.session), bindVaultChanges(app.changes), bindPluginRuntime(app.runtime), bindNoteIndex(app.index)];
+app.bindVaultTransport();
+const releases = [bindIdentityRouteSession(app.session, app.vaults), bindVaultChanges(app.changes), bindPluginRuntime(app.runtime), bindNoteIndex(app.index)];
 onBeforeUnmount(() => { releases.forEach(release => release()); void app.dispose(); });
 watch(() => route.name, app.routeChanged);
 const conflictInbox = createConflictInbox();

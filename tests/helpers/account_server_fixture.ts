@@ -7,11 +7,15 @@ import { admitLayout, fixtureLayout } from "./fixture_layout.ts";
 import { identityPaths } from "../../server/auth/bootstrap.ts";
 
 export const initialNote = "# Victim\n";
-export const forbidden = {
+export const hiddenVault = {
+  status: 404,
+  body: { detail: "Not Found" },
+};
+export const restrictedAccount = {
   status: 403,
   body: {
-    code: "operation_not_permitted",
-    detail: "This account cannot perform that operation.",
+    code: "password_change_required",
+    detail: "password_change_required",
   },
 };
 export const refusedSignIn = {

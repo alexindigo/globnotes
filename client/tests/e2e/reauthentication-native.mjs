@@ -94,8 +94,8 @@ try {
   await session.goto(server.baseUrl + "/AuthNote");
   await session.poll(`!!document.querySelector('${nameField}')`); await capture("login-route");
   await login(); await session.poll("document.querySelector('.toast-viewer')?.textContent.includes('first')");
-  const signedIn = await api("auth-check");
-  assert(signedIn.status === 200 && signedIn.body.principal?.login === username, "Expected the named fixture account");
+  const signedIn = await api("config?vault=globnotes");
+  assert(signedIn.status === 200 && signedIn.body.principal?.login === username && signedIn.body.vaultId === scenario.identity.vaultId, "Expected the named fixture account and its vault");
   const accountOwner = identityOwnerKey(signedIn.body);
   const draftRead = `JSON.parse(${storageRead(`globnotes:draft:identity:${encodeURIComponent(JSON.stringify(["", accountOwner]))}:AuthNote`)})?.value`;
   await session.button("Edit", ".content-column"); await session.button("Source", ".content-column");

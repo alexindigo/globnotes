@@ -33,6 +33,9 @@ export function metadataBase(vault, state) {
   if (!state.endsWith("/globnotes")) throw Error("Fixture state must be <metadata base>/globnotes");
   return dirname(state);
 }
+export function instancePlugins(state) {
+  return resolve(dirname(state), "_", "plugins");
+}
 export async function metadataDirectory(options) {
   const state = `${await Deno.makeTempDir(options)}/globnotes`;
   await Deno.mkdir(state);

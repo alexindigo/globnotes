@@ -6,7 +6,7 @@ import { bindContext } from "./sessionContext.js";
 import { navigationCommitted } from "./routeCommitChecks.js";
 import { reactive, readonly } from "vue";
 
-export function createIdentityLoginFlow({ session, recovery, ...adapters }) {
+export function createIdentityLoginFlow({ session, recovery, canReadLanding = () => session.snapshot().capabilities.canRead, ...adapters }) {
   let disposed = false, acceptedToken, acceptedPersist;
   const isCurrent = () => !disposed && (adapters.isCurrent?.() ?? true) && (!recovery || recovery.isCurrent());
   const flow = createLoginFlow({ ...adapters, isCurrent,
@@ -22,8 +22,9 @@ export function createIdentityLoginFlow({ session, recovery, ...adapters }) {
       const current = acceptContext(accepted.current);
       if (!current()) return;
       const required = accepted.principal.passwordChangeRequired === true;
-      const accountLanding = required || !recovery && !session.snapshot().capabilities.canRead;
-      const target = accountLanding ? { name: "account" } : adapters.redirect?.() || { name: "home" };
+      const redirect = adapters.redirect?.();
+      const accountLanding = required || !recovery && !await canReadLanding(redirect);
+      const target = accountLanding ? { name: "account" } : redirect || { name: "home" };
       if (!current()) return;
       if (accountLanding) {
         if (required) session.retainLoginProof(proof, accepted);
@@ -42,11 +43,11 @@ export function createIdentityLoginFlow({ session, recovery, ...adapters }) {
 }
 
 /** One transient password/code form for the page and public-note dialog. */
-export function createIdentityLoginState({ session, recovery, navigate, redirect = () => null, authenticated, isCurrent = () => true, toast, reportError } = {}) {
+export function createIdentityLoginState({ session, recovery, navigate, redirect = () => null, authenticated, isCurrent = () => true, toast, reportError, canReadLanding } = {}) {
   const fields = reactive({ username: "", password: "", totp: "", rememberMe: false, step: "password", busy: false });
   let disposed = false;
   const erase = () => { fields.password = ""; fields.totp = ""; };
-  const flow = createIdentityLoginFlow({ session, recovery, navigate, redirect, authenticated, toast, reportError,
+  const flow = createIdentityLoginFlow({ session, recovery, navigate, redirect, authenticated, toast, reportError, canReadLanding,
     credentials: () => fields, isCurrent: () => !disposed && isCurrent(),
     clearAccepted: erase,
     clearCredentials() { if (fields.step === "authenticator") fields.totp = ""; else erase(); },

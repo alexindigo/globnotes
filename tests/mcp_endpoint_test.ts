@@ -382,7 +382,7 @@ Deno.test("mcp endpoint: password mode needs the API token", async () => {
   });
   try {
     const anonymous = await post(server);
-    assertEquals(anonymous.status, 403);
+    assertEquals(anonymous.status, 404);
     assertEquals(anonymous.headers.get("www-authenticate"), null);
     await anonymous.body?.cancel();
     const forged = await post(server, { authorization: "Bearer nope" });
@@ -492,7 +492,7 @@ Deno.test("mcp endpoint: GLOBNOTES__MCP_ENABLED=false answers 404", async () => 
 Deno.test("mcp endpoint: a plugin pre-save guard cancels an MCP write", async () => {
   const fixture = await pluginFixture();
   try {
-    await fixture.install("guard", {
+    await fixture.installInstance("guard", {
       runtime: { server: "service.js" },
       hooks: ["pre-save"],
     }, {
@@ -552,7 +552,7 @@ Deno.test("mcp endpoint: a plugin pre-save guard cancels an MCP write", async ()
 Deno.test("mcp endpoint: plugin guards cancel MCP creates, renames and deletes", async () => {
   const fixture = await pluginFixture();
   try {
-    await fixture.install("guard", {
+    await fixture.installInstance("guard", {
       runtime: { server: "service.js" },
       hooks: ["pre-create", "pre-rename", "pre-delete"],
     }, {

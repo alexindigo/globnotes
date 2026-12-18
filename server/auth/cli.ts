@@ -91,6 +91,7 @@ export async function runIdentityCli(
       return undefined;
     }], [recovery]);
     accounts = new AccountRepository(paths.instance);
+    const signing = new SessionRepository(paths.instance);
     const bindingBefore = layout === "legacy"
       ? captureSingleVaultBinding(
         paths.instance,
@@ -117,13 +118,13 @@ export async function runIdentityCli(
       registry = openVaultRegistry({
         config: paths.loaded.config,
         accounts,
+        signing,
         authority: owner.authority,
         retainIdentityRecovery() {
           throw new IdentityRecoveryError();
         },
       });
     }
-    const signing = new SessionRepository(paths.instance);
     const sessions = new InstanceSessions(accounts, signing, paths.sessions);
     bootstrap = new IdentityBootstrap(accounts, sessions, {
       lease: lifetime.lease,

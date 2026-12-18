@@ -26,7 +26,7 @@ import { done, pending as waitPending, waitUntil } from "./helpers/wait.ts";
 async function pluginApiServer() {
   const { value, close } = await preparePluginFixture(
     async (fixture, scope) => {
-      await fixture.install(
+      await fixture.installInstance(
         "ep",
         ENDPOINT_PLUGIN.manifest,
         ENDPOINT_PLUGIN.files,
@@ -49,7 +49,7 @@ async function pluginApiServer() {
 for (const prefix of ["", "/notes"]) {
   Deno.test(`plugin api: View refuses host mutations before dispatch (${prefix || "no prefix"})`, () =>
     withPluginFixture(async (fixture, scope) => {
-      await fixture.install("ep", ENDPOINT_PLUGIN.manifest, {
+      await fixture.installInstance("ep", ENDPOINT_PLUGIN.manifest, {
         ...ENDPOINT_PLUGIN.files,
         "service.js": `import { enter } from './count.js';
           export function activate(ctx) {
@@ -405,7 +405,7 @@ Deno.test("plugin api: host catalog, settings round-trip, commands and blocking 
     );
 
     // A pre-hook plugin carries the framework blocking badge.
-    await fixture.install("blocker", {
+    await fixture.installInstance("blocker", {
       runtime: { server: "service.js" },
       hooks: ["pre-delete"],
     }, {
@@ -521,8 +521,10 @@ Deno.test("plugin api: invalidation stream delivers changes and closes on policy
     );
     assertEquals(closed, null);
     const refused = await fetch(`${server.baseUrl}/_/api/plugin-host/events`);
-    assertEquals(refused.status, 403);
-    await refused.body?.cancel();
+    assertEquals([refused.status, await refused.json()], [
+      404,
+      { detail: "Not Found" },
+    ]);
   } finally {
     controller.abort();
     await close();

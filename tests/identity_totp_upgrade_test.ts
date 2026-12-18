@@ -161,14 +161,16 @@ Deno.test("stored TOTP upgrade: effective legacy aliases retain the persisted re
 
 for (const setup of [false, true]) {
   Deno.test(`stored TOTP: ${setup ? "first setup" : "existing account"} installs only the latest issued key and Account removes it across restart`, () =>
-    identityFixture(async (vault, scope) => {
+    identityFixture(async (root, scope) => {
+      const vault = `${root}/globnotes`;
+      await Deno.mkdir(vault);
       const oldKey = "A".repeat(32), username = "alice", password = "password";
       const clock = (await scope.acquire(() =>
         createNativeTotpClock(vault, NOW), (clock) =>
         clock.close())).value;
       const env = {
         GLOBNOTES_GLOBNOTES_PATH: vault,
-        GLOBNOTES__VAULTS_BASEPATH: vault,
+        GLOBNOTES__VAULTS_BASEPATH: root,
         ...setup ? {} : {
           fixtureScenario: signedInScenario({
             login: username,
@@ -183,7 +185,7 @@ for (const setup of [false, true]) {
           bootServer(env, { denoArgs: clock.denoArgs }), (server) =>
           server.close());
       let server = (await boot()).value;
-      const file = `${vault}/.globnotes/accounts.json`;
+      const file = `${root}/.globnotes/accounts.json`;
       async function call(
         path: string,
         method = "GET",
@@ -439,8 +441,9 @@ for (
 
   for (const afterImport of [false, true]) {
     Deno.test(`stored TOTP upgrade: ${afterImport ? "sign-in after import reads notes across restart" : "unimported legacy install refuses to start"} ${JSON.stringify(stored)}`, () =>
-      identityFixture(async (vault, rootScope) => {
-        await Deno.mkdir(`${vault}/.globnotes`);
+      identityFixture(async (root, rootScope) => {
+        const vault = `${root}/globnotes`;
+        await Deno.mkdir(`${vault}/.globnotes`, { recursive: true });
         const path = `${vault}/.globnotes/config.json`;
         const bytes = JSON.stringify(
           {
@@ -462,7 +465,7 @@ for (
           "# Secret Probe\n\nOriginal authenticator note bytes.\n",
         );
         const inputs = {
-          GLOBNOTES__VAULTS_BASEPATH: vault,
+          GLOBNOTES__VAULTS_BASEPATH: root,
           GLOBNOTES_GLOBNOTES_PATH: vault,
           fixtureScenario: afterImport
             ? signedInScenario({
@@ -524,7 +527,7 @@ for (
                 `${server.value.baseUrl}/_/api/notes/SecretProbe`,
               );
               await denied.body?.cancel();
-              assertEquals(denied.status, 403);
+              assertEquals(denied.status, 404);
               if (restart) {
                 const replay = await signInAt(
                   server.value.baseUrl,
@@ -566,7 +569,7 @@ for (
           });
         }
         const imported = JSON.parse(
-          await Deno.readTextFile(`${vault}/.globnotes/accounts.json`),
+          await Deno.readTextFile(`${root}/.globnotes/accounts.json`),
         ).accounts[0];
         assertEquals([
           imported.totpKey,

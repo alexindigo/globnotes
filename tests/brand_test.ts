@@ -102,7 +102,7 @@ Deno.test("brand: POST round-trip", async (t) => {
     });
 
     await t.step("config endpoint reports the brand block", async () => {
-      const res = await fetch(`${server.baseUrl}/_/api/config`);
+      const res = await fetch(`${server.baseUrl}/_/api/config?vault=globnotes`);
       assertEquals((await res.json()).brand, {
         name: "Acme Notes",
         accent: "#ff6600",
@@ -247,7 +247,7 @@ Deno.test("brand: generated web manifest", async (t) => {
       const manifest = await res.json();
       assertEquals(manifest.name, "globnotes");
       assertEquals(manifest.short_name, "globnotes");
-      assertEquals(manifest.start_url, "/_/");
+      assertEquals(manifest.start_url, "/");
       assertEquals(manifest.theme_color, "#38BDF8");
       assertEquals(manifest.icons[0].src, "/_/assets/favicon-16x16.png");
     } finally {
@@ -317,7 +317,7 @@ Deno.test("brand: generated web manifest", async (t) => {
       const res = await fetch(
         `${server.baseUrl}/notes/_/brand/site.webmanifest`,
       );
-      assertEquals((await res.json()).start_url, "/notes");
+      assertEquals((await res.json()).start_url, "/notes/");
     } finally {
       await server.close();
       await cleanup();
@@ -331,7 +331,9 @@ Deno.test("brand: read-only auth forbids mutation", async () => {
     const res = await postBrand(server.baseUrl, { name: "Nope" });
     assertEquals(res.status, 403);
     // Reads stay open.
-    const config = await fetch(`${server.baseUrl}/_/api/config`);
+    const config = await fetch(
+      `${server.baseUrl}/_/api/config?vault=globnotes`,
+    );
     assertEquals((await config.json()).brand.name, null);
   } finally {
     await server.close();

@@ -7,17 +7,34 @@ import { assert } from "./test-outcomes.mjs";
 import { closeClipboardWitness, readClipboardText } from "./native-clipboard.mjs";
 import { closeNativeCase, createNativeCaseLifetime, createNativeFailureReporter, finalizeNativeCase, runNativeCase } from "./native-case-finalization.mjs";
 import { nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
+import { identityOwnerKey } from "../../../shared/identity_session.ts";
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 export const CHAIN = ["readme", "rendering/code-blocks", "rendering/math", "rendering/callouts", "rendering/highlights", "rendering/mermaid", "rendering/frontmatter", "links/wiki-links", "links/embeds", "folders/dad/recipes/soup", "folders/mom/ideas", "rename-me/moving-note"];
 export const CODE = 'def greet(name):\n    print(f"Hello {name}")\n';
 export const MOVING = "# Moving note\n\n![pic](assets/pic.png)\n";
 
+function scopedInitSource(source, vaultId) {
+  // Legacy fixture inputs seed sidebar preferences before the app loads.
+  // Redirect those inputs to the public vault's storage scope for this case.
+  const owner = identityOwnerKey({ vaultId });
+  const keys = Object.fromEntries(["sidebarVisible", "sidebarRecent"].map(key =>
+    [key, `globnotes:vault-preferences:${JSON.stringify(["", owner, key])}`]));
+  return `((storage, keys) => {
+    const localStorage = {
+      getItem: key => storage.getItem(Object.hasOwn(keys, key) ? keys[key] : key),
+      setItem: (key, value) => storage.setItem(Object.hasOwn(keys, key) ? keys[key] : key, value),
+    };
+    ${source}
+  })(localStorage, ${JSON.stringify(keys)});`;
+}
+
 export async function createFixture(name, directory, { empty = false } = {}) {
   await Deno.mkdir(directory, { mode: 0o700 });
   const vault = directory + "/vault", state = directory + "/state/globnotes";
   await Deno.mkdir(vault); await Deno.mkdir(state, { recursive: true });
-  const fixtureInput = await nativeFixtureInput(nativeAccountScenario(), { brand_name: "Native Test Notes" });
+  const scenario = nativeAccountScenario();
+  const fixtureInput = await nativeFixtureInput(scenario, { brand_name: "Native Test Notes" });
   await Deno.writeTextFile(state + "/config.toml", '[brand]\nname="Native Test Notes"\n', { createNew: true });
   const image = await Deno.readFile(ROOT + "/client/assets/apple-touch-icon.png");
   const special = {
@@ -79,7 +96,9 @@ export async function createFixture(name, directory, { empty = false } = {}) {
       },
       async clickText(text) { return this.button(text); },
       async fill(selector, value) { await session.evaluate(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});if(!el)throw Error('Missing input');el.value=${JSON.stringify(value)};el.dispatchEvent(new Event('input',{bubbles:true}));return true;})()`); },
-      addInitScript: source => session.send("Page.addScriptToEvaluateOnNewDocument", { source }),
+      addInitScript: source => session.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: scopedInitSource(source, scenario.identity.vaultId),
+      }),
       async reload() { await session.send("Page.reload"); await session.poll("document.readyState==='complete'"); },
       waitForTimeout: ms => new Promise(resolve => setTimeout(resolve, ms)),
       async screenshot(path) { const { data } = await session.send("Page.captureScreenshot", { format: "png" }); await Deno.writeFile(path, Uint8Array.from(atob(data), char => char.charCodeAt(0)), { createNew: true }); },

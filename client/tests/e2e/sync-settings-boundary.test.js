@@ -12,7 +12,7 @@ afterEach(()=>{harness.fixture=null;});
 for(const afterEntry of [false,true])it(`propagates open rejection ${afterEntry?'after':'before'} instrumented entry and cleans up the held boundary`,async()=>{
   const error=Error('forced initial Settings evaluation rejection');
   let listener;
-  const configUrl='http://globnotes.test/_/api/config';
+  const configUrl='http://globnotes.test/_/api/config?vault=globnotes';
   const frame={id:'main-frame',loaderId:'outgoing',url:'http://globnotes.test/'};
   const configRequest=(requestId,loaderId,frameId=frame.id)=>listener({method:'Network.requestWillBeSent',params:{requestId,loaderId,frameId,request:{method:'GET',url:configUrl}}});
   const configPause=(requestId,networkId,frameId=frame.id)=>listener({method:'Fetch.requestPaused',params:{requestId,networkId,frameId,request:{method:'GET',url:configUrl},responseStatusCode:200}});

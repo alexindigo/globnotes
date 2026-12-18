@@ -4,7 +4,7 @@ import { createNoteResponseGate } from "./native-response-gate.mjs";
 import { finalizeNativeCase } from "./native-case-finalization.mjs";
 import { bootServer, parseArguments } from "./harness-helpers.mjs";
 import { done, pending, waitUntil } from "../../../tests/helpers/wait.ts";
-import { nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
+import { instancePlugins, nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
 import { signInNative, openNativeSettings } from "./settings-access-native.mjs";
 import { directoryNames } from "../helpers/directory-names.mjs";
 
@@ -32,9 +32,9 @@ async function setup(label, { password = false, create = false } = {}) {
   await Deno.writeTextFile(`${vault}/NoteA.md`, "Seed content.\n");
   const scenario = nativeAccountScenario(password ? { account: { login: "fifo-user", password: "fifo-secret" } } : {});
   const fixtureInput = await nativeFixtureInput(scenario);
-  await Deno.mkdir(`${state}/plugins/fifo-guard`, { recursive: true });
-  await Deno.writeTextFile(`${state}/plugins/fifo-guard/manifest.json`, JSON.stringify({ id: "fifo-guard", runtime: { server: "service.js" }, hooks: ["pre-save"] }));
-  await Deno.writeTextFile(`${state}/plugins/fifo-guard/service.js`, "export function activate(ctx) { ctx.hooks.on('pre-save', fact => (fact.proposed?.content ?? '').includes('FIFO-GUARD') ? {cancel:true,reason:'FIFO guard protection'} : {cancel:false}); }");
+  await Deno.mkdir(`${instancePlugins(state)}/fifo-guard`, { recursive: true });
+  await Deno.writeTextFile(`${instancePlugins(state)}/fifo-guard/manifest.json`, JSON.stringify({ id: "fifo-guard", runtime: { server: "service.js" }, hooks: ["pre-save"] }));
+  await Deno.writeTextFile(`${instancePlugins(state)}/fifo-guard/service.js`, "export function activate(ctx) { ctx.hooks.on('pre-save', fact => (fact.proposed?.content ?? '').includes('FIFO-GUARD') ? {cancel:true,reason:'FIFO guard protection'} : {cancel:false}); }");
   const server = await bootServer(vault, state, { ...fixtureInput, env: { TMPDIR:Deno.env.get('TMPDIR') }, logsDir: directory });
   current = { label, directory, vault, state, server, records: [], baseUrl: server.baseUrl };
   owned.push(current);

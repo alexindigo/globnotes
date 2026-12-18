@@ -281,7 +281,7 @@ Deno.test("catalogue work: HTTP reports the failure from the terminal selected s
 
 Deno.test("catalogue work: real HTTP invalidation settles admitted work without polling private status", async () => {
   const fixture = await pluginFixture();
-  await fixture.install("http-work", {
+  await fixture.installInstance("http-work", {
     runtime: { server: "service.js" },
     versioning: { extensions: [".md"] },
   }, {
@@ -443,7 +443,9 @@ Deno.test("catalogue work: real HTTP invalidation settles admitted work without 
 
 Deno.test("catalogue work: a hung service job fails through its real product deadline diagnostic", async () => {
   const fixture = await pluginFixture();
-  await fixture.install("http-hung", { runtime: { server: "service.js" } }, {
+  await fixture.installInstance("http-hung", {
+    runtime: { server: "service.js" },
+  }, {
     "service.js":
       `export function activate(ctx){ctx.jobs.afterActivation({id:'hang'},()=>new Promise(()=>{}));}`,
   });

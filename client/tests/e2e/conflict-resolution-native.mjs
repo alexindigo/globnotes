@@ -22,7 +22,7 @@ await conflictCase("conflict-readiness", async f => {
   try {
     await s.send("Fetch.enable", { patterns: [
       { urlPattern: "*/_/api/changes*", requestStage: "Request" },
-      { urlPattern: `*/_/api/conflicts/${row.id}`, requestStage: "Response" },
+      { urlPattern: `*/_/api/conflicts/${row.id}?vault=globnotes`, requestStage: "Response" },
     ] });
     await f.compare(row);
     await until(() => !!stream, "initial real changes stream held");

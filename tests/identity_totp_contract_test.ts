@@ -65,7 +65,10 @@ Deno.test("setup: held body cannot adopt replacement owners", () =>
       } finally {
         state.config = original.config;
       }
-      assertEquals(identity.bootstrap.status(), { setupRequired: true });
+      assertEquals(identity.bootstrap.status(), {
+        setupRequired: true,
+        vaultTarget: true,
+      });
     });
   }, { scenario: setupScenario() }));
 
@@ -114,7 +117,10 @@ Deno.test("setup enrollment: replacing an in-flight candidate retires its QR wor
           "HTTP 422",
         );
         assertEquals(error.status, 422);
-        assertEquals(pending.status(), { setupRequired: true });
+        assertEquals(pending.status(), {
+          setupRequired: true,
+          vaultTarget: true,
+        });
       }
     });
   }));

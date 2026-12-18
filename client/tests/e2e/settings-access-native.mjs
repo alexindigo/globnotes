@@ -111,9 +111,11 @@ export async function selectAccessLevel(session, selector, level) {
 // Dismissing a confirmation is not a receipt. Follow the exact native PUT
 // through completion, verify the echoed update ID, and always release the observer.
 export async function commitNativeAccess(session, url, action, scope) {
+  const targetUrl = new URL(url);
+  targetUrl.searchParams.set("vault", "globnotes");
   let request, response, finished = false, error;
   const observe = () => session.page.onEvent(({ method, params }) => {
-    if (method === "Network.requestWillBeSent" && params.request.method === "PUT" && params.request.url === url) {
+    if (method === "Network.requestWillBeSent" && params.request.method === "PUT" && params.request.url === targetUrl.href) {
       if (request) { error = "Duplicate Access PUT"; return; }
       request = { id: params.requestId, updateId: JSON.parse(params.request.postData).updateId };
     }

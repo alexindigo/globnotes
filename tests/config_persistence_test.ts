@@ -297,20 +297,22 @@ Deno.test("R05 R07: HTTP Access follows linked ACL and persists its exact receip
     Deno.mkdirSync(vault);
     Deno.mkdirSync(directory);
     const env = {
+      GLOBNOTES__VAULTS_BASEPATH: root,
       GLOBNOTES_GLOBNOTES_PATH: vault,
-      GLOBNOTES__METADATA_PATH: root,
+      GLOBNOTES__METADATA_PATH: `${root}/state`,
       fixtureScenario: publicScenario(),
     };
     const boot = async () =>
       (await scope.acquire(() => bootServer(env), (server) => server.close()))
         .value;
     let server = await boot();
-    const state = `${root}/globnotes`,
+    const state = `${root}/state/globnotes`,
       link = `${state}/access.json`,
       target = `${directory}/access.json`;
+    const linkedTarget = "../../deployment/access.json";
     await server.close();
     Deno.renameSync(link, target);
-    Deno.symlinkSync("../deployment/access.json", link);
+    Deno.symlinkSync(linkedTarget, link);
     const ino = Deno.lstatSync(link).ino;
     server = await boot();
     async function call(
@@ -377,7 +379,12 @@ Deno.test("R05 R07: HTTP Access follows linked ACL and persists its exact receip
     await server.close();
     server = await boot();
     const restarted = await login();
-    const session = await call("auth-check", "GET", undefined, restarted);
+    const session = await call(
+      "auth-check?vault=globnotes",
+      "GET",
+      undefined,
+      restarted,
+    );
     assertEquals([
       session.status,
       session.body.principal.kind,
@@ -436,11 +443,11 @@ Deno.test("R05 R07: HTTP Access follows linked ACL and persists its exact receip
       updateId,
     ]);
     assertEquals(
-      (await call("config")).body.brand.name,
+      (await call("config?vault=globnotes")).body.brand.name,
       "recovered deployment",
     );
     assertEquals([Deno.lstatSync(link).ino, Deno.readLinkSync(link)], [
       ino,
-      "../deployment/access.json",
+      linkedTarget,
     ]);
   }));

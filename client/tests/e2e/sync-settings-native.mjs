@@ -39,7 +39,7 @@ await syncCase("sync-settings-native",async f=>{
   // LoadingIndicator mounting the sidebar. Release only once open() reaches
   // its first navigation wait/action, not after an arbitrary delay.
   const held=Promise.withResolvers(),entered=Promise.withResolvers();
-  const home=f.url('/'),configUrl=f.url('/_/api/config');
+  const home=f.url('/'),configUrl=f.url('/_/api/config?vault=globnotes');
   const {frameTree:{frame:outgoing}}=await s.send('Page.getFrameTree');
   const requests=new Map(),configPauses=new Map();
   let incoming;
@@ -64,7 +64,7 @@ await syncCase("sync-settings-native",async f=>{
   });
   const poll=s.poll,click=s.click;
   try {
-    await s.send('Fetch.enable',{patterns:[{urlPattern:'*/_/api/config',requestStage:'Response'}]});
+    await s.send('Fetch.enable',{patterns:[{urlPattern:configUrl,requestStage:'Response'}]});
     await s.goto(home);
     const {frameTree:{frame}}=await s.send('Page.getFrameTree');
     assert(frame.id===outgoing.id&&frame.loaderId&&frame.loaderId!==outgoing.loaderId&&frame.url===home,'Config hold did not reach the new home document');
@@ -139,7 +139,7 @@ await syncCase("sync-settings-native",async f=>{
   // Unknown metadata response after real effects: review reads, never replays.
   let paused;const release=s.page.onEvent(event=>{if(event.method==="Fetch.requestPaused")paused=event.params.requestId;});
   try{
-    await s.send("Fetch.enable",{patterns:[{urlPattern:"*/_/api/drivers/home",requestStage:"Response"}]});
+    await s.send("Fetch.enable",{patterns:[{urlPattern:"*/_/api/drivers/home?vault=globnotes",requestStage:"Response"}]});
     await f.fill("#driver-home-forbiddenCharacters","?");await s.button("Save settings",".driver-instance");await until(()=>!!paused,"settings response after actual commit");
     const before=f.writes.length;await s.send("Fetch.failRequest",{requestId:paused,errorReason:"Failed"});await s.send("Fetch.disable");
      await s.poll("document.querySelector('[data-sync-settings]')?.textContent.includes('outcome is unknown')");await s.button("Review current state","[data-sync-settings]");

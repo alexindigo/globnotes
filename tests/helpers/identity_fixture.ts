@@ -26,10 +26,7 @@ import { fixturePasswordHash } from "./fixture_password.ts";
 import type { FixtureScope } from "./fixture_scope.ts";
 import { signIn } from "./session_delivery.ts";
 import { loadInstanceConfig } from "../../server/config/loader.ts";
-import {
-  singleVaultBindings,
-  singleVaultSettings,
-} from "../../server/config/single_vault.ts";
+import { singleVaultPaths } from "../../server/config/single_vault.ts";
 import {
   admitLayout,
   bindLayout,
@@ -128,13 +125,15 @@ async function prepareLayoutRecords(
   captured: IdentityFixturePayload,
 ) {
   return (await admitLayout(layout, scope, async () => {
-    const env = { ...layoutEnvironment(layout) };
+    const env = {
+      ...layoutEnvironment(layout),
+      GLOBNOTES_GLOBNOTES_PATH: layout.vault,
+    };
     const loaded = loadInstanceConfig({
       env,
       overlayPath: null,
-      vaults: singleVaultBindings,
     });
-    const paths = singleVaultSettings(loaded, env);
+    const paths = singleVaultPaths(loaded.config);
     if (
       paths.notesPath !== layout.vault || paths.statePath !== layout.metadata
     ) {

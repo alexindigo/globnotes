@@ -37,7 +37,7 @@ const dirtyText=f=>f.session.evaluate("[...document.querySelectorAll('.cm-conten
   await session.poll("!document.body.classList.contains('dark') && document.querySelector('[data-theme-id=globnotes-light]')?.getAttribute('aria-checked')==='true'");
   await session.click('[aria-label="Close settings"]');
   await session.click('[title="Close sidebar"]');
-  assertEquals([...new Set(requests)],['GET /_/api/config']);release();
+  assertEquals([...new Set(requests)].sort(),['GET /_/api/auth-check','GET /_/api/vaults']);release();
   outcomes.push({name:'native-private-sign-in-sidebar-personal-preferences-no-vault-requests',passed:true});
   await password(ordinary);await ordinary.session.poll("document.querySelector('.toast-viewer')?.textContent.includes('Native seed')");await ordinary.readToken();
   outcomes.push({name:'native-ordinary-password-sign-in',passed:true});
@@ -64,7 +64,7 @@ const dirtyText=f=>f.session.evaluate("[...document.querySelectorAll('.cm-conten
     }
     await setup.session.button('Finish setup');await setup.session.poll("!document.querySelector('#setup-login') && location.pathname==='/Welcome' && document.querySelector('.toast-viewer')?.textContent.includes('Welcome to globnotes')");await setup.readToken();
     assert((await setup.api('access')).body.everybody===level,'Setup chosen guest level persists');
-    const guest=await setup.api('notes/Welcome','GET',undefined,null);assert(guest.status===(level==='none'?403:200),'Guest read observes chosen visibility: '+JSON.stringify({level,status:guest.status}));
+    const guest=await setup.api('notes/Welcome','GET',undefined,null);assert(guest.status===(level==='none'?404:200),'Guest read observes chosen visibility: '+JSON.stringify({level,status:guest.status}));
     if(level==='view')await frame(setup,'06-setup-landing');
     await setup.restart();await setup.session.goto(setup.url('/Welcome'));await setup.session.poll("document.querySelector('.toast-viewer')?.textContent.includes('Welcome to globnotes')");assert((await setup.api('access')).body.everybody===level,'Restart retains ACL and credential session');
     outcomes.push({name:`native-web-setup-${level}-restart-and-note-consumer`,passed:true});
@@ -81,7 +81,7 @@ const dirtyText=f=>f.session.evaluate("[...document.querySelectorAll('.cm-conten
   await waitUntil(async()=>{try{return (await Deno.readTextFile(`${configured.state}/config.toml`)).includes('Identity acceptance notes')?done():pending({saved:false});}catch(error){if(error instanceof Deno.errors.NotFound)return pending({created:false});throw error;}},{label:'brand name saved configuration bytes'});
   await configured.session.poll("!document.querySelector('[data-settings-content] button[data-variant=cta]') && !document.querySelector('[data-settings-content] [aria-busy=true]')");
   await configured.restart();await configured.session.goto(configured.url('/Seed'));await configured.session.poll("document.querySelector('nav')?.textContent.includes('Identity acceptance notes') && document.querySelector('.toast-viewer')?.textContent.includes('Configured owner wrote these bytes.')");
-  assert((await configured.api('config')).body.brand.name==='Identity acceptance notes','Reload consumes persisted branding');outcomes.push({name:'native-branding-note-and-credential-restart-consumers',passed:true});
+  assert((await configured.api('config?vault=globnotes')).body.brand.name==='Identity acceptance notes','Reload consumes persisted branding');outcomes.push({name:'native-branding-note-and-credential-restart-consumers',passed:true});
   });
 
   await fixture('dirty',{login:'alex',password:'alex-password',everybody:'edit'},async (dirty,scope)=>{
@@ -97,6 +97,6 @@ const dirtyText=f=>f.session.evaluate("[...document.querySelectorAll('.cm-conten
 
   await fixture('prefix',{prefix:'/notes',login:'alex',password:'alex-password',everybody:'none',prepare:({vault})=>Deno.writeTextFile(`${vault}/attachment.txt`,'Native attachment bytes.\n')},async prefixed=>{
   const cookie=await prefixed.session.evaluate("fetch('/notes/attachment.txt').then(async r=>({status:r.status,text:await r.text()}))");assert(cookie.status===200&&cookie.text==='Native attachment bytes.\n','Cookie-authorized direct file under prefix returns exact bytes: '+JSON.stringify(cookie));
-  const outside=await fetch(prefixed.url('/attachment.txt'));assert(outside.status===403,'Unauthenticated direct file denied');await outside.body.cancel();assert(await Deno.readTextFile(`${prefixed.vault}/attachment.txt`)==='Native attachment bytes.\n','Denied attachment request leaves bytes unchanged');await prefixed.restart();await prefixed.session.goto(prefixed.url('/Seed'));await prefixed.session.poll("document.querySelector('.toast-viewer')?.textContent.includes('Native seed')");outcomes.push({name:'native-prefix-cookie-direct-file-and-restart',passed:true});
+  const outside=await fetch(prefixed.url('/attachment.txt'));assert(outside.status===404,'Unauthenticated direct file denied');await outside.body.cancel();assert(await Deno.readTextFile(`${prefixed.vault}/attachment.txt`)==='Native attachment bytes.\n','Denied attachment request leaves bytes unchanged');await prefixed.restart();await prefixed.session.goto(prefixed.url('/Seed'));await prefixed.session.poll("document.querySelector('.toast-viewer')?.textContent.includes('Native seed')");outcomes.push({name:'native-prefix-cookie-direct-file-and-restart',passed:true});
   });
 });

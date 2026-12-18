@@ -92,7 +92,7 @@
     "capability": "Deno.writeTextFile",
     "line": 20,
     "source": "Deno.writeTextFile",
-    "context": "await Deno.writeTextFile(`${state}/plugins/globnotes-test-driver/manifest.json`,JSON.stringify(manifest));",
+    "context": "await Deno.writeTextFile(`${directory}/.globnotes/plugins/globnotes-test-driver/manifest.json`,JSON.stringify(manifest));",
     "family": "sync-fixture-data-io"
   },
   {
@@ -100,7 +100,7 @@
     "capability": "Deno.copyFile",
     "line": 21,
     "source": "Deno.copyFile",
-    "context": "await Deno.copyFile(new URL(\"driver.js\",fixture),`${state}/plugins/globnotes-test-driver/driver.js`);",
+    "context": "await Deno.copyFile(new URL(\"driver.js\",fixture),`${directory}/.globnotes/plugins/globnotes-test-driver/driver.js`);",
     "family": "sync-fixture-data-io"
   },
   {

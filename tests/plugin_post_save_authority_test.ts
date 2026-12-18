@@ -48,7 +48,7 @@ Deno.test("post-save observer writes its private data after the original HTTP re
     };
   `,
     );
-    await fixture.install("observer", {
+    await fixture.installInstance("observer", {
       runtime: { server: "service.js" },
       hooks: ["on-save"],
     }, {

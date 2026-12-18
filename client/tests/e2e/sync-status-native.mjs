@@ -15,12 +15,12 @@ import { createSyncStatusDirectory, syncStatusChannel } from "../../../tests/hel
 await fixtureScope(async scope => {
 const directory = Deno.env.get("GLOBNOTES_E2E_ARTIFACTS") ?? (await scope.acquire(()=>Deno.makeTempDir({prefix:"sync-status-"}),root=>console.log(JSON.stringify({retainedSyncArtifacts:root})))).value;
 const vault=`${directory}/vault`,state=`${vault}/.globnotes`,token="sync-status-native-key";
-await Deno.mkdir(`${state}/plugins/globnotes-test-driver`,{recursive:true});
+await Promise.all([Deno.mkdir(state,{recursive:true}),Deno.mkdir(`${directory}/.globnotes/plugins/globnotes-test-driver`,{recursive:true})]);
 const fixture=new URL("../../../tests/fixtures/plugins/globnotes-test-driver/",import.meta.url);
 const manifest=JSON.parse(await Deno.readTextFile(new URL("manifest.json",fixture)));
 manifest.capabilities.network=["globnotes.test"];
-await Deno.writeTextFile(`${state}/plugins/globnotes-test-driver/manifest.json`,JSON.stringify(manifest));
-await Deno.copyFile(new URL("driver.js",fixture),`${state}/plugins/globnotes-test-driver/driver.js`);
+await Deno.writeTextFile(`${directory}/.globnotes/plugins/globnotes-test-driver/manifest.json`,JSON.stringify(manifest));
+await Deno.copyFile(new URL("driver.js",fixture),`${directory}/.globnotes/plugins/globnotes-test-driver/driver.js`);
 const controlDirectory=await createSyncStatusDirectory(scope,state);
 const remote=(await scope.acquire(()=>memoryRemote({hostname:bindAddress(),token}),remote=>remote.close())).value;
 let server,s,control,adminHeaders;

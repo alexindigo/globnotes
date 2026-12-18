@@ -6,7 +6,7 @@ import { createSettingsRestartFixture } from "./settings-restart-fixture.mjs";
 import { showSidebar } from './sidebar-navigation-native.mjs';
 import { finalizeNativeCase } from "./native-case-finalization.mjs";
 import { assert } from "./test-outcomes.mjs";
-import { nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
+import { instancePlugins, nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
 import { storedScenario } from "../../../tests/helpers/fixture_scenarios.ts";
 import { fixtureSignIn } from "../../../tests/helpers/boot.ts";
 
@@ -14,18 +14,19 @@ const directory = `${Deno.env.get("GLOBNOTES_E2E_ARTIFACTS") ?? await Deno.makeT
 const multilineValue = 'first\n  second\n\n    third\n' + 'unbroken'.repeat(80);
 await Deno.mkdir(directory, { recursive: true });
 const vault = `${directory}/notes`, state = `${directory}/metadata/globnotes`, file = `${state}/config.toml`;
-await Deno.mkdir(vault); await Deno.mkdir(`${state}/plugins/layered-probe`, { recursive: true });
+await Deno.mkdir(vault); await Deno.mkdir(state, { recursive: true });
+await Deno.mkdir(`${instancePlugins(state)}/layered-probe`, { recursive: true });
 await Deno.writeTextFile(`${vault}/NativeConsumer.md`, "# Native consumer\n\nSaved setting consumer.\n");
 const scenario = nativeAccountScenario();
 const admin = scenario.identity.people[0];
 const { fixtureScenario } = await nativeFixtureInput(scenario);
 await Deno.writeTextFile(file, '[brand]\nname="Initial saved name"\naccent="#123456"\n[quickaccess]\ntitle="TOML quick access consumer"\nlimit=1\n');
 await Deno.writeTextFile(`${state}/plugins.json`, JSON.stringify({ enabled: ["layered-probe"], autoEnable: false }));
-await Deno.writeTextFile(`${state}/plugins/layered-probe/manifest.json`, JSON.stringify({
+await Deno.writeTextFile(`${instancePlugins(state)}/layered-probe/manifest.json`, JSON.stringify({
   id: "layered-probe", name: "Layered probe", runtime: { server: "service.js" },
   settings: [{ id: "preferences", label: "Layered preferences", renderer: { kind: "declarative-v1", version: 1 }, fields: [{ key: "message", label: "Message", type: "text", default: "manifest baseline" }, { key: "instructions", label: "Instructions", type: "textarea", default: "manifest instructions" }] }],
 }));
-await Deno.writeTextFile(`${state}/plugins/layered-probe/service.js`, "export function activate(ctx){ctx.commands.register({id:'consumer',label:'Layered consumer',target:'server'},async()=> (await ctx.settings.read()).values.preferences.message);}");
+await Deno.writeTextFile(`${instancePlugins(state)}/layered-probe/service.js`, "export function activate(ctx){ctx.commands.register({id:'consumer',label:'Layered consumer',target:'server'},async()=> (await ctx.settings.read()).values.preferences.message);}");
 let server, session, token, failure, environment = { GLOBNOTES_GLOBNOTES_PLUGINS_AUTOENABLE: "false" };
 const results = [];
 async function launch(count) {
@@ -61,7 +62,7 @@ try {
   await session.button("Continue");
   await session.poll("location.pathname === '/'");
   await home("Initial saved name");
-  assert((await api("config")).body.provenance["quickaccess.title"].layer === "toml", "Quick access lost TOML provenance");
+  assert((await api("config?vault=globnotes")).body.provenance["quickaccess.title"].layer === "toml", "Quick access lost TOML provenance");
   await branding();
   assert(await session.read('#brand-name', "!document.querySelector('#brand-name').disabled && !document.querySelector('#brand-name').readOnly"), "Unpinned name is not editable");
   await fill("#brand-name", "Native persisted brand");
@@ -82,10 +83,10 @@ try {
   await server.restart(); await home("Environment brand"); await branding();
   const pin = await session.read(['#brand-name', '#brand-accent'], "(()=>{const name=document.querySelector('#brand-name'),accent=document.querySelector('#brand-accent');return {valueOnly:name.tagName==='SPAN',value:name.textContent,reason:(name.getAttribute('aria-describedby')??'').split(' ').map(id=>document.getElementById(id)?.textContent??'').join(' '),siblingEditable:accent.matches('input[type=color]:not([disabled]):not([readonly])'),disabledControls:document.querySelectorAll('[data-branding-settings] [disabled]').length};})()");
   assert(pin.valueOnly && pin.value === 'Environment brand' && pin.reason.trim() === "Set by the server configuration" && pin.siblingEditable && pin.disabledControls === 0, "Name pin is not a value row with its reason and editable sibling");
-  assert((await api("config")).body.brand.fields.name.source === "environment", "Brand pin lost environment provenance");
+  assert((await api("config?vault=globnotes")).body.brand.fields.name.source === "environment", "Brand pin lost environment provenance");
   await session.button("Use theme colour", "[data-branding-settings]");
   await session.button("Save branding", "[data-branding-settings]");
-  await session.poll("fetch('/_/api/config').then(r=>r.json()).then(c=>c.brand.name==='Environment brand' && c.brand.accent===null)");
+  await session.poll("fetch('/_/api/config?vault=globnotes').then(r=>r.json()).then(c=>c.brand.name==='Environment brand' && c.brand.accent===null)");
   const persisted = parse(await Deno.readTextFile(file));
   assert(persisted.brand.name === "Native persisted brand" && persisted.brand.accent === "", "Pinned save flattened the env name or lost the sibling edit");
   const bytes = await Deno.readTextFile(file), form = new FormData(); form.set("name", "forbidden direct name");

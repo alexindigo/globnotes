@@ -33,6 +33,7 @@ import { workMilestone } from "./helpers/product_settlement.ts";
 import { OwnershipError } from "../shared/ownership.js";
 import { bounded } from "./helpers/worker_liveness.ts";
 import { bootPrefixAuthFixture } from "../client/tests/e2e/prefix-auth-fixture.mjs";
+import { instancePlugins } from "../client/tests/e2e/config-fixture.mjs";
 import { spawnOwnedChild } from "./helpers/owned_child.ts";
 import { done, pending, waitUntil } from "./helpers/wait.ts";
 import {
@@ -176,7 +177,10 @@ Deno.test("layout review: boot captures options once and concurrent close joins 
     assertEquals(await server.exited, { success: true, code: 0, signal: null });
     assertEquals(
       await Deno.readTextFile(`${layout.cwd}/client/dist/index.html`),
-      html,
+      html.replace(
+        "<title>immutable fixture</title>",
+        "<title>globnotes</title>",
+      ),
     );
   });
 });
@@ -446,7 +450,7 @@ for (const required of [false, true]) {
 Deno.test("native fixture scenario: prefix account boot preserves old configuration as evidence and uses issued policy", () =>
   fixtureScope(async (scope) => {
     const input = await nativeLayout(scope);
-    const plugin = `${input.state}/plugins/gps08`;
+    const plugin = `${instancePlugins(input.state)}/gps08`;
     await Deno.mkdir(plugin, { recursive: true });
     await Deno.writeTextFile(
       `${plugin}/manifest.json`,
@@ -476,7 +480,9 @@ Deno.test("native fixture scenario: prefix account boot preserves old configurat
         setup: false,
         fixtureScenario: publicScenario(),
       }), (server) => server.close())).value;
-    const config = await fetch(`${server.baseUrl}/notes/_/api/config`);
+    const config = await fetch(
+      `${server.baseUrl}/notes/_/api/config?vault=globnotes`,
+    );
     const { capabilities, principal } = await config.json();
     assertEquals([
       config.status,

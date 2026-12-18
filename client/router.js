@@ -18,7 +18,7 @@ const pathPrefix = readPathPrefix();
 
 /** Prepared guard; explicit sign-in and own-account never require vault read. */
 export function createIdentityRouteGuard({ status, credentials, session = () => null, stage = () => {}, signIn = to => ({ name: "login", query: { redirect: to.fullPath } }) }) {
-  return async (to, from) => {
+  return async (to, from, prepared = undefined) => {
     const owner = session();
     if (owner?.state.reloadRequired) return false;
     if (to.name === "login") return true;
@@ -43,8 +43,10 @@ export function createIdentityRouteGuard({ status, credentials, session = () => 
     }
     // Root setup binds the session before Vue Router's first queued guard.
     // Both router and shell wait for the same startup request and guest retry.
-    const admitted = !owner ? await read(true) : owner.state.ready ? await owner.routeStatus()
-      : await owner.load() && { config: owner.snapshot(), current: owner.capture() };
+    // Vue Router supplies `next` as the third argument for registered guards.
+    const admission = typeof prepared === "function" ? undefined : prepared;
+    const admitted = admission ?? (!owner ? await read(true) : owner.state.ready ? await owner.routeStatus()
+      : await owner.load() && { config: owner.snapshot(), current: owner.capture() });
     const ownsAdmission = () => session() === owner && !!admitted?.current();
     if (!ownsAdmission()) return false;
     const allow = () => { stage(to, ownsAdmission); return true; };
@@ -134,14 +136,29 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
   router.beforeEach(async (to, from) => {
     const owner = vaults();
     if (owner) {
-      if (session()?.state.reloadRequired) return false;
+      const identity = session();
+      if (identity?.state.reloadRequired || identity && !identity.state.ready && !await identity.load()) return false;
       const href = prefix + to.fullPath;
-      const admitted = await owner.prepare(href, { departureSettled: true });
-      if (!admitted || vaults() !== owner) return false;
+      const options = { departureSettled: true };
+      let admitted = await owner.prepare(href, options);
+      if (vaults() !== owner) return false;
+      if (!admitted || admitted.authenticationRefused) {
+        if (!identity || (admitted ? !admitted.current() : owner.locate(href).kind !== "unavailable")) return false;
+        const credential = identity.captureCredential();
+        const status = await identity.routeStatus({ instanceOnly: true });
+        if (!status?.current() || vaults() !== owner || session() !== identity) return false;
+        admitted = credential() ? null : await owner.prepare(href, options);
+        if (!status.current() || vaults() !== owner || session() !== identity) return false;
+        if (!admitted || admitted.authenticationRefused) return identityGuard(to, from, status);
+      }
       const route = admitted.route;
       if (route.kind === "note" && route.path.endsWith(".md")) {
         const canonical = canonicalVaultRoute({ ...route, path: route.path.slice(0, -3) }, admitted.target, prefix);
         return { ...router.resolve(appRelativePath(canonical, history.base)), replace: true };
+      }
+      if (identity) {
+        const result = await identityGuard(to, from, { config: admitted.projection, current: admitted.current });
+        if (result !== true || !admitted.current()) return result === true ? false : result;
       }
       to.meta.vaultRoute = route;
       stages.set(to, admitted);

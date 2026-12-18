@@ -31,6 +31,7 @@ import {
   type EverybodyLevel,
 } from "./acl.ts";
 import type { PreparedAccount } from "./account_credentials.ts";
+import type { SessionRepository } from "./sessions.ts";
 import {
   fields,
   identity,
@@ -45,21 +46,25 @@ export interface IdentityDecision {
   readonly kind: "setup" | "create-and-add";
   readonly operationId: string;
   readonly actorId: string;
-  readonly vaultId: string;
+  readonly vaultId: string | null;
 }
 export interface IdentityTransactionTarget {
   readonly acl: AclRepository;
   readonly vaultRoot: string;
-  /** Only a persisted single-vault import may replay old setup decisions. */
+  /** Live setup is allowed only for the registry's sole globnotes target. */
+  readonly allowsSetup?: boolean;
+  /** Old two-part setup decisions may replay under a persisted import. */
   readonly legacySetup?: boolean;
 }
 export type IdentityCheckpoint =
   | "staged-access"
+  | "staged-signing"
   | "staged-accounts"
   | "prepared"
   | "decision-attempt"
   | "decided"
   | "published-access"
+  | "published-signing"
   | "published-accounts"
   | "installed"
   | "retiring"
@@ -75,7 +80,8 @@ declare const identityParticipantsBrand: unique symbol;
 export interface IdentityParticipants {
   readonly [identityParticipantsBrand]: true;
   readonly account: PublicationParticipant;
-  readonly access: PublicationParticipant;
+  readonly access?: PublicationParticipant;
+  readonly signing?: PublicationParticipant;
   discard(): void;
 }
 const ownedRoots = new Set<string>();
@@ -153,6 +159,7 @@ export class IdentityTransaction {
   readonly #target: (vaultId: string) => IdentityTransactionTarget;
   readonly #assertRegistered: (vaultId: string) => void;
   readonly #setupTarget?: IdentityTransactionTarget;
+  readonly #signing?: SessionRepository;
   readonly #root: string;
   readonly #physicalRoot: string;
   readonly #lease: OperationLease<"live">;
@@ -169,7 +176,7 @@ export class IdentityTransaction {
   readonly #cleanup = new Set<(assertCurrent: () => void) => void>();
   readonly #participants = new Map<IdentityParticipants, {
     readonly decision: IdentityDecision;
-    readonly target: IdentityTransactionTarget;
+    readonly target: IdentityTransactionTarget | null;
     readonly parts: readonly PublicationParticipant[];
     phase: "prepared" | "transferred" | "discarded";
   }>();
@@ -183,12 +190,14 @@ export class IdentityTransaction {
       recoveryLease?: OperationLease<"recovery">;
       checkpoint?: (phase: IdentityCheckpoint) => void;
       assertRegistered?: (vaultId: string) => void;
+      signing?: SessionRepository;
     },
   ) {
     const { lease, recoveryLease } = options;
     assertOperationLease(lease, "live");
     if (recoveryLease) assertOperationLease(recoveryLease, "recovery");
     this.#accounts = accounts;
+    this.#signing = options.signing;
     this.#root = accounts.root;
     if (typeof acl === "function") {
       if (!options.assertRegistered) throw new IdentityStateError();
@@ -268,6 +277,9 @@ export class IdentityTransaction {
     assertOperationLease(lease, "live");
     this.assertReady();
   }
+  get journalsInitialSigning(): boolean {
+    return !!this.#signing && !this.#setupTarget;
+  }
   recordProvisioningFailure(
     failure: Parameters<AccountRepository["recordProvisioningFailure"]>[0],
   ): void {
@@ -330,7 +342,7 @@ export class IdentityTransaction {
     );
   }
   #prepareInitial(
-    prepared: Readonly<
+    { prepared, identity: creator }: Readonly<
       { prepared: PreparedAccount; identity: AccountIdentity }
     >,
     everybody: EverybodyLevel,
@@ -338,9 +350,12 @@ export class IdentityTransaction {
     lease: OperationLease<"live">,
     operationId: string,
   ): IdentityParticipants {
-    const { prepared: candidate, identity: creator } = prepared;
-    const target = this.#setupTarget;
-    if (!target || !identity(operationId)) throw new IdentityStateError();
+    const target = this.#target(expected.value.vaultId);
+    const signing = this.journalsInitialSigning ? this.#signing : undefined;
+    if (
+      (!this.#setupTarget && (!target.allowsSetup || !signing)) ||
+      !identity(operationId)
+    ) throw new IdentityStateError();
     const access = target.acl.prepareInitialParticipant(
       creator,
       everybody,
@@ -354,10 +369,50 @@ export class IdentityTransaction {
       access,
       () =>
         this.#accounts.credentials.prepareAccountParticipant(
-          candidate,
+          prepared,
           operationId,
+          undefined,
+          signing ? "access-and-signing" : "access",
         ),
+      signing && (() =>
+        signing.prepareInitialParticipant(
+          this.#accounts,
+          creator,
+          lease,
+          operationId,
+        )),
     );
+  }
+  prepareAccountOnly(
+    { prepared, identity: creator }: Readonly<
+      { prepared: PreparedAccount; identity: AccountIdentity }
+    >,
+    lease: OperationLease<"live">,
+    operationId: string,
+  ): IdentityParticipants {
+    this.#assertLiveCall(lease);
+    const signing = this.#signing;
+    if (!signing || !identity(operationId)) throw new IdentityStateError();
+    return this.#stage(() => {
+      const peer = signing.prepareInitialParticipant(
+        this.#accounts,
+        creator,
+        lease,
+        operationId,
+      );
+      return this.#group(
+        null,
+        { kind: "setup", operationId, actorId: creator.id },
+        peer,
+        () =>
+          this.#accounts.credentials.prepareAccountParticipant(
+            prepared,
+            operationId,
+            undefined,
+            "signing",
+          ),
+      );
+    });
   }
   /** Create-and-add: the target ACL grant is staged first, then the temporary
    * recipient whose committed receipt names that exact grant participant. */
@@ -402,18 +457,27 @@ export class IdentityTransaction {
     });
   }
   #group(
-    target: IdentityTransactionTarget,
+    target: IdentityTransactionTarget | null,
     decision: Omit<IdentityDecision, "vaultId">,
-    access: PublicationParticipant,
+    peer: PublicationParticipant,
     prepareAccount: () => PublicationParticipant,
+    prepareSigning?: () => PublicationParticipant,
   ): IdentityParticipants {
     let account: PublicationParticipant | undefined;
+    let signing: PublicationParticipant | undefined = target ? undefined : peer;
+    const parts = [peer];
     try {
-      this.#checkpoint("staged-access");
+      this.#checkpoint(target ? "staged-access" : "staged-signing");
+      if (prepareSigning) {
+        signing = prepareSigning();
+        parts.push(signing);
+        this.#checkpoint("staged-signing");
+      }
       account = prepareAccount();
+      parts.push(account);
       this.#checkpoint("staged-accounts");
     } catch (cause) {
-      const errors = this.#discardParts(account ? [access, account] : [access]);
+      const errors = this.#discardParts(parts);
       if (errors.length) {
         throw new AggregateError(
           [cause, ...errors],
@@ -424,14 +488,18 @@ export class IdentityTransaction {
       throw cause;
     }
     const binding = {
-      decision: Object.freeze({ ...decision, vaultId: target.acl.vaultId }),
+      decision: Object.freeze({
+        ...decision,
+        vaultId: target?.acl.vaultId ?? null,
+      }),
       target,
-      parts: Object.freeze([access, account]),
+      parts: Object.freeze(parts),
       phase: "prepared" as "prepared" | "transferred" | "discarded",
     };
     const group = Object.freeze({
       account,
-      access,
+      access: target ? peer : undefined,
+      signing,
       discard: () => {
         if (binding.phase !== "prepared") return;
         binding.phase = "discarded";
@@ -457,7 +525,7 @@ export class IdentityTransaction {
       throw new IdentityStateError();
     }
   }
-  #read(input: unknown, expected?: IdentityTransactionTarget) {
+  #read(input: unknown, expected?: IdentityTransactionTarget | null) {
     if (
       !record(input) ||
       !fields(input, [
@@ -473,31 +541,46 @@ export class IdentityTransaction {
       (input.phase !== "prepared" && input.phase !== "decided") ||
       (input.kind !== "setup" && input.kind !== "create-and-add") ||
       !identity(input.operationId) || !identity(input.actorId) ||
-      !identity(input.vaultId)
+      !(identity(input.vaultId) || (input.vaultId === null &&
+        input.kind === "setup" && this.#signing))
     ) throw new IdentityStateError();
-    const target = this.#target(input.vaultId);
+    const target = input.vaultId === null ? null : this.#target(input.vaultId);
     if (
-      (target.acl.vaultId !== input.vaultId) ||
-      (expected && (expected.acl !== target.acl ||
-        expected.vaultRoot !== target.vaultRoot)) ||
-      (input.kind === "setup" && !this.#setupTarget &&
-        (expected !== undefined || target.legacySetup !== true))
+      (target && target.acl.vaultId !== input.vaultId) ||
+      (expected !== undefined &&
+        (expected?.acl !== target?.acl ||
+          expected?.vaultRoot !== target?.vaultRoot)) ||
+      (target && input.kind === "setup" && !this.#setupTarget &&
+        !target.allowsSetup && !(expected === undefined && target.legacySetup))
     ) throw new IdentityStateError();
     function invalid(): never {
       throw new IdentityStateError();
     }
     const roles = new Set<string>();
+    const expectsSigning = !target ||
+      (input.kind === "setup" && !this.#setupTarget && target.allowsSetup &&
+        !(expected === undefined && target.legacySetup &&
+          Array.isArray(input.participants) &&
+          input.participants.length === 2));
+    if (expectsSigning && !this.#signing) return invalid();
+    const expectedRoles = new Set(["accounts"]);
+    if (target) expectedRoles.add("access");
+    if (expectsSigning) expectedRoles.add("signing");
     const participants = parseDenseArray(input.participants, (part) => {
       if (
-        !record(part) || (part.role !== "accounts" && part.role !== "access") ||
+        !record(part) || typeof part.role !== "string" ||
+        !expectedRoles.has(part.role) ||
         roles.has(part.role) || part.setId !== input.operationId ||
         part.root !== this.#root || !record(part.before) ||
         !record(part.after) ||
         !record(part.before.binding) || !record(part.after.binding)
       ) invalid();
-      const filename = part.role === "accounts"
-        ? join(this.#root, "accounts.json")
-        : join(target.vaultRoot, "access.json");
+      const filename = part.role === "access"
+        ? join(target!.vaultRoot, "access.json")
+        : join(
+          this.#root,
+          part.role === "accounts" ? "accounts.json" : "sessions.json",
+        );
       if (
         part.before.binding.configured !== filename ||
         part.after.binding.configured !== filename
@@ -505,7 +588,7 @@ export class IdentityTransaction {
       roles.add(part.role);
       return part;
     }, invalid);
-    if (participants.length !== 2) invalid();
+    if (participants.length !== expectedRoles.size) invalid();
     const value: Journal = {
       version: input.version,
       phase: input.phase,
@@ -515,7 +598,7 @@ export class IdentityTransaction {
       vaultId: input.vaultId,
       participants,
     };
-    return { value, target };
+    return { value, target, expectsSigning };
   }
   #write(value: Journal, lease: OperationLease<"live">): void {
     const operation = createOperationLease("live", [() => undefined], [
@@ -636,7 +719,11 @@ export class IdentityTransaction {
     const outcome = set.publish(
       replay ? undefined : (role) =>
         this.#checkpoint(
-          role === "accounts" ? "published-accounts" : "published-access",
+          role === "accounts"
+            ? "published-accounts"
+            : role === "signing"
+            ? "published-signing"
+            : "published-access",
         ),
     );
     if (outcome.state !== "committed") {
@@ -701,27 +788,36 @@ export class IdentityTransaction {
         this.#ready = true;
         return;
       }
-      const { value, target } = this.#read(JSON.parse(this.#saved.raw));
+      const { value, target, expectsSigning } = this.#read(
+        JSON.parse(this.#saved.raw),
+      );
       this.#settleJournal(value.phase, offline, assertCurrent, () => {
-        const accessRecord = value.participants.find((p) =>
-          record(p) && p.role === "access"
-        );
-        const accountRecord = value.participants.find((p) =>
-          record(p) && p.role === "accounts"
-        );
-        const access = target.acl.recoverParticipant(
-          accessRecord,
+        const part = (role: string) =>
+          value.participants.find((p) => record(p) && p.role === role);
+        const access = target?.acl.recoverParticipant(
+          part("access"),
           authority,
           value.operationId,
           value.phase,
         );
-        parts.push(access);
+        if (access) parts.push(access);
+        const signing = expectsSigning
+          ? this.#signing!.recoverParticipant(
+            part("signing"),
+            authority,
+            value.operationId,
+            value.phase,
+            this.#accounts,
+          )
+          : undefined;
+        if (signing) parts.push(signing);
         parts.push(this.#accounts.recoverParticipant(
-          accountRecord,
+          part("accounts"),
           authority,
           value.operationId,
           value.phase,
           access,
+          signing,
         ));
         return createPublicationSet(
           value.operationId,

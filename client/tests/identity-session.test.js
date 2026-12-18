@@ -10,7 +10,7 @@ import { createIdentityLoginFlow } from "../loginFlow.js";
 import { identitySessionKey, permissionEligibility, readerRuntimeEligibility } from "../appSessionPolicy.js";
 import { createIdentityTokenStorage } from "../tokenStorage.js";
 import { createIdentityApi } from "../api.js";
-import { createIdentityRouteGuard } from "../router.js";
+import { createClientRouter, createIdentityRouteGuard } from "../router.js";
 import { stageRouteCommitCheck } from "../routeCommitChecks.js";
 import { createIdentityNoteIndex } from "../noteIndex.js";
 import { createIdentityNoteDraftStore } from "../noteDrafts.js";
@@ -27,6 +27,7 @@ import { createSettingsPageState } from "../settingsPageState.js";
 import { reauthenticationRequest, requestReauthentication } from "../reauthentication.js";
 import * as pluginRuntime from "../pluginRuntime.js";
 import { createIdentityNoteController } from "../noteController.js";
+import { fixtureRegistry, identityFixtureIO, instanceProjection } from "./helpers/account-projection.js";
 
 const cleanups = [];
 afterEach(async () => {
@@ -105,6 +106,91 @@ it("startup consumers follow the replacement config without waiting for a retire
   } finally { old.resolve(projection(null)); }
   await application.session.settle();
   expect(stored.value).toEqual(accepted);
+});
+
+it.each(["new credential", "same credential"])("publishes the renewed vault layout under a %s", async scenario => {
+  const initial = projection("alice", "edit"), stored = ref({});
+  const tokens = createIdentityTokenStorage({ prefix: "", setCookie() {} });
+  const renewed = () => tokens.getStoredToken() === "renewed.jwt";
+  const current = () => renewed() ? { ...initial, sessionGeneration: "renewed-session" } : initial;
+  let layout = { mode: "root", revision: 1 };
+  const catalog = { id: initial.vaultId, name: "globnotes", status: "active", capabilities: initial.capabilities };
+  const io = {
+    getStatus: async () => ({ ...instanceProjection(current()), layout }),
+    getVaults: vi.fn(async () => ({ layout, vaults: [catalog], canCreateVault: true })),
+    bindVault: target => ({
+      target, getConfig: async () => current(),
+      read: async path => path === "plugin-host" ? { plugins: [] } : [],
+      stylesUrl: () => "/_/plugins.css",
+      openVaultChanges: async () => () => {},
+      openPluginHostEvents: async () => () => {},
+    }),
+  };
+  tokens.storeToken("original.jwt", true);
+  const app = createIdentityApplication({
+    config: () => stored.value, setConfig: value => { stored.value = value; },
+    store: { notePaths: [], noteMeta: [], recentlyOpened: [] }, tokens, transport: io, vaults: { prefix: "" },
+    applyBrand() {}, runtime: { mountStyles: () => () => {} },
+  });
+  cleanups.push(() => app.dispose());
+  expect(await app.load()).toBe(true);
+  expect((await app.vaults.prepare("/Note")).commit()).toBe(true);
+  expect(app.session.latestVault().layout).toEqual({ mode: "root", revision: 1 });
+
+  layout = { mode: "named", revision: 2 };
+  if (scenario === "new credential") {
+    const accepted = await bounded(app.session.signIn("renewed.jwt", { login: "alice" }), "renewed vault sign-in");
+    expect(accepted?.current()).toBe(true);
+  } else {
+    expect(await app.session.refreshLive()).toBe(true);
+    expect(tokens.getStoredToken()).toBe("original.jwt");
+  }
+  expect([app.session.key() !== null, app.session.latestVault(), app.vaults.canonical()]).toEqual([
+    true, { id: initial.vaultId, name: "globnotes", layout }, "/globnotes/Note",
+  ]);
+  expect(io.getVaults).toHaveBeenCalledTimes(2);
+});
+
+it.each([true, false])("an expired token on a cached vault route recovers with guest read %s", async guestCanRead => {
+  const stored = ref({}), account = projection("alice"), guest = projection(null, guestCanRead ? "view" : "none");
+  const tokens = createIdentityTokenStorage({ prefix: "", setCookie() {} });
+  tokens.storeToken("expiring.jwt", true);
+  let expired = false;
+  const getConfig = async () => {
+    if (!tokens.getStoredToken()) return guest;
+    if (expired) throw { response: { status: 401 } };
+    return account;
+  };
+  const io = identityFixtureIO({ getConfig, getPluginHostCatalog: async () => ({ plugins: [] }), getNoteIndex: async () => [] });
+  io.getStatus = vi.fn(async () => {
+    const current = await getConfig();
+    return { ...instanceProjection(current), layout: fixtureRegistry(current).layout };
+  });
+  const app = createIdentityApplication({
+    config: () => stored.value, setConfig: value => { stored.value = value; }, tokens, transport: io,
+    store: { notePaths: [], noteMeta: [], recentlyOpened: [] }, vaults: { prefix: "" },
+    applyBrand() {}, runtime: { mountStyles: () => () => {} },
+  });
+  cleanups.push(() => app.dispose());
+  const page = { template: "<div />" };
+  const router = createClientRouter({ history: createMemoryHistory(), session: () => app.session, vaults: () => app.vaults,
+    publishFact() {}, setTitle() {}, routeTable: [
+      { name: "login", path: "/_/login", component: page },
+      { name: "note", path: "/:path(.*)", component: page },
+    ],
+  });
+  expect(await app.load()).toBe(true);
+  io.getStatus.mockClear();
+  expect(await router.push("/First")).toBeUndefined();
+  expect(io.getStatus).not.toHaveBeenCalled();
+  expect(app.vaults.locate("/Second").kind).toBe("note");
+
+  expired = true;
+  expect(await router.push("/Second")).toBeUndefined();
+  expect(tokens.getStoredToken()).toBeNull();
+  const route = router.currentRoute.value;
+  expect([route.name, route.query, route.meta.vaultRoute?.path, stored.value.principal.kind]).toEqual(
+    guestCanRead ? ["note", {}, "Second", "guest"] : ["login", { redirect: "/Second" }, "/_/login", "guest"]);
 });
 it.each(["restore remembered token", "preserve shared sign-in"])("same-turn startup and refresh %s before the config read", async scenario => {
   const cookies = vi.fn(), events = { addEventListener: vi.fn(), removeEventListener: vi.fn() };

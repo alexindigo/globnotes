@@ -41,7 +41,10 @@ for (const everybody of ["edit", "view", "none"] as const) {
   Deno.test(`identity bootstrap: one-screen ${everybody} setup returns the settled session/vault handoff`, () =>
     identityFixture(async (root, scope) => {
       const f = bootstrapContext(root, scope);
-      assertEquals(f.bootstrap.status(), { setupRequired: true });
+      assertEquals(f.bootstrap.status(), {
+        setupRequired: true,
+        vaultTarget: true,
+      });
       assertEquals(directoryNames(root), []);
       const issued = await f.bootstrap.setup(input(everybody));
       const body = await new Response(issued.body).json();
@@ -71,7 +74,10 @@ for (const everybody of ["edit", "view", "none"] as const) {
         f.accounts.capture().value.accounts.map(
           (a) => [a.login, a.passwordChangeRequired],
         ),
-      ], [{ setupRequired: false }, "admin", everybody, [["alice", false]]]);
+      ], [{ setupRequired: false, vaultTarget: true }, "admin", everybody, [[
+        "alice",
+        false,
+      ]]]);
       await assertRejects(
         () => f.bootstrap.setup(input()),
         HttpError,
@@ -111,7 +117,10 @@ for (
         f.signing.capture().persistence.raw,
         f.acl.capture().persistence.raw,
       ], [false, null, null]);
-      assertEquals(f.bootstrap.status(), { setupRequired: true });
+      assertEquals(f.bootstrap.status(), {
+        setupRequired: true,
+        vaultTarget: true,
+      });
     }));
 }
 
@@ -301,7 +310,10 @@ Deno.test("identity bootstrap: one admitted setup owns the held hash and a concu
       return await f.bootstrap.setup(input());
     }, async (work) => {
       await work.reached();
-      assertEquals(f.bootstrap.status(), { setupRequired: true });
+      assertEquals(f.bootstrap.status(), {
+        setupRequired: true,
+        vaultTarget: true,
+      });
       for (
         const contend of [
           () => f.bootstrap.setup({ ...input(), username: "bob" }),
@@ -344,11 +356,17 @@ Deno.test("identity bootstrap: invalid enrolment login is validation, not a reco
         422,
         "Invalid enrollment.",
       ]);
-      assertEquals(f.bootstrap.status(), { setupRequired: true });
+      assertEquals(f.bootstrap.status(), {
+        setupRequired: true,
+        vaultTarget: true,
+      });
     }
     const valid = await handlers.enrolment(request(" Alice "));
     assertEquals(valid.key, valid.secret);
-    assertEquals(f.bootstrap.status(), { setupRequired: true });
+    assertEquals(f.bootstrap.status(), {
+      setupRequired: true,
+      vaultTarget: true,
+    });
   }));
 
 for (const key of ["\ud800", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]) {
@@ -366,7 +384,10 @@ for (const key of ["\ud800", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]) {
         f.accounts.initialized,
         f.acl.capture().persistence.raw,
       ], [422, null, false, null]);
-      assertEquals(f.bootstrap.status(), { setupRequired: true });
+      assertEquals(f.bootstrap.status(), {
+        setupRequired: true,
+        vaultTarget: true,
+      });
     }));
 }
 
@@ -395,7 +416,7 @@ Deno.test("identity bootstrap: cancelled setup retains fresh state and the origi
       f.accounts.initialized,
       f.signing.capture().persistence.raw,
       f.acl.capture().persistence.raw,
-    ], [{ setupRequired: true }, false, null, null]);
+    ], [{ setupRequired: true, vaultTarget: true }, false, null, null]);
     assertEquals(reconciled, []);
   }));
 
@@ -427,8 +448,8 @@ Deno.test("identity bootstrap: setup schedules reconciliation even when signing 
         "Invalid authentication credentials.",
       );
       assertEquals(trace, [
-        ["issuing", { setupRequired: false }],
-        ["reconcile", { setupRequired: false }, "edit"],
+        ["issuing", { setupRequired: false, vaultTarget: true }],
+        ["reconcile", { setupRequired: false, vaultTarget: true }, "edit"],
       ]);
       const login = await signIn(f.sessions, {
         username: "Alice",
@@ -493,7 +514,7 @@ for (const failed of ["signing", "account"] as const) {
           f.bootstrap.status(),
           f.accounts.initialized,
           f.acl.capture().persistence.raw,
-        ], [{ setupRequired: true }, false, null]);
+        ], [{ setupRequired: true, vaultTarget: true }, false, null]);
       } else {
         f.retire();
         const next = bootstrapContext(root, scope);
@@ -505,7 +526,10 @@ for (const failed of ["signing", "account"] as const) {
         const recoveryOwner = recoveryForRoot(root);
         scope.defer(() => recoveryOwner.close());
         next.bootstrap.transaction!.recover(recoveryOwner.authority);
-        assertEquals(next.bootstrap.status(), { setupRequired: false });
+        assertEquals(next.bootstrap.status(), {
+          setupRequired: false,
+          vaultTarget: true,
+        });
         const login = await signIn(next.sessions, {
           username: "alice",
           password: "private",
@@ -558,6 +582,7 @@ Deno.test("identity bootstrap: actual legacy/corrupt input remains intact, and a
     const reopened = bootstrapContext(root, scope);
     assertEquals(reopened.bootstrap.status(), {
       setupRequired: false,
+      vaultTarget: true,
     });
     reopened.retire();
     Deno.writeTextFileSync(accounts, "corrupt");

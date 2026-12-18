@@ -19,14 +19,11 @@ import {
   HttpError,
   type PathfinderRequest,
 } from "@pathfinder/pathfinder";
-import {
-  type InstanceAuth,
-  protectPrivateResponse,
-} from "./auth/http_policy.ts";
+import type { InstanceAuth } from "./auth/http_policy.ts";
 import type { FileServing } from "./files/file_serving.ts";
 import { servedFileResponse } from "./files/response.ts";
 import {
-  preparedRoutes,
+  requireVaultRoutes,
   targetNotFound,
   type VaultRoutes,
 } from "./vaults/routes.ts";
@@ -50,7 +47,7 @@ export function serveAppShell(
   _request?: PathfinderRequest,
   context?: Context,
 ): Response {
-  return preparedRoutes(context)?.shell() ?? serveIndex();
+  return requireVaultRoutes(context).shell();
 }
 
 /** Serve one built client asset (Python: the /_/ StaticFiles mount). */
@@ -91,6 +88,12 @@ function isDocumentNavigation(headers: Headers): boolean {
 function negotiated(response: Response): Response {
   response.headers.append("vary", "Sec-Fetch-Mode, Sec-Fetch-Dest, Accept");
   return response;
+}
+
+function neutralVaultDocument(routes: VaultRoutes): Response {
+  const response = routes.shell();
+  response.headers.set("cache-control", "no-store");
+  return negotiated(response);
 }
 
 type CatchAllAdapters = {
@@ -176,18 +179,22 @@ export async function vaultCatchAll(
     ) throw targetNotFound();
     return serveStatic(local);
   }
-  if (target.kind === "picker") return negotiated(routes.shell());
-  if (target.kind !== "vault" || target.path.split("/", 1)[0] === "_") {
+  if (target.kind === "picker") return neutralVaultDocument(routes);
+  if (target.kind !== "vault") throw targetNotFound();
+  const segments = target.path.split("/");
+  if (
+    segments[0] === "_" ||
+    segments.some((segment) => segment.startsWith("."))
+  ) {
     throw targetNotFound();
   }
-  const { auth, bundle } = await routes.bind(request._raw, target.name);
-  if (isDocumentNavigation(request.headers) || target.path === "") {
-    const lease = await auth.readLease(request._raw);
-    lease.assertCurrent();
-    const response = await protectPrivateResponse(lease, routes.shell());
-    response.headers.set("cache-control", "no-store");
-    return negotiated(response);
+  // The document contains no vault data. Its client can open setup or sign-in
+  // without discovering whether the requested vault or note exists.
+  if (isDocumentNavigation(request.headers)) {
+    if (segments[0].startsWith("_")) throw targetNotFound();
+    return neutralVaultDocument(routes);
   }
+  const { auth, bundle } = await routes.bind(request._raw, target.name);
   return await serveVaultFile(request, target.path, {
     auth,
     files: bundle.files,

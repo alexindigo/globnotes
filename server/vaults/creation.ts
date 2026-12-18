@@ -923,75 +923,91 @@ export function openVaultCreation(options: {
     return persist({ ...entry, phase: "published" }, guard);
   }
 
-  return Object.freeze({
-    async execute(
-      input: Input,
-      admission: InstanceAuthorityLease,
-      signal: AbortSignal,
-    ) {
-      const actor = checkActor(admission);
-      const guard = () => {
-        signal.throwIfAborted();
-        checkActor(admission);
-        assertCurrent();
-      };
-      const read = () => {
-        guard();
-        return result(input.operationId, actor.accountId);
-      };
-      if (input.action === "status") return { body: read(), read };
+  const executing = new Set<Promise<unknown>>();
+  let closing: Promise<void> | undefined;
+  async function execute(
+    input: Input,
+    admission: InstanceAuthorityLease,
+    signal: AbortSignal,
+  ) {
+    const actor = checkActor(admission);
+    const guard = () => {
+      signal.throwIfAborted();
+      checkActor(admission);
+      assertCurrent();
+    };
+    const read = () => {
       guard();
-      if (mutating) throw conflict();
-      mutating = true;
-      let resumed: ReturnType<typeof resume>;
-      try {
-        resumed = resume(input, actor.accountId, accounts, guard);
-      } catch (error) {
-        if (
-          error instanceof StoredConfigConflict ||
-          error instanceof VaultRootError
-        ) throw conflict();
-        throw error;
-      } finally {
-        mutating = false;
-      }
-      if ("confirmation" in resumed) {
-        const body = resumed;
-        return {
-          body,
-          read: () => {
-            guard();
-            return body;
-          },
-        };
-      }
-      // Bundle acquisition is downstream of durable registration. Its failure
-      // is availability, not authority to delete anything or repeat ACL setup.
-      const current = runtime.status(resumed.vaultId);
-      const retryable = current?.state === "unavailable" &&
-        (current.reason === "open_failed" ||
-          current.reason === "storage_unavailable" ||
-          current.reason === "activation_failed");
+      return result(input.operationId, actor.accountId);
+    };
+    if (input.action === "status") return { body: read(), read };
+    guard();
+    if (mutating) throw conflict();
+    mutating = true;
+    let resumed: ReturnType<typeof resume>;
+    try {
+      resumed = resume(input, actor.accountId, accounts, guard);
+    } catch (error) {
       if (
-        (current?.state === "registered" || current?.state === "open" ||
-          retryable) &&
-        matchesRecordedRoots(resumed)
-      ) {
-        try {
-          // open owns the retirement fence, including failed activation cleanup.
-          if (
-            await runtime.open(resumed.vaultId) &&
-            runtime.status(resumed.vaultId)?.state === "open" &&
-            matchesRecordedRoots(resumed)
-          ) {
-            await runtime.activate(resumed.vaultId);
-          }
-        } catch {
-          // The service owner retains runtime failures and enforces retirement.
-          // Registration is already durable; the guarded read reports availability.
+        error instanceof StoredConfigConflict ||
+        error instanceof VaultRootError
+      ) throw conflict();
+      throw error;
+    } finally {
+      mutating = false;
+    }
+    if ("confirmation" in resumed) {
+      const body = resumed;
+      return {
+        body,
+        read: () => {
+          guard();
+          return body;
+        },
+      };
+    }
+    // Bundle acquisition is downstream of durable registration. Its failure
+    // is availability, not authority to delete anything or repeat ACL setup.
+    const current = runtime.status(resumed.vaultId);
+    const retryable = current?.state === "unavailable" &&
+      (current.reason === "open_failed" ||
+        current.reason === "storage_unavailable" ||
+        current.reason === "activation_failed");
+    if (
+      (current?.state === "registered" || current?.state === "open" ||
+        retryable) &&
+      matchesRecordedRoots(resumed)
+    ) {
+      try {
+        // open owns the retirement fence, including failed activation cleanup.
+        if (
+          await runtime.open(resumed.vaultId) &&
+          runtime.status(resumed.vaultId)?.state === "open" &&
+          matchesRecordedRoots(resumed)
+        ) {
+          await runtime.activate(resumed.vaultId);
         }
+      } catch {
+        // The service owner retains runtime failures and enforces retirement.
+        // Registration is already durable; the guarded read reports availability.
       }
-      return { body: read(), read };
+    }
+    return { body: read(), read };
+  }
+  return Object.freeze({
+    execute(...args: Parameters<typeof execute>) {
+      if (closing) throw new VaultRegistryError();
+      const job = execute(...args);
+      executing.add(job);
+      const remove = () => executing.delete(job);
+      job.then(remove, remove);
+      return job;
+    },
+    close() {
+      return closing ??= Promise.allSettled(executing).then(() => {
+        confirmations.clear();
+        owners.delete(registry);
+      });
     },
   });
 }

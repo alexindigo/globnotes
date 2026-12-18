@@ -71,7 +71,7 @@ export async function conflictCase(name, run, { prefix = "", env = {} } = {}) {
     server = await bootServer({ GLOBNOTES_GLOBNOTES_PATH: vault, GLOBNOTES__METADATA_PATH: `${directory}/state`, ...await nativeFixtureInput(nativeAccountScenario()), GLOBNOTES__SERVER_PATHPREFIX: prefix, ...env }, applicationServer());
     session = await nativeSession({ port: Number(Deno.env.get("CDP_PORT") ?? 9335), height: 1100 });
     session.page.onEvent(event => {
-      if (event.method === "Network.requestWillBeSent" && /\/conflicts\/[^/]+\/resolve$/.test(event.params.request.url)) {
+      if (event.method === "Network.requestWillBeSent" && /\/conflicts\/[^/]+\/resolve$/.test(new URL(event.params.request.url).pathname)) {
         writes.push(JSON.parse(event.params.request.postData));
       }
     });
@@ -84,13 +84,13 @@ export async function conflictCase(name, run, { prefix = "", env = {} } = {}) {
         let response;
         const endpoint = `${server.baseUrl}${prefix}/_/api/conflicts/${row.id}`;
         const release = session.page.onEvent(event => {
-          if (event.method === "Fetch.requestPaused" && event.params.request.url === `${endpoint}/resolve`) response = event.params.requestId;
+          if (event.method === "Fetch.requestPaused" && event.params.request.url === `${endpoint}/resolve?vault=globnotes`) response = event.params.requestId;
         });
         // The wire and background authoritative reads race independently. Hold
         // the real detail responses until the explicit review intent, so unknown
         // authority cannot disappear between observing its status and clicking.
         try {
-          await session.send("Fetch.enable", { patterns: [endpoint, `${endpoint}/resolve`].map(urlPattern => ({ urlPattern, requestStage: "Response" })) });
+          await session.send("Fetch.enable", { patterns: [endpoint, `${endpoint}/resolve`].map(url => ({ urlPattern: `${url}?vault=globnotes`, requestStage: "Response" })) });
         } catch (error) { release(); throw error; }
         return {
           async wait(label) { await until(() => !!response, label); return response; },
@@ -103,7 +103,7 @@ export async function conflictCase(name, run, { prefix = "", env = {} } = {}) {
         await session.click("#identity-login-password"); await session.type(password);
         await session.button("Continue", ".identity-login");
         await session.poll(`!!${tokenRead} && !document.querySelector('#identity-login-name')`);
-        const proof = await api("auth-check");
+        const proof = await api("config?vault=globnotes");
         assert(proof.principal?.login === username && proof.capabilities.canManageVault, "Conflict review did not sign in as the named Admin");
       },
       async compare(row) {

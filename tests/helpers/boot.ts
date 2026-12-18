@@ -105,6 +105,8 @@ export async function bootServer(
     observeOutput?: (name: "stdout" | "stderr", chunk: string) => void;
     layout?: FixtureLayout;
     build?: CompletedBuild;
+    /** Explicit multi-vault and upgrade fixtures provide their declarations. */
+    preserveVaultDeclarations?: boolean;
   } = {},
 ): Promise<TestServer> {
   inputs = { ...inputs };
@@ -120,6 +122,7 @@ export async function bootServer(
     observeOutput,
     layout: suppliedLayout,
     build,
+    preserveVaultDeclarations,
   } = opts;
   opts = {
     cwd,
@@ -130,6 +133,7 @@ export async function bootServer(
     denoArgs: [...(denoArgs ?? [])],
     layout: suppliedLayout,
     build,
+    preserveVaultDeclarations,
   };
   const extraArgs = opts.denoArgs!;
   const lifetime = createFixtureScope();
@@ -196,6 +200,7 @@ export async function bootServer(
       }
     }
     const vault = layout.vault;
+    if (!opts.preserveVaultDeclarations) env.GLOBNOTES_GLOBNOTES_PATH = vault;
     if (fixture.fixtureIdentity) {
       await prepareIdentityBoot(layout, scope, fixture.fixtureIdentity);
     }

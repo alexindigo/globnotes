@@ -8,9 +8,11 @@ import { identityTokenScope } from "../shared/identity_token.ts";
 for (const everybody of ["none", "view", "edit"] as const) {
   Deno.test(`first account HTTP: ${everybody} persists across restart and never grants guest Admin`, () =>
     withFixtureDirectory(async (root, scope) => {
-      await Deno.writeTextFile(`${root}/Seed.md`, "first account note");
+      const notes = `${root}/globnotes`;
+      await Deno.mkdir(notes);
+      await Deno.writeTextFile(`${notes}/Seed.md`, "first account note");
       const env = {
-        GLOBNOTES_GLOBNOTES_PATH: root,
+        GLOBNOTES_GLOBNOTES_PATH: notes,
         GLOBNOTES__VAULTS_BASEPATH: root,
       };
       const boot = async () =>
@@ -36,7 +38,10 @@ for (const everybody of ["none", "view", "edit"] as const) {
           challenge: res.headers.get("www-authenticate"),
         };
       }
-      assertEquals((await api("setup")).body, { setupRequired: true });
+      assertEquals((await api("setup")).body, {
+        setupRequired: true,
+        vaultTarget: true,
+      });
       const before = await api("config");
       assertEquals([
         before.status,
@@ -90,12 +95,12 @@ for (const everybody of ["none", "view", "edit"] as const) {
         /^[a-f0-9]{64}$/,
       );
       assertEquals(
-        JSON.parse(await Deno.readTextFile(`${root}/.globnotes/access.json`))
+        JSON.parse(await Deno.readTextFile(`${notes}/.globnotes/access.json`))
           .everybody,
         everybody,
       );
       if (everybody === "none") {
-        assertEquals((await api("notes/Seed")).status, 403);
+        assertEquals((await api("notes/Seed")).status, 404);
       } else {assertEquals(
           (await api("notes/Seed")).body.content,
           "first account note",
@@ -103,13 +108,16 @@ for (const everybody of ["none", "view", "edit"] as const) {
       assertEquals(
         (await api("notes", "POST", { path: "Guest", content: "guest note" }))
           .status,
-        everybody === "edit" ? 200 : 403,
+        everybody === "edit" ? 200 : everybody === "view" ? 403 : 404,
       );
       const refused = await api("access", "PUT", {});
-      assertEquals([refused.status, refused.body], [403, {
-        detail: "This account cannot perform that operation.",
-        code: "operation_not_permitted",
-      }]);
+      assertEquals(
+        [refused.status, refused.body],
+        everybody === "none" ? [404, { detail: "Not Found" }] : [403, {
+          detail: "This account cannot perform that operation.",
+          code: "operation_not_permitted",
+        }],
+      );
       const cookieName = identityTokenScope("").cookieName;
       const cookie = { cookie: `${cookieName}=${setup.body.access_token}` };
       for (const credentials of [bearer, cookie]) {
@@ -135,7 +143,10 @@ for (const everybody of ["none", "view", "edit"] as const) {
       }, "Bearer"]);
       await server.close();
       server = await boot();
-      assertEquals((await api("setup")).body, { setupRequired: false });
+      assertEquals((await api("setup")).body, {
+        setupRequired: false,
+        vaultTarget: false,
+      });
       const again = await api("token", "POST", {
         username: "Alice",
         password: request.password,

@@ -42,18 +42,20 @@ for (const lane of ["live", "offline", "startup", "cli"] as const) {
     for (const failed of ["none", "file", "directory"] as const) {
       Deno.test(`journal durability: ${lane} ${phase} (${failed})`, () =>
         identityFixture(async (base, scope) => {
+          const notes = `${base}/notes`, metadata = `${base}/state`;
+          await Deno.mkdir(notes);
           const env = {
             GLOBNOTES__VAULTS_BASEPATH: base,
-            GLOBNOTES_GLOBNOTES_PATH: base,
-            GLOBNOTES__METADATA_PATH: base,
+            GLOBNOTES_GLOBNOTES_PATH: notes,
+            GLOBNOTES__METADATA_PATH: metadata,
           };
-          const root = `${base}/_`, vault = `${base}/globnotes`;
+          const root = `${metadata}/_`, vault = `${metadata}/globnotes`;
           const config = new GlobalConfig(testEnvironment({
             ...env,
             fixtureStatePath: vault,
           }));
           assertEquals(config.resolved.instancePath, root);
-          Deno.mkdirSync(root);
+          Deno.mkdirSync(root, { recursive: true });
           const journal = `${root}/identity-transaction.json`;
           const targets = [`${vault}/access.json`, `${root}/accounts.json`];
           const interrupted = new Error("fixture before journal effects");

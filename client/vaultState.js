@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { shallowRef } from "vue";
+import { identityOwnerKey } from "../shared/identity_session.ts";
 import { isVaultName, vaultLocation, vaultUrls } from "../shared/vault_urls.ts";
 import { captureVaultTarget, createIdentityApi } from "./api.js";
 import { resolveParticipants } from "./sessionActions.js";
@@ -128,11 +129,14 @@ export function createVaultState({ prefix = readPathPrefix(),
         if (!options?.departureSettled && previous?.target && previous.target.id !== target?.id && await resolve("switching vaults") !== "proceed") return null;
         if (!current() || selection !== previous) return null;
         let committed = false;
-        return Object.freeze({ route: Object.freeze(route), target, current, commit() {
+        return Object.freeze({ route: Object.freeze(route), target, projection: config, current, commit() {
           if (committed || !current() || selection !== previous) return false;
           committed = true;
-          const lineage = previous?.current() && previous.target?.id === target?.id ? previous.lineage : {};
-          const scope = Object.freeze({ target, lineage, current: bindContext(() =>
+          // Retained work belongs to the account and vault, not one login.
+          // Live route admissions and requests still check their credential.
+          const ownerKey = identityOwnerKey(config);
+          const lineage = previous?.ownerKey === ownerKey && previous.target?.id === target?.id ? previous.lineage : {};
+          const scope = Object.freeze({ target, ownerKey, lineage, current: bindContext(() =>
             !disposed && selection?.lineage === lineage && entry.credential()) });
           selection = scope;
           if (acceptProjection(config, scope, previous) === false) {
@@ -145,7 +149,12 @@ export function createVaultState({ prefix = readPathPrefix(),
           return true;
         } });
       } catch (error) {
-        if (ownsRoute()) refused(error);
+        if (!ownsRoute()) return null;
+        // The session owns token retirement and any guest revalidation.
+        if ((error.response?.status ?? error.status) === 401) {
+          return Object.freeze({ authenticationRefused: true, current: ownsRoute });
+        }
+        refused(error);
         return null;
       }
     });

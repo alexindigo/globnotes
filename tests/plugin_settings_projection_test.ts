@@ -92,8 +92,9 @@ Deno.test("enabled Autosave settings disclose values to Edit/View and the page o
       }, token);
       assertEquals(update.status, 200);
       const guest = await call(settings);
+      const hidden = { status: 404, body: { detail: "Not Found" } };
       if (everybody === "none") {
-        assertEquals(guest.status, 403);
+        assertEquals(guest, hidden);
       } else assertEquals(guest, { status: 200, body: { values } });
       const denied = {
         status: 403,
@@ -103,15 +104,15 @@ Deno.test("enabled Autosave settings disclose values to Edit/View and the page o
         },
       };
       for (const path of [serverOnly, missingPage, missingPlugin]) {
-        assertEquals(await call(path), denied);
+        assertEquals(await call(path), everybody === "none" ? hidden : denied);
       }
       assertEquals(
-        (await call(settings, "PUT", {
+        await call(settings, "PUT", {
           values: { ...values, enabled: false },
           revision: 1,
           sourceKey: save.body.sourceKey,
-        })).status,
-        403,
+        }),
+        everybody === "none" ? hidden : denied,
       );
     }
     const check = await call(settings, "GET", undefined, token);

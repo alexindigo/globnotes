@@ -12,7 +12,6 @@ import { subscribeIndex } from "../server/hub/subscribers.ts";
 import { FileSystemNotes } from "../server/notes/file_system.ts";
 import { NoteOperations } from "../server/notes/operations.ts";
 import { PluginActions } from "../server/plugins/actions.ts";
-import { createPluginManager } from "./helpers/plugin_manager.ts";
 import { PluginNetworkRequests } from "../server/plugins/network_requests.ts";
 import {
   PluginRuntime,
@@ -1239,7 +1238,7 @@ function waitBackgroundAdmission(
       );
     }
     const observed = fetched();
-    if (observed && plugin.status === "ready") return done();
+    if (observed && plugin.status === "ready") return done(plugin);
     return pending({ plugin, fetched: observed });
   }, {
     label: "Background fixture startup-fetch",
@@ -1327,7 +1326,7 @@ Deno.test("plugin authority: real Worker HTTP timer without file hooks persists 
       "export async function activate(ctx){let receipt=null, completion=null; const response=fetch('http://127.0.0.1:" +
       gate.addr.port +
       "').then(r=>r.text());ctx.actions.onResult(value=>{completion=value;});ctx.commands.register({id:'inspect',label:'Inspect',target:'server'},async()=>({receipt,completion,query:receipt?await ctx.actions.result(receipt.requestId):null}));ctx.timers.setTimeout(async()=>{const text=await response;receipt=await ctx.files.requestWrite('timer.md',new TextEncoder().encode(text),{base:{kind:'absent'}});},0);}";
-    await fixture.install("timer", {
+    await fixture.installInstance("timer", {
       runtime: { server: "service.js" },
       capabilities: {
         write: ["timer.md"],
@@ -1336,23 +1335,28 @@ Deno.test("plugin authority: real Worker HTTP timer without file hooks persists 
         imports: false,
       },
     }, { "service.js": content });
-    const operator = createPluginManager(
-      fixture.vault,
-      undefined,
-      0,
-      fixture.statePath,
-      {
-        internalRoot: `${fixture.root}/empty-operator-internal`,
-        persistence: { commit: (effect) => effect() },
-      },
-    );
-    await approveFixtureNetwork(operator.network, "timer");
-    const server = await launchBackgroundFixture(scope, {
+    const env = {
       GLOBNOTES_GLOBNOTES_PATH: fixture.vault,
       GLOBNOTES__METADATA_PATH: fixture.metadataBase,
       fixtureScenario: publicScenario(),
-    });
-    await waitBackgroundAdmission(server, () => fetchObserved);
+    };
+    const seeded = await seedTimerConsent(
+      scope,
+      env,
+      `127.0.0.1:${gate.addr.port}`,
+    );
+    assertEquals(
+      fetchObserved,
+      false,
+      "The consent startup must not run the timer",
+    );
+    const server = await launchBackgroundFixture(scope, env);
+    const active = await waitBackgroundAdmission(server, () => fetchObserved);
+    assertEquals(
+      active.permissions.source.codeFingerprint,
+      seeded.source.codeFingerprint,
+    );
+    assertEquals(active.permissions.effectiveNetwork, seeded.approvedNetwork);
     const invoke = async () => {
       const response = await fetch(
         `${server.baseUrl}/_/api/plugin-host/timer/commands/inspect`,
@@ -1396,6 +1400,48 @@ Deno.test("plugin authority: real Worker HTTP timer without file hooks persists 
       }),
     );
   }));
+
+async function seedTimerConsent(
+  scope: FixtureScope,
+  env: Record<string, unknown>,
+  authority: string,
+) {
+  // Code-bound consent must come from the same catalog contract as the next
+  // startup. Disable automatic activation only in this preparation boot.
+  const server = (await scope.acquire(
+    () =>
+      bootServer({ ...env, GLOBNOTES_GLOBNOTES_PLUGINS_AUTOENABLE: "false" }),
+    (server) => server.close(),
+  )).value;
+  try {
+    const admin = await fixtureAdmin(server);
+    const url = `${server.baseUrl}/_/api/plugin-host/timer/permissions`;
+    const before = await admin.fetch(url);
+    assertEquals(before.status, 200);
+    const view = await before.json();
+    const approvedNetwork = [{ type: "host", authority }];
+    assertEquals(view.requestedNetwork, approvedNetwork);
+    const saved = await admin.fetch(url, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        revision: view.revision,
+        signature: view.signature,
+        requestSourceKey: view.requestSourceKey,
+        requestSourceRevision: view.requestSourceRevision,
+        allowNetwork: true,
+        approvedNetwork,
+        approvedImports: [],
+      }),
+    });
+    assertEquals(saved.status, 200);
+    const receipt = (await saved.json()).view;
+    assertEquals(receipt.approvedNetwork, approvedNetwork);
+    return receipt;
+  } finally {
+    await server.close();
+  }
+}
 
 Deno.test("plugin authority: forged pre false is rejected by the actual runtime before mutation admission", async () => {
   const service = `let incoming,wire=100000,pending=new Map(),denied=false;

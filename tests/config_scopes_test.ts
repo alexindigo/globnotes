@@ -133,10 +133,11 @@ Deno.test("config scopes: default vault settings then saved TOML then env includ
     assertEquals(result.provenance["plugins.autoenable"].pinned, false);
   }));
 
-Deno.test("config scopes: validate every declared overlay including inactive scopes and aggregate errors", () =>
+Deno.test("config scopes: validate available declared overlays and aggregate errors", () =>
   fixture((root) => {
-    for (const name of ["first", "inactive"]) {
+    for (const name of ["first", "second"]) {
       const file = vaultConfigPath(`${root}/${name}`, `${root}/metadata`, name);
+      Deno.mkdirSync(`${root}/${name}`);
       Deno.mkdirSync(`${root}/metadata/${name}`, { recursive: true });
       Deno.writeTextFileSync(
         file,
@@ -152,7 +153,7 @@ Deno.test("config scopes: validate every declared overlay including inactive sco
           env: {
             GLOBNOTES__METADATA_PATH: `${root}/metadata`,
             GLOBNOTES_FIRST_PATH: `${root}/first`,
-            GLOBNOTES_INACTIVE_PATH: `${root}/inactive`,
+            GLOBNOTES_SECOND_PATH: `${root}/second`,
           },
         }),
       ConfigError,
@@ -160,9 +161,9 @@ Deno.test("config scopes: validate every declared overlay including inactive sco
     for (
       const text of [
         "first/config.toml",
-        "inactive/config.toml",
+        "second/config.toml",
         "quickaccess.limit",
-        "GLOBNOTES_INACTIVE_UNKNOWN",
+        "GLOBNOTES_SECOND_UNKNOWN",
       ]
     ) assertStringIncludes(error.message, text);
     assertFalse(error.message.includes("SECRET_VALUE"));

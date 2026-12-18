@@ -245,8 +245,10 @@ export function checkMetadataLocation(root: string): void {
 export function openVaultRegistry(options: {
   readonly config: InstanceConfig;
   readonly accounts: AccountRepository;
+  readonly signing?: import("../auth/sessions.ts").SessionRepository;
   readonly authority: OfflineRecoveryAuthority;
   readonly transactionCheckpoint?: (phase: IdentityCheckpoint) => void;
+  readonly assertRecoveredIdentity?: (hasPersistedAcl: () => boolean) => void;
   readonly retainIdentityRecovery: (
     transaction: IdentityTransaction,
     retireReplay: () => void,
@@ -810,7 +812,43 @@ export function openVaultRegistry(options: {
     ) {
       throw new VaultRegistryError();
     }
-    return { acl: entry.acl, vaultRoot: entry.record.metadata.configured };
+    return {
+      acl: entry.acl,
+      vaultRoot: entry.record.metadata.configured,
+      allowsSetup: active.length === 1 && entry.record.name === "globnotes",
+    };
+  }
+
+  function setupTarget() {
+    function soleAcl() {
+      const entry = active[0];
+      return active.length === 1 && entry.record.name === "globnotes" &&
+          entry.available && entry.acl?.capture().persistence.raw === null
+        ? { acl: entry.acl, root: entry.record.metadata.configured }
+        : undefined;
+    }
+    assertLive();
+    const target = soleAcl();
+    if (!target) return undefined;
+    // Observing a newly prepared directory may replace its absent-root owner.
+    target.acl.prepareParents();
+    revalidate();
+    return soleAcl();
+  }
+
+  function hasPersistedAcl(): boolean {
+    const roots = new Set(
+      state.vaults.map(({ metadata }) => metadata.configured),
+    );
+    if (legacyAtStartup) roots.add(legacy.statePath);
+    for (const [name, { path }] of entries) {
+      roots.add(vaultMetadataPath(path, metadata, name));
+    }
+    // Persisted policy is evidence even when its vault is unavailable or its
+    // grantees cannot be resolved against the missing account directory.
+    return [...roots].some((root) =>
+      new BoundFileStore(join(root, "access.json")).capture().raw !== null
+    );
   }
 
   function recoverTarget(id: string): IdentityTransactionTarget {
@@ -861,6 +899,8 @@ export function openVaultRegistry(options: {
     return replayTarget = {
       vaultRoot: root,
       legacySetup,
+      allowsSetup: target?.state === "active" && name === "globnotes" &&
+        state.vaults.filter((record) => record.state === "active").length === 1,
       acl: new AclRepository(root, id, {
         accounts,
         declaredAdmin: entries.get(name)?.admin,
@@ -986,6 +1026,7 @@ export function openVaultRegistry(options: {
         lease: lifetime.lease,
         recoveryLease: recovery.lease,
         checkpoint: options.transactionCheckpoint,
+        signing: options.signing,
         assertRegistered(id) {
           assertLive();
           if (!state.vaults.some((vault) => vault.id === id)) return invalid();
@@ -1004,6 +1045,7 @@ export function openVaultRegistry(options: {
       }
       throw error;
     }
+    options.assertRecoveredIdentity?.(hasPersistedAcl);
     reconcile(undefined, undefined, captured);
     replaying = false;
     replayTarget = undefined;
@@ -1055,6 +1097,12 @@ export function openVaultRegistry(options: {
       );
     },
     identityLease: lifetime.lease,
+    setupTarget,
+    identityTransaction() {
+      assertLive();
+      transaction!.assertReady();
+      return transaction!;
+    },
     provisioning(access: VaultAccess) {
       if (
         access.authority.sessions.accounts !== accounts ||

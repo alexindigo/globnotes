@@ -6,7 +6,7 @@ import { bindAddress, httpOrigin } from "./http-origin.mjs";
 import { nativeFixtureAdmin, bootServer, captureNativeDiagnostics } from "./harness-helpers.mjs";
 import { REVIEW_REPAIR_CASES, parseReviewRepairArguments } from "./review-repair-cases.mjs";
 import { done, pending, waitUntil } from "../../../tests/helpers/wait.ts";
-import { nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
+import { instancePlugins, nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
 import { settleSettingsInventory } from "./settings-inventory-native.mjs";
 import { commitNativeAccess, signInNative, openNativeSettings, selectAccessLevel, tokenExpression } from "./settings-access-native.mjs";
 import { fixtureScope } from "../../../tests/helpers/fixture_scope.ts";
@@ -91,8 +91,9 @@ async function fixture(label, { protectedAccount = false, browser = false } = {}
   const lifetime = (await suite.acquire(createFixtureScope, lifetime => lifetime.close())).value;
   let owner;
   return await prepareRepairFixture(lifetime, async scope => {
-  const directory = `${artifacts}/${label}`, vault = `${directory}/vault`, state = `${directory}/state/globnotes`, pluginDir = `${state}/plugins/review`;
-  await Deno.mkdir(vault, { recursive: true }); await Deno.mkdir(pluginDir, { recursive: true });
+  const directory = `${artifacts}/${label}`, vault = `${directory}/vault`, state = `${directory}/state/globnotes`, pluginDir = `${instancePlugins(state)}/review`;
+   await Deno.mkdir(vault, { recursive: true }); await Deno.mkdir(pluginDir, { recursive: true });
+   await Deno.mkdir(state, { recursive: true });
   await Deno.writeTextFile(`${vault}/Seed.md`, "Review seed.\n");
    const scenario = nativeAccountScenario({ account: { login: username, password }, everybody: protectedAccount ? "none" : "edit" });
    if (label === "access-conflict") {

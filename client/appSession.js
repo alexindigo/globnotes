@@ -233,11 +233,12 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
       return false;
     } finally { await owner.release(operation); }
   }
-  async function routeStatus() {
+  async function routeStatus({ instanceOnly = false } = {}) {
     if (unavailable()) return null;
     const current = context.captureTransition(), requestRecovery = credentialRecovery;
+    const readStatus = instanceOnly ? () => io.getStatus() : () => readProjection(io);
     try {
-      const fresh = await readProjection(io);
+      const fresh = await readStatus();
       return current() ? { config: fresh, current } : null;
     } catch (error) {
       if (!current()) return null;
@@ -248,7 +249,7 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
       if (recovering && guest()) requestRecovery();
       if (!guest()) return null;
       try {
-        const fresh = await readProjection(io);
+        const fresh = await readStatus();
         // A guest response cannot reopen a route over an editor retained for
         // recovery. Its owner stays retired until sign-in restores authority.
         if (!guest() || recovering || !adopt(fresh)) return null;

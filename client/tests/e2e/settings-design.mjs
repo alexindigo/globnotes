@@ -99,7 +99,7 @@ async function launch(id, page) {
 }
 async function manifest(value, files = {}) {
   declaredPages.set(value.id, value.settings ?? []);
-  const directory = `${state}/plugins/${value.id}`;
+  const directory = `${instancePlugins(state)}/${value.id}`;
   await Deno.mkdir(directory, { recursive: true });
   await Deno.writeTextFile(`${directory}/manifest.json`, JSON.stringify(value));
   for (const [name, content] of Object.entries(files)) await Deno.writeTextFile(`${directory}/${name}`, content);
@@ -318,7 +318,7 @@ try {
   await launch(multi.id, "new"); await record("catalog-refresh-retained-recovery", { originalDraftKeptUntilExplicitDiscard: true, retainedSidebarReachable: true, refreshedCatalog, refreshedPageConsumed: true, screenshot: recoveryShot });
   await nav("Plugins");
   // Held inventory policy request must block the new injected navigation path.
-  await session.send("Fetch.enable", { patterns: [{ urlPattern: `*/_/api/plugin-host/${zero.id}/enabled`, requestStage: "Request" }] });
+  await session.send("Fetch.enable", { patterns: [{ urlPattern: `*/_/api/plugin-host/${zero.id}/enabled?vault=globnotes`, requestStage: "Request" }] });
   holdNextPolicy = true; await session.click(`${item(zero.id)} .plugin-row-actions [role=switch]`);
   await waitUntil(() => heldPolicy ? done() : pending({ heldPolicy: null }), { label: "Owned policy request intercepted", intervalMs: 50 });
   await session.click(pageButton(multi.id, "new"));
@@ -380,4 +380,4 @@ finally {
 }
 if (failure) throw failure;
 console.log(`SETTINGS DESIGN OK (${outcomes.length} inventory/navigation outcomes)`);
-import { metadataDirectory, nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
+import { instancePlugins, metadataDirectory, nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";

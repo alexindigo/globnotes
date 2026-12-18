@@ -31,9 +31,10 @@ Deno.test("config bootstrap: first branding save after fresh setup retains valid
       body: form,
     });
     const body = await response.json();
-    const config = await fetch(`${server.baseUrl}/_/api/config`).then(
-      (response) => response.json(),
-    );
+    const config = await fetch(`${server.baseUrl}/_/api/config?vault=globnotes`)
+      .then(
+        (response) => response.json(),
+      );
     console.log(JSON.stringify({
       retainedBootstrapFixture: root,
       setupStatus: setup.status,

@@ -39,9 +39,9 @@ async function setup(label) {
   await Deno.writeFile(`${vault}/asset.bin`, bytes);
   const fixtureInput = await nativeFixtureInput(nativeAccountScenario());
   for (const [id, hooks] of [["native-guard", ["pre-save", "pre-delete"]], ["native-observer", ["on-save"]]]) {
-    await Deno.mkdir(`${state}/plugins/${id}`, { recursive: true });
-    await Deno.writeTextFile(`${state}/plugins/${id}/manifest.json`, JSON.stringify({ id, runtime: { server: "service.js" }, hooks, settings: [{ id: "preferences", label: id === "native-guard" ? "Guard preferences" : "Observer preferences", renderer: { kind: "declarative-v1", version: 1 }, fields: [{ key: "enabled", label: "Enabled preference", type: "toggle", default: true }] }] }));
-    await Deno.writeTextFile(`${state}/plugins/${id}/service.js`, id === "native-guard"
+    await Deno.mkdir(`${instancePlugins(state)}/${id}`, { recursive: true });
+    await Deno.writeTextFile(`${instancePlugins(state)}/${id}/manifest.json`, JSON.stringify({ id, runtime: { server: "service.js" }, hooks, settings: [{ id: "preferences", label: id === "native-guard" ? "Guard preferences" : "Observer preferences", renderer: { kind: "declarative-v1", version: 1 }, fields: [{ key: "enabled", label: "Enabled preference", type: "toggle", default: true }] }] }));
+    await Deno.writeTextFile(`${instancePlugins(state)}/${id}/service.js`, id === "native-guard"
       ? "let saves=0,deletes=0;export function activate(ctx){ctx.hooks.on('pre-save',()=>{saves++;return {cancel:true,reason:'GPS05 native Save protection'};});ctx.hooks.on('pre-delete',()=>{deletes++;return {cancel:true,reason:'GPS05 native Delete protection'};});ctx.commands.register({id:'counts',label:'Guard counts',target:'server'},()=>({saves,deletes}));}"
       : "let saves=0;export function activate(ctx){ctx.hooks.on('on-save',()=>{saves++;});ctx.commands.register({id:'counts',label:'Observer counts',target:'server'},()=>({saves}));}");
   }
@@ -77,7 +77,7 @@ async function badges() {
     await session.click("#identity-login-password"); await session.type(password);
     await session.button("Continue", ".identity-login");
     await session.poll("location.pathname==='/NoteA' && !!document.querySelector('.toast-viewer')");
-    await session.poll("fetch('/_/api/auth-check').then(async r=>r.ok&&(await r.json()).capabilities?.canManageVault===true)");
+    await session.poll("fetch('/_/api/config?vault=globnotes').then(async r=>r.ok&&(await r.json()).capabilities?.canManageVault===true)");
     await session.click('[title="Open sidebar"]'); await session.click('[aria-label="Settings"]'); await session.poll("!!document.querySelector('#settings-modal-title')");
     await session.button("Plugins");
     await session.poll("!!document.querySelector('[data-plugin-inventory-id=native-guard]') && !!document.querySelector('[data-plugin-inventory-id=native-observer]')");
@@ -185,4 +185,4 @@ await finalizeNativeCase({
   }] : [],
 });
 if (failure) throw failure;
-import { metadataDirectory, nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
+import { instancePlugins, metadataDirectory, nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";

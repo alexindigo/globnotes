@@ -60,7 +60,7 @@ Deno.test("log example acceptance: real server Worker persists all four origins,
     }
   };
   try {
-    await f.install(
+    await f.installInstance(
       id,
       JSON.parse(Deno.readTextFileSync(new URL("manifest.json", root))),
       {

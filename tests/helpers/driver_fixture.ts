@@ -115,7 +115,7 @@ export async function storageServerFixture(
       declaration.driver.capabilities.groups = "atomic";
     }
     await fixture.admit(async () => {
-      await fixture.install("globnotes-test-driver", declaration, {
+      await fixture.installInstance("globnotes-test-driver", declaration, {
         "driver.js": await Deno.readTextFile(new URL("driver.js", root)),
         ...(native
           ? { "native.js": await Deno.readTextFile(new URL("native.js", root)) }

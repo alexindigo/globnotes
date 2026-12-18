@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { join } from "@std/path";
 import { jwtVerify, SignJWT } from "jose";
-import { AccountRepository } from "./accounts.ts";
+import { type AccountIdentity, AccountRepository } from "./accounts.ts";
+import {
+  registerInitialSigningParticipant,
+  registerRecoveredSigningParticipant,
+} from "./internal/account_participation.ts";
+import type { OfflineRecoveryAuthority } from "./offline_recovery.ts";
 import type { AuthorityReadContext } from "./authority_context.ts";
 import {
   assertAuthorityContext,
@@ -118,20 +123,62 @@ export class SessionRepository {
   initialize(configuredSeedId?: string, lease?: OperationLease<"live">): void {
     const expected = this.capture();
     if (expected.persistence.raw !== null) throw new IdentityStateError();
-    const signingKey = [...crypto.getRandomValues(new Uint8Array(32))]
-      .map((byte) => byte.toString(16).padStart(2, "0")).join("");
     this.#file.commit(
       {
-        version: 1,
-        revision: 1,
-        signingRevision: 1,
-        signingKey,
+        ...this.#initial(),
         ...(configuredSeedId === undefined ? {} : { configuredSeedId }),
       },
       expected,
       undefined,
       lease ? [lease] : [],
     );
+  }
+  #initial(): SessionState {
+    return {
+      version: 1,
+      revision: 1,
+      signingRevision: 1,
+      signingKey: [...crypto.getRandomValues(new Uint8Array(32))]
+        .map((byte) => byte.toString(16).padStart(2, "0")).join(""),
+    };
+  }
+  prepareInitialParticipant(
+    accounts: AccountRepository,
+    creator: AccountIdentity,
+    lease: OperationLease<"live">,
+    setId: string,
+  ) {
+    const expected = this.capture();
+    if (expected.persistence.raw !== null) throw new IdentityStateError();
+    const participant = this.#file.prepareParticipant(
+      this.#initial(),
+      expected,
+      lease,
+      setId,
+      "signing",
+    );
+    registerInitialSigningParticipant(participant, {
+      credentials: accounts.credentials,
+      accountId: creator.id,
+    });
+    return participant;
+  }
+  recoverParticipant(
+    input: unknown,
+    authority: OfflineRecoveryAuthority,
+    setId: string,
+    decision: "prepared" | "decided",
+    accounts: AccountRepository,
+  ) {
+    const participant = this.#file.recoverParticipant(
+      input,
+      authority,
+      setId,
+      "signing",
+      decision,
+    );
+    registerRecoveredSigningParticipant(participant, accounts.credentials);
+    return participant;
   }
   current(): SessionState & { readonly signingKey: string } {
     const state = this.capture().value;

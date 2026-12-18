@@ -66,7 +66,7 @@ export async function exercisePrimitiveOwnership({ port, directory }) {
   const state = await metadataDirectory({ prefix: 'settings-primary-state-' });
   const actor = { login: "native-admin", password: "native-admin-password" };
   const fixtureInput = await nativeFixtureInput(nativeAccountScenario({ account: actor, everybody: "edit" }));
-  const plugin = `${state}/plugins/primary-probe`;
+  const plugin = `${instancePlugins(state)}/primary-probe`;
   await Deno.mkdir(plugin, { recursive: true });
   await Deno.writeTextFile(`${plugin}/manifest.json`, JSON.stringify({ id: 'primary-probe', name: 'Primary probe', runtime: { server: 'service.js' }, capabilities: { network: true } }));
   await Deno.writeTextFile(`${plugin}/service.js`, "let n=0;export function activate(ctx){ctx.commands.register({id:'request',label:'Request',target:'server'},()=>ctx.permissions.requestAccess({kind:'network',hosts:['primary-'+(++n)+'.example:443'],reason:'Shared primary and decision-zone consumer'}));}");
@@ -136,4 +136,4 @@ export async function exercisePrimitiveOwnership({ port, directory }) {
   }
   return { results, targetClosed: true, serverClosed: true };
 }
-import { metadataDirectory, nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
+import { instancePlugins, metadataDirectory, nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";

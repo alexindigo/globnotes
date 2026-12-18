@@ -5,7 +5,7 @@ import { nativeSession } from "./native-cdp-session.mjs";
 import { finalizeNativeCase } from "./native-case-finalization.mjs";
 import { nativeFixtureAdmin, bootServer, parseArguments } from "./harness-helpers.mjs";
 import { done, failed, pending, waitUntil } from "../../../tests/helpers/wait.ts";
-import { metadataDirectory, nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
+import { instancePlugins, metadataDirectory, nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
 import { parse as parseToml } from "@std/toml";
 
 let options;
@@ -177,14 +177,14 @@ try {
   await Deno.writeTextFile(`${vault}/NoteA.md`, "Seed content.\n");
   const fixtureInput = await nativeFixtureInput(nativeAccountScenario({ account: actor, everybody: "edit" }));
   await Deno.writeTextFile(`${state}/config.toml`, '[brand]\nname="Foundation seed"\n');
-  await Deno.mkdir(`${state}/plugins/foundation-guard`, { recursive: true });
-  await Deno.writeTextFile(`${state}/plugins/foundation-guard/manifest.json`, JSON.stringify({
+  await Deno.mkdir(`${instancePlugins(state)}/foundation-guard`, { recursive: true });
+  await Deno.writeTextFile(`${instancePlugins(state)}/foundation-guard/manifest.json`, JSON.stringify({
     id: "foundation-guard", name: "Foundation warning consumer", runtime: { server: "service.js", client: "browser.js" }, hooks: ["pre-save"],
     capabilities: { network: true, imports: ["foundation.invalid:443"], read: ["vault"], write: [] },
     settings: [{ id: "preferences", label: "Foundation preferences", renderer: { kind: "declarative-v1", version: 1 }, fields: [{ key: "message", label: "Message", type: "text", default: "seed" }] }],
   }));
-  await Deno.writeTextFile(`${state}/plugins/foundation-guard/service.js`, "export function activate(ctx){ctx.hooks.on('pre-save',()=>({cancel:false}));ctx.commands.register({id:'request',label:'Request foundation consent',target:'server'},()=>ctx.permissions.requestAccess({kind:'network',hosts:true,reason:'Foundation broad-access warning consumer'}));}");
-  await Deno.writeTextFile(`${state}/plugins/foundation-guard/browser.js`, "export function activate(){}");
+  await Deno.writeTextFile(`${instancePlugins(state)}/foundation-guard/service.js`, "export function activate(ctx){ctx.hooks.on('pre-save',()=>({cancel:false}));ctx.commands.register({id:'request',label:'Request foundation consent',target:'server'},()=>ctx.permissions.requestAccess({kind:'network',hosts:true,reason:'Foundation broad-access warning consumer'}));}");
+  await Deno.writeTextFile(`${instancePlugins(state)}/foundation-guard/browser.js`, "export function activate(){}");
   server = await bootWarningServer(vault, state, artifacts, fixtureInput);
   ({ headers: adminHeaders } = await nativeFixtureAdmin(server));
   session = await nativeSession({ port: Number(Deno.env.get("CDP_PORT") ?? 9335) });
@@ -301,7 +301,7 @@ try {
   await theme("globnotes-light");
   await session.button("Branding", '[aria-label="Settings pages"]');
   await session.poll("document.querySelector('#brand-name')?.value==='Foundation seed'");
-  await session.send("Fetch.enable", { patterns: [{ urlPattern: `*${brandPath}`, requestStage: "Response" }] });
+  await session.send("Fetch.enable", { patterns: [{ urlPattern: `*${brandPath}?vault=globnotes`, requestStage: "Response" }] });
   holdBrand = true;
   await replace("#brand-name", "Foundation persisted A");
   await session.button("Save branding", "[data-branding-settings]");
@@ -333,7 +333,7 @@ try {
   await session.button("Reset branding", '[data-modal-top="true"]');
   await session.poll("document.querySelector('#brand-name')?.value==='' && document.querySelector('[data-settings-status]')?.textContent===''");
   const resetConfig = parseToml(await Deno.readTextFile(`${state}/config.toml`));
-  const resetApi = await fetch(`${server.baseUrl}/_/api/config`, { signal: AbortSignal.timeout(5000) }).then(response => response.json());
+  const resetApi = await fetch(`${server.baseUrl}/_/api/config?vault=globnotes`, { signal: AbortSignal.timeout(5000) }).then(response => response.json());
   assert(!resetConfig.brand?.name && !resetConfig.brand?.accent && !resetApi.brand.name && !resetApi.brand.accent && !resetApi.brand.files.length, "Reset did not clear persisted/API branding");
   await close(); await open();
   await session.button("Branding", '[aria-label="Settings pages"]');
@@ -363,7 +363,7 @@ try {
     const parentWarning = await warningObservation(`${importRow} .text-theme-warning`, "text");
     // Reject only the next owned wire before effect; the actual controller retains its choice.
     const before = await permissionView();
-    await session.send("Fetch.enable", { patterns: [{ urlPattern: `*${permissionPath}`, requestStage: "Request" }] });
+    await session.send("Fetch.enable", { patterns: [{ urlPattern: `*${permissionPath}?vault=globnotes`, requestStage: "Request" }] });
     rejectPermissionWrite = true;
     await master();
     await session.poll("[...document.querySelectorAll('[data-plugin-permission-panel] button')].some(b=>b.textContent.trim()==='Discard choice…'&&!b.disabled)");
@@ -393,9 +393,9 @@ try {
   state = await metadataDirectory({ prefix: "settings-foundations-readonly-state-" });
   await Deno.writeTextFile(`${vault}/NoteA.md`, "Seed content.\n");
   const readonlyInput = await nativeFixtureInput(nativeAccountScenario({ account: actor, everybody: "edit" }));
-  await Deno.mkdir(`${state}/plugins/foundation-guard`, { recursive: true });
-  await Deno.writeTextFile(`${state}/plugins/foundation-guard/manifest.json`, JSON.stringify({ id: "foundation-guard", name: "Foundation request warning", runtime: { server: "service.js" }, capabilities: { network: true, imports: false } }));
-  await Deno.writeTextFile(`${state}/plugins/foundation-guard/service.js`, "export async function activate(ctx){await ctx.permissions.requestAccess({kind:'network',hosts:true,reason:'Foundation read-only broad-access warning consumer'});}");
+  await Deno.mkdir(`${instancePlugins(state)}/foundation-guard`, { recursive: true });
+  await Deno.writeTextFile(`${instancePlugins(state)}/foundation-guard/manifest.json`, JSON.stringify({ id: "foundation-guard", name: "Foundation request warning", runtime: { server: "service.js" }, capabilities: { network: true, imports: false } }));
+  await Deno.writeTextFile(`${instancePlugins(state)}/foundation-guard/service.js`, "export async function activate(ctx){await ctx.permissions.requestAccess({kind:'network',hosts:true,reason:'Foundation read-only broad-access warning consumer'});}");
   server = await bootServer(vault, state, { ...readonlyInput, env: { TMPDIR:Deno.env.get('TMPDIR') }, logsDir: readonlyArtifacts });
   session = await nativeSession({ port: Number(Deno.env.get("CDP_PORT") ?? 9335) });
   await Deno.writeTextFile(`${readonlyArtifacts}/ownership.json`, JSON.stringify({ vault, state, serverPid: server.pid, baseUrl: server.baseUrl, targetId: session.targetId, browserContextId: session.browserContextId }, null, 2), { createNew: true });

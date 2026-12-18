@@ -205,7 +205,7 @@ export class IdentityBootstrap {
     | Readonly<
       {
         accounts: ReturnType<AccountRepository["capture"]>;
-        acl: ReturnType<AclRepository["capture"]>;
+        acl?: ReturnType<AclRepository["capture"]>;
       }
     >
     | undefined;
@@ -283,7 +283,10 @@ export class IdentityBootstrap {
     if (state === "incomplete" || (state === "fresh" && this.#first?.login)) {
       throw new IdentityRecoveryError();
     }
-    return Object.freeze({ setupRequired: state === "fresh" });
+    return Object.freeze({
+      setupRequired: state === "fresh",
+      vaultTarget: Boolean(this.#target),
+    });
   }
   #fresh(): void {
     const state = this.state();
@@ -305,13 +308,15 @@ export class IdentityBootstrap {
       if (this.#signing) this.sessions.signing.assertUnchanged(this.#signing);
       if (this.#settled) {
         this.accounts.assertUnchanged(this.#settled.accounts);
-        this.#target!.acl.assertUnchanged(this.#settled.acl);
+        if (this.#settled.acl) {
+          this.#target!.acl.assertUnchanged(this.#settled.acl);
+        }
       }
       return undefined;
     }], [this.#lease]);
     this.#initial = createOperationLease("live", [() => {
       if (this.#publishing) {
-        this.sessions.signing.assertUnchanged(this.#signing!);
+        if (this.#signing) this.sessions.signing.assertUnchanged(this.#signing);
       } else this.#fresh();
       return undefined;
     }], [this.#lease]);
@@ -335,20 +340,23 @@ export class IdentityBootstrap {
   }
   async setup(input: unknown, signal?: AbortSignal) {
     this.#admitSetup();
+    const { transaction } = this;
+    const target = this.#target;
     const value: unknown = structuredClone(input);
     if (
       !record(value) ||
       !fields(value, [
         "username",
         "password",
-        "everybody",
+        ...(target || Object.hasOwn(value, "everybody") ? ["everybody"] : []),
         "updateId",
         ...(Object.hasOwn(value, "totp") ? ["totp"] : []),
       ]) || typeof value.username !== "string" ||
       parseLoginName(value.username) === null ||
       typeof value.password !== "string" || !value.password ||
       !identity(value.updateId) ||
-      !isEverybodyLevel(value.everybody)
+      ((target || Object.hasOwn(value, "everybody")) &&
+        !isEverybodyLevel(value.everybody))
     ) throw new HttpError(422, "Invalid first-account setup.");
     if (
       Object.hasOwn(value, "totp") &&
@@ -356,7 +364,9 @@ export class IdentityBootstrap {
         typeof value.totp.key !== "string" ||
         typeof value.totp.code !== "string")
     ) throw new HttpError(422, "Confirm the new authenticator.");
-    if (!this.#target || !this.transaction) throw new IdentityRecoveryError();
+    if (!transaction || (!target && !transaction.journalsInitialSigning)) {
+      throw new IdentityRecoveryError();
+    }
     this.#busy = true;
     this.#signal = signal;
     let parts: import("./transaction.ts").IdentityParticipants | undefined;
@@ -366,15 +376,15 @@ export class IdentityBootstrap {
       | Readonly<
         IssuedSession & {
           setupRequired: false;
-          vaultId: string;
-          everybody: EverybodyLevel;
+          vaultId: string | null;
+          everybody: EverybodyLevel | null;
         }
       >
       | undefined;
     try {
       this.accounts.prepareParents();
       this.sessions.signing.prepareParents();
-      this.#target.acl.prepareParents();
+      target?.acl.prepareParents();
       const source = this.#authority();
       const credentials = {
         login: value.username,
@@ -403,25 +413,32 @@ export class IdentityBootstrap {
       });
       signal?.throwIfAborted();
       this.#fresh();
-      this.sessions.signing.initialize();
-      this.#signing = this.sessions.signing.capture();
+      if (!transaction.journalsInitialSigning) {
+        this.sessions.signing.initialize();
+        this.#signing = this.sessions.signing.capture();
+      }
       this.#publishing = true;
-      parts = this.transaction.prepareInitial(
-        prepared,
-        value.everybody as EverybodyLevel,
-        this.#target.acl.capture(),
-        this.#initial!.lease,
-        value.updateId,
-      );
-      this.transaction.commit(
+      const everybody = target ? value.everybody as EverybodyLevel : null;
+      const vaultId = target?.acl.vaultId ?? null;
+      const lease = this.#initial!.lease;
+      parts = target
+        ? transaction.prepareInitial(
+          prepared,
+          everybody!,
+          target.acl.capture(),
+          lease,
+          value.updateId,
+        )
+        : transaction.prepareAccountOnly(prepared, lease, value.updateId);
+      transaction.commit(
         {
           kind: "setup",
           operationId: value.updateId,
           actorId: prepared.identity.id,
-          vaultId: this.#target.acl.vaultId,
+          vaultId,
         },
         parts,
-        this.#initial!.lease,
+        lease,
       );
       // Readiness belongs to the committed decision, not to this request's
       // ability to sign or deliver a token (nor to its cancellation signal).
@@ -430,20 +447,22 @@ export class IdentityBootstrap {
           logger.error("plugin owner reconciliation failed", error)
         );
       }
+      this.#signing = this.sessions.signing.capture();
       this.#settled = Object.freeze({
         accounts: this.accounts.capture(),
-        acl: this.#target.acl.capture(),
+        acl: target?.acl.capture(),
       });
       const proof = this.accounts.credentials.initialAccountProof(
         parts.account,
-        parts.access,
+        parts.access ?? parts.signing!,
+        parts.access ? parts.signing : undefined,
       );
       const issued = await this.sessions.issue(proof);
       try {
         const handoff = {
           setupRequired: false as const,
-          vaultId: this.#target.acl.vaultId,
-          everybody: value.everybody as EverybodyLevel,
+          vaultId,
+          everybody,
         };
         // G2 signs and consumes its proof. G3 owns the final combined response;
         // exact account/ACL/signing/cancellation fences remain through enqueue.

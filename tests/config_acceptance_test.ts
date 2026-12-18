@@ -52,14 +52,17 @@ Deno.test("config acceptance: shell and server retain original provenance; saves
     }).output();
     assertEquals(cli.code, 0, new TextDecoder().decode(cli.stderr));
     const projection = new TextDecoder().decode(cli.stdout);
-    assert(projection.includes(`LAUNCH_VAULT_METADATA='${state}'`));
+    assert(projection.includes("LAUNCH_VAULT_METADATA_DIRS="));
+    assert(projection.includes(state));
     assert(projection.includes("LAUNCH_PREFIX='/notes'"));
     assert(
       projection.trim().split("\n").every((row) => row.startsWith("LAUNCH_")),
     );
     server = await bootServer({ ...env, fixtureScenario: publicScenario() });
     const config = () =>
-      fetch(`${server!.baseUrl}/notes/_/api/config`).then((r) => r.json());
+      fetch(`${server!.baseUrl}/notes/_/api/config?vault=globnotes`).then((r) =>
+        r.json()
+      );
     const manifest = () =>
       fetch(`${server!.baseUrl}/notes/_/brand/site.webmanifest`).then((r) =>
         r.json()

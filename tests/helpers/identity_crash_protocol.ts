@@ -14,8 +14,12 @@ export const crashPhases = {
   "retiring": true,
   "journal-unlinked": true,
   "retired": true,
-} satisfies Record<IdentityCheckpoint, boolean>;
+} satisfies Record<
+  Exclude<IdentityCheckpoint, "staged-signing" | "published-signing">,
+  boolean
+>;
 export type CrashMode = "setup" | "provision";
+export type RegistryCrashMode = "registry-setup" | "account-only";
 export const checkpointDirectory = "transaction-checkpoint";
 export const checkpointFile = "reached.json";
 
@@ -25,8 +29,10 @@ export const crashCheckpoint = objectRecordSchema(
     const { mode, phase, operationId } = value;
     if (
       Object.keys(value).length !== 3 ||
-      (mode !== "setup" && mode !== "provision") ||
-      typeof phase !== "string" || !Object.hasOwn(crashPhases, phase) ||
+      (mode !== "setup" && mode !== "provision" &&
+        mode !== "registry-setup" && mode !== "account-only") ||
+      typeof phase !== "string" || !(Object.hasOwn(crashPhases, phase) ||
+        phase === "staged-signing" || phase === "published-signing") ||
       typeof operationId !== "string" || !/^[0-9a-f-]{36}$/.test(operationId)
     ) throw new TypeError("Invalid account transaction checkpoint");
     return { mode, phase: phase as IdentityCheckpoint, operationId } as const;

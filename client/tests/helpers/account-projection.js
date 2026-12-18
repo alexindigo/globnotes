@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { identityOwnerKey } from "../../../shared/identity_session.ts";
+import { vaultUrls } from "../../../shared/vault_urls.ts";
 
 /** Config response for a concrete account or guest with a given vault grant. */
 export function accountProjection({ login = "alice", level = "admin", guest = false,
@@ -23,10 +24,34 @@ export function accountProjection({ login = "alice", level = "admin", guest = fa
 export const scopedDraftKey = (projection, path) =>
   `globnotes:draft:identity:${encodeURIComponent(JSON.stringify(["", identityOwnerKey(projection)]))}:${encodeURIComponent(path)}`;
 
+export function instanceProjection(projection) {
+  const { brand, ...status } = projection;
+  return { ...status, vaultId: null, authorityRevision: null, capabilities: {
+    ...status.capabilities, canRead: false, canEdit: false, canManageVault: false,
+  } };
+}
+
+export function fixtureRegistry(projection) {
+  const { canRead, canEdit, canManageVault, canCreateVault } = projection.capabilities;
+  return { layout: { mode: "root", revision: 0 }, canCreateVault: !!canCreateVault,
+    vaults: canRead ? [{ id: projection.vaultId, name: "globnotes", status: "active",
+      capabilities: { canRead, canEdit, canManageVault } }] : [] };
+}
+
 /** Replace the wire, not the App session, catalogue publisher or stream owner. */
 export function identityFixtureIO({ getConfig, getToken, getPluginHostCatalog, getNoteIndex }) {
-  return {
+  const io = {
     getConfig, getToken,
+    getStatus: async options => instanceProjection(await getConfig(options)),
+    getVaults: async () => fixtureRegistry(await getConfig()),
+    bindVault(target, current) {
+      const urls = vaultUrls("", target.layout, target.name);
+      return { ...io, target, current, captureResult: () => current,
+        stylesUrl: () => urls.app("plugins.css"),
+        brandUrl: file => urls.brand(file),
+        pluginUrl: (id, file, fingerprint) => urls.plugin(id, file, fingerprint),
+      };
+    },
     read(name) {
       if (name === "plugin-host") return getPluginHostCatalog();
       if (name === "note-index") return getNoteIndex();
@@ -35,4 +60,5 @@ export function identityFixtureIO({ getConfig, getToken, getPluginHostCatalog, g
     openPluginHostEvents: async () => () => {},
     openVaultChanges: async () => () => {},
   };
+  return io;
 }

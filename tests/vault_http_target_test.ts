@@ -230,6 +230,59 @@ Deno.test("prepared uploads reject the reserved app directory and its descendant
     );
   }));
 
+Deno.test("vault asset routes allow underscore filenames and protect app and hidden directories", () =>
+  vaultRoutingFixture(async (f) => {
+    for (const dir of ["assets", "_", ".globnotes", "assets/.hidden"]) {
+      await Deno.mkdir(`${f.root}/beta/${dir}`);
+      await Deno.writeTextFile(`${f.root}/beta/${dir}/_diagram.png`, dir);
+    }
+    const read = async (path: string, headers?: HeadersInit) =>
+      responseBody(await f.fetch(path, { headers }));
+    assertEquals(await read("/beta/assets/_diagram.png", f.auth), [
+      200,
+      "assets",
+    ]);
+    for (
+      const path of [
+        "/beta/assets/_diagram.png",
+        "/beta/_/_diagram.png",
+        "/beta/.globnotes/_diagram.png",
+        "/beta/assets/.hidden/_diagram.png",
+      ]
+    ) {
+      assertEquals(
+        await read(path, path === "/beta/assets/_diagram.png" ? {} : f.auth),
+        [404, '{"detail":"Not Found"}'],
+      );
+    }
+  }));
+
+Deno.test("vault-root underscore files require read access and reserved document URLs return 404", () =>
+  vaultRoutingFixture(async (f) => {
+    await Deno.writeTextFile(`${f.root}/beta/_diagram.png`, "diagram");
+    const asset = "/beta/_diagram.png";
+    const notFound = [404, '{"detail":"Not Found"}'];
+
+    assertEquals(
+      await responseBody(await f.fetch(asset, { headers: f.auth })),
+      [200, "diagram"],
+    );
+    for (const headers of [{}, f.nonmember]) {
+      assertEquals(
+        await responseBody(await f.fetch(asset, { headers })),
+        notFound,
+      );
+    }
+    for (const path of ["/_unknown", "/beta/_unknown"]) {
+      assertEquals(
+        await responseBody(
+          await f.fetch(path, { headers: { ...f.auth, accept: "text/html" } }),
+        ),
+        notFound,
+      );
+    }
+  }));
+
 Deno.test("a prepared buffer render resolves relative images like the saved note", () =>
   vaultRoutingFixture(async (f) => {
     const path = "folder/note";
@@ -323,7 +376,7 @@ Deno.test("prepared discovered handlers bind notes, raw files, branding and refr
       [200, `logo for ${VAULT_A}`],
     );
     for (
-      const path of ["/", "/_/search?vault=beta", "/_/login", "/beta/same"]
+      const path of ["/", "/_/search?vault=beta", "/_/login"]
     ) {
       assertEquals(
         await responseBody(
@@ -332,12 +385,29 @@ Deno.test("prepared discovered handlers bind notes, raw files, branding and refr
         [200, "neutral app shell"],
       );
     }
+    for (const path of ["/alpha/same", "/beta/same", "/unknown/same"]) {
+      const response = await f.fetch(path, {
+        headers: { accept: "text/html" },
+      });
+      assertEquals(await responseBody(response), [200, "neutral app shell"]);
+      assertEquals(response.headers.get("cache-control"), "no-store");
+      assertEquals(
+        response.headers.get("vary"),
+        "Sec-Fetch-Mode, Sec-Fetch-Dest, Accept",
+      );
+    }
+    for (const path of ["/beta/same", "/unknown/same"]) {
+      assertEquals(await responseBody(await f.fetch(path)), [
+        404,
+        '{"detail":"Not Found"}',
+      ]);
+    }
     for (
       const path of [
         "/beta/_/api/notes/same",
+        "/alpha/.globnotes/access.json",
         "/_/api/not-a-route",
         "/_/no-such-static.css",
-        "/unknown/same",
       ]
     ) {
       assertEquals(
@@ -484,11 +554,18 @@ Deno.test("prepared admissions and summaries distinguish verified unavailable fr
       await f.fetch(target("missing"), { headers: f.auth }),
     );
     assertEquals(missing, [404, '{"detail":"Not Found"}']);
-    for (const headers of [{}, f.nonmember, f.restricted]) {
+    for (const headers of [{}, f.nonmember]) {
       assertEquals(
         await responseBody(await f.fetch(target("workshop"), { headers })),
         missing,
       );
+    }
+    for (const name of ["workshop", "missing"]) {
+      const refused = await f.fetch(target(name), { headers: f.restricted });
+      assertEquals([refused.status, await refused.json()], [403, {
+        detail: "password_change_required",
+        code: "password_change_required",
+      }]);
     }
     const list = (headers: HeadersInit = {}) =>
       f.routes.list(f.request("/_/api/vaults", { headers }));
@@ -556,8 +633,9 @@ Deno.test("prepared admissions and summaries distinguish verified unavailable fr
     } finally {
       Deno.readTextFileSync = readText;
     }
-    assertEquals(
-      (await f.fetch("/_/api/vaults", { headers: f.auth })).status,
-      404,
-    );
+    const reachable = await f.fetch("/_/api/vaults", { headers: f.auth });
+    assertEquals([reachable.status, await reachable.json()], [
+      200,
+      { ...member, vaults: [member.vaults[0], member.vaults[2]] },
+    ]);
   }));

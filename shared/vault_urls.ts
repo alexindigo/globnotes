@@ -143,6 +143,7 @@ export function vaultUrls(prefix: string, layout: VaultLayout, name: string) {
       if (url.origin !== root) return destination;
       const path = decodeVaultPath(url.pathname.slice(1));
       if (path === null || path.split("/", 1)[0] === "_") return destination;
+      if (!notesBase) return destination;
       return `${notesBase}/${encodeVaultPath(path)}${url.search}${url.hash}`;
     },
   });

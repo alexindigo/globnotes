@@ -19,13 +19,14 @@ import { DENO } from "./helpers/process_values.ts";
 import {
   accountServerFixture,
   completePassword,
-  forbidden,
+  hiddenVault,
   initialNote,
   login,
   offlineRecovery,
   optionalBytes,
   refusedSignIn,
   request,
+  restrictedAccount,
   saveNote,
 } from "./helpers/account_server_fixture.ts";
 
@@ -178,11 +179,11 @@ Deno.test("account acceptance: temporary restrictions and old-token revocation s
     ];
     assertEquals(
       await Promise.all(routes.map((route) => request(f.server, route, token))),
-      routes.map(() => forbidden),
+      routes.map(() => restrictedAccount),
     );
     assertEquals(
       await saveNote(f.server, token, initialNote, "forbidden"),
-      forbidden,
+      restrictedAccount,
     );
     assertEquals(await Deno.readTextFile(f.note), initialNote);
     const own = await request(f.server, "account", token);
@@ -217,10 +218,10 @@ Deno.test("account acceptance: explicit None overrides guest Edit for reading an
       "edit",
       (grants) => ({ ...grants, [accountId]: "none" }),
     );
-    assertEquals(await request(f.server, "notes/Victim", bob), forbidden);
+    assertEquals(await request(f.server, "notes/Victim", bob), hiddenVault);
     assertEquals(
       await saveNote(f.server, bob, initialNote, "forbidden"),
-      forbidden,
+      hiddenVault,
     );
     assertEquals((await request(f.server, "account", bob)).status, 200);
     const config = await request(f.server, "config", bob);
@@ -228,6 +229,10 @@ Deno.test("account acceptance: explicit None overrides guest Edit for reading an
       200,
       false,
     ]);
+    assertEquals(
+      await request(f.server, "config?vault=globnotes", bob),
+      hiddenVault,
+    );
     assertEquals(await Deno.readTextFile(f.note), initialNote);
     const saved = "# Victim\n\nGuest saved\n";
     assertEquals(
@@ -242,6 +247,11 @@ Deno.test("account acceptance: historical receipt is actor-bound after a later g
     const f = await setup(scope);
     const { input, accountId } = await createRecipient(f.server, f.admin);
     const bob = await complete(f.server);
+    const route = `accounts?operationId=${input.operationId}`;
+    assertEquals(await request(f.server, route, bob), {
+      status: 200,
+      body: { operationId: input.operationId, committed: false },
+    });
     await changeAccess(f.server, f.admin, "none", (grants) => {
       delete grants[accountId];
       return grants;
@@ -263,17 +273,13 @@ Deno.test("account acceptance: historical receipt is actor-bound after a later g
       await Promise.all(files.map((file) => Deno.readTextFile(file))),
       bytes,
     );
-    assertEquals(await request(f.server, "notes/Victim", bob), forbidden);
+    assertEquals(await request(f.server, "notes/Victim", bob), hiddenVault);
     assertEquals(await login(f.server, "bob", temporary), refusedSignIn);
-    const route = `accounts?operationId=${input.operationId}`;
     assertEquals(await request(f.server, route, f.admin), {
       status: 200,
       body: receipt,
     });
-    assertEquals(await request(f.server, route, bob), {
-      status: 200,
-      body: { operationId: input.operationId, committed: false },
-    });
+    assertEquals(await request(f.server, route, bob), hiddenVault);
   }));
 
 Deno.test("account acceptance: stopped-instance operator restores a vault with no Admin; reset revokes only that account", () =>
@@ -282,7 +288,7 @@ Deno.test("account acceptance: stopped-instance operator restores a vault with n
     await createRecipient(f.server, f.admin);
     const bob = await complete(f.server);
     await changeAccess(f.server, f.admin, "none", () => ({}));
-    assertEquals(await request(f.server, "access", f.admin), forbidden);
+    assertEquals(await request(f.server, "access", f.admin), hiddenVault);
     const bytes = await Deno.readTextFile(f.accessFile);
     const grant = [
       "vault",
@@ -318,7 +324,7 @@ Deno.test("account acceptance: stopped-instance operator restores a vault with n
       login: "alice",
       password: "recovered-password",
     });
-    assertEquals(await request(next, "access", restricted), forbidden);
+    assertEquals(await request(next, "access", restricted), restrictedAccount);
     await completePassword(
       next,
       restricted,
@@ -493,10 +499,10 @@ Deno.test("account acceptance: declared Admin retains actual Admin access withou
       pending: false,
       pinned: true,
     }]);
-    assertEquals(await request(server, "access", bob), forbidden);
+    assertEquals(await request(server, "access", bob), hiddenVault);
     assertEquals(
       await saveNote(server, bob, initialNote, "forbidden"),
-      forbidden,
+      hiddenVault,
     );
     const saved = "# Victim\n\nDeclared Admin saved\n";
     assertEquals(

@@ -259,7 +259,7 @@ Deno.test("native fixture scenario: the native wrapper forwards the scenario wit
       }, ${JSON.stringify(layout.metadata)}, { fixtureScenario: ${
         JSON.stringify(fixtureScenario)
       } }), value => value.close())).value;
-        const status = await fetch(new URL("/_/api/config", assertHttpTestUrl(server.baseUrl)));
+        const status = await fetch(new URL("/_/api/config?vault=globnotes", assertHttpTestUrl(server.baseUrl)));
         const config = await status.json();
         console.log(JSON.stringify({ identity: server.fixtureIdentity, http: [status.status, config.capabilities.canRead, config.capabilities.canEdit, config.capabilities.canManageVault] }));
       });

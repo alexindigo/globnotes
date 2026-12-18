@@ -13,6 +13,8 @@ import type { OfflineRecoveryAuthority } from "./offline_recovery.ts";
 import type { PublicationParticipant } from "../config/owned_publication.ts";
 import {
   assertRecoveredAclOwner,
+  assertRecoveredSigningOwner,
+  registerAccountRecoveredSigningPeer,
   registerRecoveredAccountParticipant,
 } from "./internal/account_participation.ts";
 import {
@@ -216,9 +218,12 @@ export class AccountRepository {
     authority: OfflineRecoveryAuthority,
     setId: string,
     decision: "prepared" | "decided",
-    acl: PublicationParticipant,
+    acl: PublicationParticipant | undefined,
+    signing?: PublicationParticipant,
   ): PublicationParticipant {
-    assertRecoveredAclOwner(acl, this.#credentials);
+    if (!acl && !signing) throw new IdentityStateError();
+    if (acl) assertRecoveredAclOwner(acl, this.#credentials);
+    if (signing) assertRecoveredSigningOwner(signing, this.#credentials);
     const participant = this.#file.recoverParticipant(
       record,
       authority,
@@ -226,7 +231,8 @@ export class AccountRepository {
       "accounts",
       decision,
     );
-    registerRecoveredAccountParticipant(participant, acl);
+    if (acl) registerRecoveredAccountParticipant(participant, acl);
+    if (signing) registerAccountRecoveredSigningPeer(participant, signing);
     return participant;
   }
   get credentials(): AccountCredentials {

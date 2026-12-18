@@ -13,6 +13,7 @@ import {
   transactionScratch,
 } from "./helpers/identity_transaction.ts";
 import {
+  type IdentityCheckpoint,
   type IdentityParticipants,
   IdentityTransactionUnavailable,
 } from "../server/auth/transaction.ts";
@@ -26,8 +27,22 @@ import { fromFileUrl } from "@std/path";
 import {
   objectRecordSchema,
   openRecordDirectory,
+  recordChannel,
   recordReader,
 } from "./helpers/owned_record_channel.ts";
+import { assert } from "@std/assert";
+import { createUuid } from "../shared/uuid.ts";
+import { bootServer } from "./helpers/boot.ts";
+import { withFixtureDirectory } from "./helpers/fixture_layout.ts";
+import type { FixtureScope } from "./helpers/fixture_scope.ts";
+import { optionalBytes } from "./helpers/account_server_fixture.ts";
+import {
+  checkpointDirectory,
+  checkpointFile,
+  crashCheckpoint,
+  type RegistryCrashMode,
+} from "./helpers/identity_crash_protocol.ts";
+import { done, pending, waitUntil } from "./helpers/wait.ts";
 
 const unavailable =
   "Identity publication requires recovery; no partial state is available.";
@@ -548,4 +563,153 @@ for (
         Deno.statSync(`${root}/vault/access.json`).ino,
       ], [accountBytes, accessBytes, journalBytes, accessInode]);
     }));
+}
+
+async function interruptSetup(
+  scope: FixtureScope,
+  root: string,
+  mode: RegistryCrashMode,
+  phase: IdentityCheckpoint,
+) {
+  const operationId = createUuid();
+  const child = (await spawnOwnedChild(scope, DENO, {
+    args: [
+      "run",
+      "--allow-read",
+      "--allow-write",
+      "--allow-env",
+      "--allow-net",
+      fromFileUrl(
+        new URL("./helpers/identity_crash_child.ts", import.meta.url),
+      ),
+      root,
+      root,
+      mode,
+      phase,
+      operationId,
+    ],
+    stdin: "piped",
+    stdout: "null",
+    stderr: "piped",
+  })).value;
+  const stderr = new Response(child.stderr).text();
+  scope.defer(() => stderr);
+  const reached = await waitUntil(async (signal) => {
+    let directory;
+    try {
+      directory = openRecordDirectory(scope, `${root}/${checkpointDirectory}`);
+    } catch (error) {
+      if (error instanceof Deno.errors.NotFound) {
+        return pending("checkpoint directory");
+      }
+      throw error;
+    }
+    return done(
+      await recordChannel(directory, checkpointFile, crashCheckpoint, {
+        label: "setup crash",
+        exit: child.exited,
+      }, { signal }).wait(),
+    );
+  }, { label: `setup ${phase}`, children: [child] });
+  assertEquals(reached.value, { mode, phase, operationId });
+  return {
+    operationId,
+    async kill() {
+      assert(child.signal("SIGKILL"));
+      assertEquals((await child.exited).signal, "SIGKILL");
+      assertEquals(await stderr, "");
+    },
+  };
+}
+
+for (const mode of ["registry-setup", "account-only"] as const) {
+  const sole = mode === "registry-setup";
+  const firstWrite = sole ? "published-access" : "published-signing";
+  for (const phase of ["prepared", "decided", firstWrite] as const) {
+    Deno.test(`vault cutover: ${mode} restart after interruption at ${phase}`, () =>
+      withFixtureDirectory(async (root, scope) => {
+        const notes = `${root}/globnotes`;
+        if (sole) await Deno.mkdir(notes);
+        const stopped = await interruptSetup(scope, root, mode, phase);
+        const journal = `${root}/.globnotes/identity-transaction.json`;
+        const access = `${notes}/.globnotes/access.json`;
+        const signing = `${root}/.globnotes/sessions.json`;
+        const account = `${root}/.globnotes/accounts.json`;
+        const decision = JSON.parse(await Deno.readTextFile(journal));
+        assertEquals([decision.operationId, decision.phase], [
+          stopped.operationId,
+          phase === "prepared" ? "prepared" : "decided",
+        ]);
+        assertEquals(
+          decision.participants.map(({ role }: { role: string }) => role),
+          [
+            ...(sole ? ["access"] : []),
+            "signing",
+            "accounts",
+          ],
+        );
+        assertEquals(typeof decision.vaultId, sole ? "string" : "object");
+        assertEquals(await optionalBytes(account), null);
+        assertEquals(
+          await optionalBytes(access) !== null,
+          phase === firstWrite && sole,
+        );
+        assertEquals(
+          await optionalBytes(signing) !== null,
+          phase === firstWrite && !sole,
+        );
+        await stopped.kill();
+        const server = (await scope.acquire(() =>
+          bootServer({
+            GLOBNOTES__VAULTS_BASEPATH: root,
+            ...(sole ? { GLOBNOTES_GLOBNOTES_PATH: notes } : {}),
+          }, { preserveVaultDeclarations: true }), (server) => server.close()))
+          .value;
+        async function request(route: string, data?: object, token?: string) {
+          const response = await fetch(`${server.baseUrl}/_/api/${route}`, {
+            ...(data === undefined
+              ? {}
+              : { method: "POST", body: JSON.stringify(data) }),
+            headers: {
+              "content-type": "application/json",
+              ...(token ? { authorization: `Bearer ${token}` } : {}),
+            },
+          });
+          const body = await response.json();
+          assertEquals(response.status, 200, JSON.stringify(body));
+          return body;
+        }
+        assertEquals(await optionalBytes(journal), null);
+        const ready = await request("setup");
+        assertEquals(ready.setupRequired, phase === "prepared");
+        if (phase === "prepared") {
+          assertEquals(
+            await Promise.all([account, signing, access].map(optionalBytes)),
+            [null, null, null],
+          );
+          await request("setup", {
+            username: "vault-owner",
+            password: "cutover-fixture-password",
+            updateId: createUuid(),
+            ...(sole ? { everybody: "none" } : {}),
+          });
+        }
+        const usernameAfter = phase === "prepared" ? "vault-owner" : "alice";
+        const secretAfter = phase === "prepared"
+          ? "cutover-fixture-password"
+          : "fixture-password";
+        const authenticated = await request("token", {
+          username: usernameAfter,
+          password: secretAfter,
+        });
+        const { vaults } = await request(
+          "vaults",
+          undefined,
+          authenticated.access_token,
+        );
+        assertEquals(vaults.length, sole ? 1 : 0);
+        if (sole) assert(vaults[0].capabilities.canManageVault);
+        else assertEquals(await optionalBytes(access), null);
+      }));
+  }
 }

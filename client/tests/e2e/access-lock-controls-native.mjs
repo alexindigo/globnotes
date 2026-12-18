@@ -105,7 +105,7 @@ export async function exerciseLockedControls({fixture:f,capture}) {
   const owner=(await audit(`plugin-host/${id}/commands/report`,'POST',{})).body.result.owner;
   await f.settings('core:access');const view=(await audit('access')).body,self=view.named.find(row=>row.login===f.login).id;
    await f.select(`#access-${self}`,'edit');await s.button('Save access');await s.poll("document.querySelector('[data-modal-top=true]')?.textContent.includes('Remove your Admin access?')");await f.commitAccess(()=>s.button('Change my access to Edit','[data-modal-top=true]'));
-  const demoted = await f.api('auth-check');
+  const demoted = await f.api('config?vault=globnotes');
   assert(demoted.status===200 && demoted.body.capabilities.canEdit && !demoted.body.capabilities.canManageVault,'Browser has Edit, no Admin');
   await Deno.writeTextFile(`${f.directory}/demoted-auth-check.json`, JSON.stringify(demoted, null, 2), { createNew: true });
   await s.poll("!document.querySelector('[data-settings-nav-id=\"core:access\"]')");

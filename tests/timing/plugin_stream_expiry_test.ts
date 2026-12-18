@@ -28,7 +28,7 @@ for (const invalidate of [false, true]) {
       const fixture = (await scope.acquire(() =>
         pluginFixture(), (fixture) =>
         fixture.dispose())).value;
-      await fixture.install(
+      await fixture.installInstance(
         "ep",
         ENDPOINT_PLUGIN.manifest,
         ENDPOINT_PLUGIN.files,

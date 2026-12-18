@@ -307,7 +307,7 @@ export async function autosaveTimer(f) {
       if (event.params.request.method === 'PUT') settingsResponse = event.params;
       else f.page.send('Fetch.continueRequest', { requestId:event.params.requestId }).catch(error => { gateError=error; });
     });
-    await f.page.send('Fetch.enable', { patterns:[{ urlPattern:`*/_/api/${settingsRoute}`, requestStage:'Response' }] });
+    await f.page.send('Fetch.enable', { patterns:[{ urlPattern:`*/_/api/${settingsRoute}?vault=globnotes`, requestStage:'Response' }] });
     try {
       await f.page.click('.settings-section-warning [role=switch]');
       await waitUntil(() => {

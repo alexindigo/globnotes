@@ -200,13 +200,14 @@ export function rewriteIndexHtml(
   brandName?: string | null,
 ): void {
   let html = Deno.readTextFileSync(htmlFile);
+  const title = brandName === null ? "globnotes" : brandName;
   const stampedPrefix = /<meta name="globnotes-prefix" content="([^"]*)"/
     .exec(html)?.[1];
 
   if (stampedPrefix !== undefined && stampedPrefix === pathPrefix) {
     // Same prefix — only the brand title can change between boots.
-    if (brandName) {
-      const escaped = brandName.replaceAll("&", "&amp;")
+    if (title) {
+      const escaped = title.replaceAll("&", "&amp;")
         .replaceAll("<", "&lt;").replaceAll(">", "&gt;");
       html = html.replace(/<title>[^<]*<\/title>/, `<title>${escaped}</title>`);
       Deno.writeTextFileSync(htmlFile, html);
@@ -230,8 +231,8 @@ export function rewriteIndexHtml(
       `$1${pathPrefix}`,
     );
   }
-  if (brandName) {
-    const escaped = brandName.replaceAll("&", "&amp;")
+  if (title) {
+    const escaped = title.replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;").replaceAll(">", "&gt;");
     html = html.replace(/<title>[^<]*<\/title>/, `<title>${escaped}</title>`);
   }

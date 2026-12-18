@@ -954,7 +954,14 @@ Deno.test("fixture clock: serialized driver replacements retain startup custody 
     second.catch(() => {});
     const a = await bounded(first, "first clock replacement");
     const b = await bounded(second, "second clock replacement");
-    assertEquals([a.server.status()?.success, b.server.status()], [true, null]);
+    assertEquals(
+      [a.server.status()?.success, b.server.status()],
+      [true, null],
+      JSON.stringify({
+        exit: a.server.status(),
+        stderr: a.server.output.stderr,
+      }),
+    );
     assertStrictEquals(fixture.server(), b.server);
     assertEquals(await b.initialDriver(id, "active"), {
       pid: b.server.pid,

@@ -931,6 +931,7 @@ Deno.test("driver API: original settings authority crosses a held request body",
     creating = driverControl(
       { _raw: request } as PathfinderRequest,
       (owner, body, check) => owner.create(body, check),
+      undefined,
     );
     void creating.catch(() => undefined);
     // The body owner is acquired only after settingsWriteGuard captured authority.

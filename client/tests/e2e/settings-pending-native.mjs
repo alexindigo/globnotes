@@ -1,12 +1,14 @@
 // Feature-owned response gates exercise the real browser/Settings/store chain.
 // No application clock, request helper, or production acknowledgement is mocked.
 import { done, pending, waitUntil } from "../../../tests/helpers/wait.ts";
+const preferencesTarget = "/_/api/plugin-host/session-guard/settings/preferences?vault=globnotes";
+
 export async function exerciseSettingsPending({ session, server, directory, headers }) {
   const assert = (condition, message) => { if (!condition) throw Error(message); };
-  const path = "/_/api/plugin-host/session-guard/settings/preferences";
+  const url = `${server.baseUrl}${preferencesTarget}`;
   const gate = { next: false, response: null, writes: [] };
   const observeGate = event => {
-    if (event.method === "Network.requestWillBeSent" && event.params.request.method === "PUT" && new URL(event.params.request.url).pathname === path) {
+    if (event.method === "Network.requestWillBeSent" && event.params.request.method === "PUT" && event.params.request.url === url) {
       gate.writes.push({ requestId: event.params.requestId, at: Date.now() });
     }
     if (event.method !== "Fetch.requestPaused") return;
@@ -25,7 +27,7 @@ export async function exerciseSettingsPending({ session, server, directory, head
     assert(!gate.error, gate.error);
   };
   const read = async () => {
-    const response = await fetch(`${server.baseUrl}${path}`, { headers, signal: AbortSignal.timeout(5000) });
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(5000) });
     assert(response.ok, "Authoritative Settings read failed");
     return response.json();
   };
@@ -41,10 +43,10 @@ export async function exerciseSettingsPending({ session, server, directory, head
   await session.click('[data-settings-nav-id="plugin:session-guard"]');
   await session.poll("document.querySelector('#settings-field-message')?.matches('input:not([readonly]):not([disabled])')");
   await exerciseSettingsIdleGeometry({ session, directory });
-  await exerciseSettingsStatusLine({ session, directory });
+  await exerciseSettingsStatusLine({ session, directory, url });
   const removeObserver = session.page.onEvent(observeGate);
   const initial = await read();
-  await session.send("Fetch.enable", { patterns: [{ urlPattern: `*${path}`, requestStage: "Response" }] });
+  await session.send("Fetch.enable", { patterns: [{ urlPattern: url, requestStage: "Response" }] });
   gate.next = true;
   await replace("#settings-field-message", "late acknowledged setting");
   await session.key("Enter", { windowsVirtualKeyCode: 13 });
@@ -136,8 +138,7 @@ async function exerciseSettingsIdleGeometry({ session, directory }) {
 }
 
 // Hold the real successful acknowledgement, not the write or a fabricated reply.
-async function exerciseSettingsStatusLine({ session, directory }) {
-  const path = "/_/api/plugin-host/session-guard/settings/preferences";
+async function exerciseSettingsStatusLine({ session, directory, url }) {
   let response, gateError;
   const requests = [];
   const stop = session.page.onEvent(event => {
@@ -160,7 +161,7 @@ async function exerciseSettingsStatusLine({ session, directory }) {
     const picture = await session.send("Page.captureScreenshot", { format: "png" });
     await Deno.writeFile(`${directory}/status-${label}.png`, Uint8Array.from(atob(picture.data), char => char.charCodeAt(0)), { createNew: true });
   };
-  await session.send("Fetch.enable", { patterns: [{ urlPattern: `*${path}`, requestStage: "Response" }] });
+  await session.send("Fetch.enable", { patterns: [{ urlPattern: url, requestStage: "Response" }] });
   try {
     for (const [label, width, height] of [['desktop',1280,900], ['narrow',360,1400]]) {
     await session.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
@@ -186,7 +187,7 @@ async function exerciseSettingsStatusLine({ session, directory }) {
     await session.poll("document.querySelector('[data-settings-status]')?.textContent===''");
     const after = await snapshot();
     await capture(`${label}-idle-after`);
-    const saved = await session.evaluate(`fetch('${path}').then(r=>r.json())`);
+    const saved = await session.evaluate(`fetch(${JSON.stringify(preferencesTarget)}).then(r=>r.json())`);
     const result = { before, during, after, status, saved, requests, movement: {
       firstDuring: during.first - before.first, firstAfter: after.first - before.first,
       nextDuring: during.next - before.next, nextAfter: after.next - before.next,

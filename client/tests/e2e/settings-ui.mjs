@@ -3,7 +3,7 @@ import { nativeSession } from "./native-cdp-session.mjs";
 import { finalizeNativeCase } from "./native-case-finalization.mjs";
 import { bootServer, nativeFixtureAdmin } from "./harness-helpers.mjs";
 import { SETTINGS_UI_CASES, parseFixtureArguments } from "./native-fixture-cases.mjs";
-import { nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
+import { instancePlugins, nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
 import { storedScenario } from "../../../tests/helpers/fixture_scenarios.ts";
 import { signInNative, openNativeSettings } from "./settings-access-native.mjs";
 import { exerciseInlineSettings } from "./settings-inline-native.mjs";
@@ -39,9 +39,9 @@ async function fixture(kind, label) {
   await Deno.writeTextFile(`${vault}/NoteA.md`, label === "menu-parity" ? "Seed content.\n\n```text\nfirst code line\nsecond code line\n```\n" : label.startsWith("editor-") ? "---\nstatus: seed\ntags: [native]\n---\n\nSeed editor content.\n" : "Seed content.\n");
   const scenario = nativeAccountScenario({ account: { login: username, password }, everybody: kind === "password" ? "none" : "edit" });
   const { fixtureScenario } = await nativeFixtureInput(scenario);
-  await Deno.mkdir(`${state}/plugins/session-guard`, { recursive: true });
+  await Deno.mkdir(`${instancePlugins(state)}/session-guard`, { recursive: true });
   const inline = ["inline-core", "cross-browser", "pending-recovery", "menu-parity", "editor-source", "editor-wysiwyg"].includes(label);
-  await Deno.writeTextFile(`${state}/plugins/session-guard/manifest.json`, JSON.stringify({ id: "session-guard", runtime: { server: "service.js", ...(inline ? { client: "browser.js" } : {}) }, hooks: ["pre-save", ...(label === "cross-browser" ? ["on-save"] : [])],
+  await Deno.writeTextFile(`${instancePlugins(state)}/session-guard/manifest.json`, JSON.stringify({ id: "session-guard", runtime: { server: "service.js", ...(inline ? { client: "browser.js" } : {}) }, hooks: ["pre-save", ...(label === "cross-browser" ? ["on-save"] : [])],
     ...(inline ? { settings: [{ id: "preferences", label: "Native preferences", renderer: { kind: "declarative-v1", version: 1 }, fields: [
       { key: "message", label: "Message", type: "text", default: "seed" }, { key: "limit", label: "Limit", type: "number", default: 5, min: 1, max: 10 }, { key: "protect", label: "Protect", type: "toggle", default: false },
       { key: "folder", label: "Folder", type: "folder", default: "" }, { key: "file", label: "File", type: "file", default: "" },
@@ -50,19 +50,19 @@ async function fixture(kind, label) {
     ], groups: [{id:"main",label:"Main preferences",fields:["message","limit","protect"]},{id:"paths",label:"Host path choices",description:"Existing vault note/tree identities",fields:["folder","file"]},{id:"controls",label:"Typed controls",fields:["notes","choice","level","color"]}] }] } : {}) }));
   if (inline) { await Deno.mkdir(`${vault}/Chosen`); await Deno.writeTextFile(`${vault}/Chosen/Inside.md`, "Field choice content.\n"); }
   if (label === "cross-browser") await Deno.writeTextFile(`${vault}/Persistence.md`, "Persistence seed.\n");
-  await Deno.writeTextFile(`${state}/plugins/session-guard/service.js`, `let reportRuns=0;export function activate(ctx) {
+  await Deno.writeTextFile(`${instancePlugins(state)}/session-guard/service.js`, `let reportRuns=0;export function activate(ctx) {
     ctx.hooks.on('pre-save', async fact => (fact.proposed?.content ?? '').includes('GPS-blocked') && (${inline ? "(await ctx.settings.read()).values.preferences.protect" : "true"}) ? {cancel:true,reason:'session guard protection'} : {cancel:false});
     ${label === "cross-browser" ? "ctx.hooks.on('on-save',async fact=>{const values=(await ctx.settings.read()).values.preferences;const data=await ctx.data.load();await ctx.data.save({hookRuns:(data.values.hookRuns??0)+1,hookLast:{message:values.message,limit:values.limit,protect:values.protect,path:fact.path,content:fact.after?.content}},data.revision);});" : ""}
     ${inline ? "ctx.commands.register({id:'report',label:'Native settings report',target:'server'},async()=>{reportRuns++;const values=(await ctx.settings.read()).values.preferences;return {message:values.message,limit:values.limit,protect:values.protect,...(await ctx.data.load()).values};});ctx.commands.register({id:'report-count',label:'Native report count',target:'server'},()=>reportRuns);" : ""}
   }`);
-  if (inline) await Deno.writeTextFile(`${state}/plugins/session-guard/browser.js`, `export function activate(ctx) {
+  if (inline) await Deno.writeTextFile(`${instancePlugins(state)}/session-guard/browser.js`, `export function activate(ctx) {
     const output=document.createElement('output');output.dataset.nativeSettingsConsumer='';output.setAttribute('role','status');output.style.cssText='position:fixed;right:16px;bottom:16px;';
     ctx.register(()=>output.remove());
     window.__settingsPeerThemeEvents??=0;ctx.events.on('theme:change',()=>window.__settingsPeerThemeEvents++);
     ctx.commands.register({id:'sdk-settings',label:'Native SDK Settings'},()=>ctx.actions.dispatch('app:open-settings',{page:'plugin:session-guard:preferences'}));
     ctx.commands.register({id:'consumer',label:'Native Settings Consumer'},async()=>{const settings=await ctx.settings.read('preferences');output.textContent=settings.values.message;if(!output.isConnected)document.body.append(output);return settings.values.message;});
   }`);
-  if (["cross-browser", "menu-parity"].includes(label)) { await Deno.mkdir(`${state}/plugins/session-guard/endpoints/ping`, { recursive: true }); await Deno.writeTextFile(`${state}/plugins/session-guard/endpoints/ping/get.js`, "export default ()=>({available:true});"); }
+  if (["cross-browser", "menu-parity"].includes(label)) { await Deno.mkdir(`${instancePlugins(state)}/session-guard/endpoints/ping`, { recursive: true }); await Deno.writeTextFile(`${instancePlugins(state)}/session-guard/endpoints/ping/get.js`, "export default ()=>({available:true});"); }
   const directory = `${artifacts}/${label}`;
   await Deno.mkdir(directory);
   session = null;

@@ -112,7 +112,10 @@ Deno.test("configured first account: ordinary sign-in, no grant or seed reapplic
       "public setup is unavailable.",
     );
     await f.bootstrap.provisionConfigured();
-    assertEquals(f.bootstrap.status(), { setupRequired: false });
+    assertEquals(f.bootstrap.status(), {
+      setupRequired: false,
+      vaultTarget: false,
+    });
     const login = await signIn(f.sessions, {
       username: "alice",
       password: "initial",
@@ -159,7 +162,10 @@ Deno.test("configured first account: ordinary sign-in, no grant or seed reapplic
     });
     assertEquals(next.principal.accountId, login.principal.accountId);
     const noSeed = bootstrapContext(root, scope, { target: false });
-    assertEquals(noSeed.bootstrap.status(), { setupRequired: false });
+    assertEquals(noSeed.bootstrap.status(), {
+      setupRequired: false,
+      vaultTarget: false,
+    });
     Deno.removeSync(`${root}/accounts.json`);
     const lost = bootstrapContext(root, scope, {
       first: { login: "alice", password: "initial" },

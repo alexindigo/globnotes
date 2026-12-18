@@ -3,6 +3,7 @@ import { parse } from "@std/toml";
 import { fromFileUrl } from "@std/path";
 import { snapshotEnvironment } from "../environment.ts";
 import { normalizeLogin } from "../auth/accounts.ts";
+import { isReadableDirectory } from "../vaults/layout.ts";
 import {
   DECLARATION_SCHEMA,
   INSTANCE_SCHEMA,
@@ -406,8 +407,10 @@ export function loadInstanceConfig(
       continue;
     }
     const metadata = get(result.config, "metadata.path");
-    const file = binding?.overlayPath === null ? null : binding?.overlayPath ??
-      vaultConfigPath(
+    const file = binding?.overlayPath === null ||
+        (declared && !isReadableDirectory(notes))
+      ? null
+      : binding?.overlayPath ?? vaultConfigPath(
         notes,
         typeof metadata === "string" ? metadata : "",
         name,

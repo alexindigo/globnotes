@@ -39,13 +39,14 @@ import { identityScratch } from "./helpers/identity_scratch.ts";
 import {
   accountServerFixture,
   completePassword,
-  forbidden,
+  hiddenVault,
   initialNote,
   login,
   offlineRecovery,
   optionalBytes,
   refusedSignIn,
   request,
+  restrictedAccount,
   saveNote,
 } from "./helpers/account_server_fixture.ts";
 
@@ -519,7 +520,7 @@ for (const mode of ["setup", "provision"] as const) {
         assertEquals([view.status, view.body.everybody], [200, "none"]);
         assertEquals(await request(server, "setup"), {
           status: 200,
-          body: { setupRequired: false },
+          body: { setupRequired: false, vaultTarget: false },
         });
         const accounts = JSON.parse(await Deno.readTextFile(f.accountFile));
         const recipientCommitted = mode === "provision" && crashPhases[phase];
@@ -569,11 +570,11 @@ for (const mode of ["setup", "provision"] as const) {
             });
             assertEquals(
               await request(server, "notes/Victim", token),
-              forbidden,
+              restrictedAccount,
             );
             assertEquals(
               await saveNote(server, token, initialNote, "forbidden"),
-              forbidden,
+              restrictedAccount,
             );
             assertEquals(await Deno.readTextFile(f.note), initialNote);
             await completePassword(
@@ -605,10 +606,10 @@ for (const mode of ["setup", "provision"] as const) {
               status: 200,
               body: { operationId, committed: false },
             });
-            assertEquals(await request(server, "notes/Victim"), forbidden);
+            assertEquals(await request(server, "notes/Victim"), hiddenVault);
             assertEquals(
               await saveNote(server, undefined, initialNote, "forbidden"),
-              forbidden,
+              hiddenVault,
             );
             assertEquals(await Deno.readTextFile(f.note), initialNote);
             const bytes = "# Victim\n\nUnrelated Admin saved\n";

@@ -57,7 +57,7 @@ try{
   for(const lost of [false,true]){
     await fixture(lost?'lost-receipt-review':'unknown-held-wire',lost,async()=>{await f.settings('core:access');const s=f.session,gate={held:null};
     s.page.onEvent(event=>{if(event.method==='Fetch.requestPaused'){if(event.params.request.method==='PUT')gate.held=event.params;else s.send('Fetch.continueRequest',{requestId:event.params.requestId}).catch(()=>{});}});
-    await s.send('Fetch.enable',{patterns:[{urlPattern:'*/_/api/access',requestStage:'Response'}]});
+    await s.send('Fetch.enable',{patterns:[{urlPattern:'*/_/api/access?vault=globnotes',requestStage:'Response'}]});
     await f.select('#access-everybody','view');await s.button('Save access');
     await s.button('Save','[data-modal-top=true]');
     await wait(()=>gate.held,'actual ACL response held');assert(gate.held.responseStatusCode===200,'ACL really committed');
@@ -86,7 +86,7 @@ try{
   });
   await fixture('load-error',false,async()=>{const s=f.session,before=await Deno.readTextFile(`${f.state}/access.json`);
   s.page.onEvent(event=>{if(event.method==='Fetch.requestPaused')s.send('Fetch.fulfillRequest',{requestId:event.params.requestId,responseCode:503,responseHeaders:[{name:'content-type',value:'application/json'}],body:btoa(JSON.stringify({detail:'Fixture access read unavailable'}))}).catch(()=>{});});
-  await s.send('Fetch.enable',{patterns:[{urlPattern:'*/_/api/access',requestStage:'Response'}]});
+  await s.send('Fetch.enable',{patterns:[{urlPattern:'*/_/api/access?vault=globnotes',requestStage:'Response'}]});
   await showSidebar(s);await s.click('[aria-label=Settings]');await s.click('[data-settings-nav-id="core:access"]');
   await s.poll("document.querySelector('[data-settings-content]')?.textContent.includes('Fixture access read unavailable')");assert(!await s.evaluate("[...document.querySelectorAll('[data-settings-content] button')].some(el=>el.textContent.trim()==='Save access')"),'No submit after failed load');await retained();assert(await Deno.readTextFile(`${f.state}/access.json`)===before,'Read failure no write');await s.send('Fetch.disable');await s.click('[aria-label="Close settings"]');await retained();await finish({realReadResponseFailureRendered:true,submitUnavailable:true,configurationUnchanged:true,literalDirtyBufferRetained:true});
   });

@@ -19,13 +19,12 @@ import {
   replacePrivateResponse,
 } from "@server/auth/http_policy.ts";
 
-import { activeAuth } from "@server/auth/middleware.ts";
 import {
   AdmissionRefusal,
   isAdmissionRefusalResponse,
 } from "@server/auth/admission_refusal.ts";
 import { logger } from "@server/logger.ts";
-import { preparedRoutes } from "@server/vaults/routes.ts";
+import { requireVaultRoutes } from "@server/vaults/routes.ts";
 
 declare module "@pathfinder/pathfinder" {
   interface Meta {
@@ -101,10 +100,7 @@ export function createIdentityAuthMiddleware(
 
 export default (async (request, context) => {
   if (context.miss !== undefined) return; // 404/405 stay public
-  const routes = preparedRoutes(context);
-  if (!routes) {
-    return await createIdentityAuthMiddleware(activeAuth())(request, context);
-  }
+  const routes = requireVaultRoutes(context);
   const operation = context.meta.operation;
   const kind = context.meta.vaultTarget;
   let selected = routes.auth;
@@ -115,11 +111,11 @@ export default (async (request, context) => {
     const required = operation === "readVault" || operation === "editNotes" ||
       operation === "manageVault" || kind === "brand" || isReceipt;
     if (required || kind === "optional" || kind === "accessReceipt") {
-      const name = routes.targetName(request._raw, required);
-      if (name) {
-        const bound = await routes.bind(request._raw, name, {
-          receipt: isReceipt,
-        });
+      const bound = await routes.bindQuery(request._raw, {
+        required,
+        receipt: isReceipt,
+      });
+      if (bound) {
         context.state.vaultRequest = bound;
         selected = bound.auth;
         if (kind === "brand") override = "readVault";

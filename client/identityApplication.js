@@ -32,18 +32,7 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
   const session = createIdentityAppSession({ config, setConfig, tokens, transport, navigate, failed, outage, currentRoute,
     resolve, applyBrand, retainedWork: hasUnsavedWork, reauthenticate,
     ...(vaultAdapters && { captureVault: () => captureVault(), latestVault: () => vaults.latestTarget() }),
-    ...(vaultAdapters && { readConfig: async (io, options) => {
-      const target = vaults.retainedTarget();
-      const current = session.captureCredential(), status = await io.getStatus(options);
-      if (!current() || !target || status.accountId !== config()?.accountId || status.setupRequired || status.principal?.passwordChangeRequired) return status;
-      try {
-        const fresh = await io.bindVault(target, current, { candidate: true }).getConfig(options);
-        return fresh.vaultId === target.id ? fresh : status;
-      } catch (error) {
-        if ([404, 503].includes(error.response?.status ?? error.status)) return status;
-        throw error;
-      }
-    } }),
+    ...(vaultAdapters && { readConfig: readVaultConfig }),
     startRuntime: key => { void runtime.start(key); }, stopRuntime: () => runtime?.stop(),
     setChangesSession: key => changes?.setSession(key), setBrowseSession: key => index?.setSession(key),
     refreshNotes: () => { void index.refresh(); }, recover: task => changes.revalidate(task) });
@@ -52,7 +41,7 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
   const io = session.transport;
   if (vaultAdapters) {
     vaults = createVaultState({ ...vaultAdapters, io, captureCredential: session.captureCredential, resolve,
-      acceptProjection: session.adopt, refused: vaultAdapters.refused ?? failed });
+      acceptProjection: projection => session.adopt(projection), refused: vaultAdapters.refused ?? failed });
     custody.defer(() => vaults.dispose());
   }
   const captureVault = () => {
@@ -60,6 +49,37 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
     return scope?.target ? io.bindVault(scope.target, scope.current) : null;
   };
   const vaultIO = () => vaults ? captureVault() : io;
+  async function readVaultConfig(io, options) {
+    const retained = vaults.retainedTarget();
+    const current = session.captureCredential(), status = await io.getStatus(options);
+    if (!current() || !retained || status.setupRequired || status.principal?.passwordChangeRequired) return status;
+    // Renew the registry view before releasing held work under the new login.
+    // A committed save may need to publish its canonical URL before navigation.
+    const layout = vaults.snapshot().layout;
+    if ((!layout || layout.mode !== status.layout?.mode || layout.revision !== status.layout?.revision) &&
+        !await vaults.refresh(options)) return status;
+    if (!current()) return status;
+    const target = vaults.latestTarget();
+    if (target?.id !== retained.id) return status;
+    try {
+      const fresh = await io.bindVault(target, current, { candidate: true }).getConfig(options);
+      return fresh.vaultId === target.id ? fresh : status;
+    } catch (error) {
+      if ([404, 503].includes(error.response?.status ?? error.status)) return status;
+      throw error;
+    }
+  }
+  async function loadCurrentRoute() {
+    const accepted = await session.load();
+    if (!accepted || session.isDisposed()) return false;
+    const route = currentRoute();
+    if (vaults && route?.name && !route.meta?.vaultRoute && route.fullPath) {
+      const admission = await vaults.prepare(`${vaultAdapters.prefix ?? ""}${route.fullPath}`, { departureSettled: true });
+      if (currentRoute() === route) admission?.commit?.();
+    }
+    if (!session.isDisposed() && session.state.ready) loaded();
+    return !session.isDisposed();
+  }
   index = createIdentityNoteIndex({ ...indexAdapters, store, sessionKey: session.key,
     canRead: () => session.key() != null && config().capabilities?.canRead === true, read: () => vaultIO().read("note-index") });
   custody.defer(async () => { (await index.dispose()).throwIfFailed(); });
@@ -107,7 +127,12 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
       noteShell: computed(() => hasLiveConfig.value && config().capabilities?.canRead === true && !["account", "login", "setup"].includes(currentRoute()?.name)) })),
     createLogin({ redirect, authenticated, isCurrent }) {
       const recovery = matchReauthentication(authenticated, isCurrent);
-      return createIdentityLoginState({ session, navigate, redirect, authenticated, isCurrent, recovery, toast });
+      async function canReadLanding(path) {
+        if (session.snapshot().capabilities.canRead) return true;
+        if (!vaults || !await vaults.refresh()) return false;
+        return !!vaults.locate(`${vaultAdapters.prefix ?? ""}${path || "/"}`).target;
+      }
+      return createIdentityLoginState({ session, navigate, redirect, authenticated, isCurrent, recovery, toast, canReadLanding });
     },
     createSettings() {
       custody.assertCurrent();
@@ -130,10 +155,7 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
     },
     openSignIn() { signInVisible.value = true; }, closeSignIn() { signInVisible.value = false; },
     routeChanged(name) { if (["login", "account"].includes(name)) { signInVisible.value = false; setSettingsVisible(false); } },
-    load() { return startup ??= session.load().then(accepted => {
-      if (accepted && !session.isDisposed() && session.state.ready) loaded();
-      return accepted;
-    }); },
+    load() { return startup ??= loadCurrentRoute(); },
     newNote() { if (session.state.valid && canCreateNote(config())) return navigate(vaultPageTarget({ name: "new" }, vaults?.retainedTarget())); },
     refreshConfig: session.refreshLive, logoutFromSettings: session.logout,
     dispose() {

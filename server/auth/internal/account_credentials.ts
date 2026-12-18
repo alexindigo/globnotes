@@ -9,7 +9,9 @@ import type { PublicationParticipant } from "../../config/owned_publication.ts";
 import { assertPublicationAuthority } from "../../internal/publication_validation.ts";
 import {
   accountAclParticipant,
+  assertSettledAccountOnlyPair,
   assertSettledInitialAccountPair,
+  registerAccountOnlyParticipant,
   registerInitialAccountParticipant,
   registerRecipientAccountParticipant,
 } from "./account_participation.ts";
@@ -200,6 +202,7 @@ interface PreparedAccountRecord {
   readonly signal?: AbortSignal;
   receipt?: ProvisioningReceipt;
   enrollment?: InitialEnrollmentAttempt;
+  initialPair?: "signing" | "access" | "access-and-signing";
   phase: "prepared" | "publishing" | "participating" | "claiming" | "finished";
 }
 /** Private repository integration. The parsed import contract permits only the
@@ -845,6 +848,7 @@ export function bindAccountCredentials(
       prepared: PreparedAccount,
       setId: string,
       receipt?: AccountParticipantReceipt,
+      initialPair: "signing" | "access" | "access-and-signing" = "access",
     ): PublicationParticipant {
       const value = preparedAccounts.get(prepared);
       if (!value || value.phase !== "prepared" || !identity(setId)) {
@@ -910,10 +914,17 @@ export function bindAccountCredentials(
         const participant = store.participant(prepared, setId);
         if (peer) registerRecipientAccountParticipant(participant, peer);
         else {
-          registerInitialAccountParticipant(participant, {
+          const binding = {
             credentials,
             accountId: value.account.id,
-          });
+          };
+          if (initialPair !== "signing") {
+            registerInitialAccountParticipant(participant, binding);
+          }
+          if (initialPair !== "access") {
+            registerAccountOnlyParticipant(participant, binding);
+          }
+          value.initialPair = initialPair;
         }
         value.phase = "participating";
         accountParticipants.set(participant, value);
@@ -1121,23 +1132,35 @@ export function bindAccountCredentials(
     },
     initialAccountProof(
       participant: PublicationParticipant,
-      acl: PublicationParticipant,
+      peer: PublicationParticipant,
+      signing?: PublicationParticipant,
     ): InitialAccountProof {
       const value = accountParticipants.get(participant);
       if (
         !value || value.purpose !== "initial" ||
-        value.phase !== "participating" || !value.completion
+        value.phase !== "participating" || !value.completion ||
+        (value.initialPair === "access-and-signing") !== !!signing
       ) {
         throw new AuthenticationError();
       }
       const assertPair = (): undefined => {
         if (value.signal?.aborted) throw new AuthenticationError();
-        assertSettledInitialAccountPair(
-          participant,
-          acl,
-          credentials,
-          value.account.id,
-        );
+        if (value.initialPair === "signing") {
+          assertSettledAccountOnlyPair(
+            participant,
+            peer,
+            credentials,
+            store.identity(value.account),
+          );
+        } else {
+          assertSettledInitialAccountPair(
+            participant,
+            peer,
+            credentials,
+            value.account.id,
+            signing,
+          );
+        }
         assertSnapshot(value.account);
         return undefined;
       };

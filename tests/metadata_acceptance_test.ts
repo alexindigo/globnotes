@@ -56,7 +56,7 @@ Deno.test("metadata acceptance: real server Worker get/query/watch follows local
     );
   };
   try {
-    await f.install(id, {
+    await f.installInstance(id, {
       id,
       runtime: { server: "service.js" },
       capabilities: { read: ["vault"], write: ["vault"] },

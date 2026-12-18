@@ -31,6 +31,7 @@ Deno.test("state dir: GLOBNOTES__METADATA_PATH selects per-vault metadata", asyn
       const setup = await fetch(`${server.baseUrl}/_/api/setup`);
       assertEquals([setup.status, await setup.json()], [200, {
         setupRequired: true,
+        vaultTarget: true,
       }]);
       const res = await fetch(`${server.baseUrl}/_/api/setup`, {
         method: "POST",
@@ -92,24 +93,27 @@ Deno.test("state dir: GLOBNOTES__METADATA_PATH selects per-vault metadata", asyn
       await got.body?.cancel();
     });
 
-    await t.step("plugins are discovered from the state dir", async () => {
-      const dir = path.join(stateDir, "plugins", "testplug");
-      Deno.mkdirSync(dir, { recursive: true });
-      Deno.writeTextFileSync(
-        path.join(dir, "manifest.json"),
-        JSON.stringify({ id: "testplug", name: "Test Plug" }),
-      );
-      Deno.writeTextFileSync(path.join(dir, "main.js"), "export {};\n");
-      const res = await (await fixtureAdmin(server)).fetch(
-        `${server.baseUrl}/_/api/plugins`,
-      );
-      assertEquals(res.status, 200);
-      const plugins = await res.json();
-      assert(
-        plugins.some((p: { id: string }) => p.id === "testplug"),
-        "testplug discovered from the state dir",
-      );
-    });
+    await t.step(
+      "plugins are discovered from the instance state dir",
+      async () => {
+        const dir = path.join(metadataBase, "_", "plugins", "testplug");
+        Deno.mkdirSync(dir, { recursive: true });
+        Deno.writeTextFileSync(
+          path.join(dir, "manifest.json"),
+          JSON.stringify({ id: "testplug", name: "Test Plug" }),
+        );
+        Deno.writeTextFileSync(path.join(dir, "main.js"), "export {};\n");
+        const res = await (await fixtureAdmin(server)).fetch(
+          `${server.baseUrl}/_/api/plugins`,
+        );
+        assertEquals(res.status, 200);
+        const plugins = await res.json();
+        assert(
+          plugins.some((p: { id: string }) => p.id === "testplug"),
+          "testplug discovered from the instance state dir",
+        );
+      },
+    );
   } finally {
     await server.close();
     Deno.removeSync(vault, { recursive: true });

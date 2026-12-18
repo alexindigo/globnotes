@@ -1,14 +1,22 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import type { Context } from "@pathfinder/pathfinder";
-import { activeAuth } from "../auth/middleware.ts";
-import { state } from "../state.ts";
+import { HttpError } from "@pathfinder/pathfinder";
+import { routeFixture } from "../state.ts";
 import { preparedRoutes, requireVaultRequest } from "./routes.ts";
 
-/** The only compatibility bridge. Delete its legacy branches at cutover. */
+// Direct handler tests can install a fixture with initState. A composed
+// Pathfinder request must use its bound bundle and never this fixture.
+function fixtureAuth() {
+  const { identity } = routeFixture();
+  if (!identity) throw new HttpError(503, "Accounts are unavailable.");
+  identity.lifetime.assertCurrent();
+  return identity.composition.auth;
+}
+
 export const routeServices = (context?: Context) =>
   context && preparedRoutes(context)
     ? requireVaultRequest(context).bundle
-    : state;
+    : routeFixture();
 
 /** Mutation routes capture only the existing guarded note writer. */
 export const routeNoteOperations = (context?: Context) =>
@@ -17,25 +25,25 @@ export const routeNoteOperations = (context?: Context) =>
 export const routeAuth = (context?: Context) =>
   context && preparedRoutes(context)
     ? requireVaultRequest(context).auth
-    : activeAuth();
+    : fixtureAuth();
 
 export const routeComposition = (context?: Context) =>
   context && preparedRoutes(context)
     ? requireVaultRequest(context).bundle.identity
-    : state.identity!.composition;
+    : routeFixture().identity!.composition;
 
 export const routeAccess = (context?: Context) =>
   context && preparedRoutes(context)
     ? requireVaultRequest(context).access
-    : state.identity!.access;
+    : routeFixture().identity!.access;
 
 export const routeProvisioning = (context?: Context) =>
   context && preparedRoutes(context)
     ? requireVaultRequest(context).provisioning()
-    : state.identity!.provisioning;
+    : routeFixture().identity!.provisioning;
 
 export const routeInstance = (context?: Context) =>
-  preparedRoutes(context)?.instance ?? state.identity!;
+  preparedRoutes(context)?.instance ?? routeFixture().identity!;
 
 export const instanceRouteAuth = (context?: Context) =>
-  preparedRoutes(context)?.auth ?? activeAuth();
+  preparedRoutes(context)?.auth ?? fixtureAuth();

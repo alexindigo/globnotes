@@ -32,7 +32,7 @@ export async function driverControl(
       secrets?: unknown;
     }
   >,
-  context?: Context,
+  context: Context | undefined,
 ): Promise<Response> {
   try {
     const guard = await routeAuth(context).settingsWriteGuard(request._raw);

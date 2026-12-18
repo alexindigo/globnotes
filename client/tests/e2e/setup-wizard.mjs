@@ -278,7 +278,7 @@ try {
   await page.poll(`location.pathname === '/' && !document.querySelector('.identity-setup')`, { timeout: 15000 });
   intercepting = false;
   await page.send("Fetch.disable");
-  await page.poll(`fetch('/_/api/auth-check').then(r=>r.json()).then(s=>s.principal.login==='wizard-user' && s.capabilities.canManageVault)`);
+  await page.poll(`fetch('/_/api/config?vault=globnotes').then(r=>r.json()).then(s=>s.principal.login==='wizard-user' && s.capabilities.canManageVault)`);
   console.log("ok: signed in when setup completed without reload");
   await page.goto(`${A.baseUrl}/FixtureA`);
   await page.poll(`document.body.textContent.includes("alpha")`);
@@ -296,8 +296,8 @@ try {
   assert(edited === 200, "authenticated edit succeeds");
   // Unauthenticated client cannot read protected data.
   const anon = await fetch(`${A.baseUrl}/_/api/notes/FixtureA`);
-  assert(anon.status === 403, "Everybody else None denies an anonymous read");
-  await anon.body?.cancel();
+  const denial = await anon.json();
+  assert(anon.status === 404 && denial.detail === "Not Found", "Everybody else None hides the note from an anonymous reader");
   // Persistence: reload must not bring the wizard back.
   await page.reload();
   await page.poll(`document.querySelector(".content-column") !== null`);
@@ -365,12 +365,12 @@ try {
     await fillField(page, "#setup-password", "edit-password");
     await page.click("button[type=submit]");
     await page.poll(`location.pathname === '/' && !document.querySelector('.identity-setup')`, { timeout: 15000 });
-    await page.poll(`fetch('/_/api/auth-check').then(r=>r.json()).then(s=>s.principal.login==='edit-owner' && s.capabilities.canManageVault)`);
+    await page.poll(`fetch('/_/api/config?vault=globnotes').then(r=>r.json()).then(s=>s.principal.login==='edit-owner' && s.capabilities.canManageVault)`);
     assertEquals(setupPosts.map(post => post.status), [200], "Only the completed credential submission initialized C");
   } finally { stopSetup(); }
   await page.evaluate(clearSession);
   await page.reload();
-  await page.poll(`fetch('/_/api/auth-check').then(r=>r.json()).then(s=>s.principal.kind==='guest' && s.capabilities.canEdit)`);
+  await page.poll(`fetch('/_/api/config?vault=globnotes').then(r=>r.json()).then(s=>s.principal.kind==='guest' && s.capabilities.canEdit)`);
   console.log("ok: Everybody else Edit gives guests note editing without signing in");
   // Create via the real UI path.
   await page.click('button[title="New note"]');

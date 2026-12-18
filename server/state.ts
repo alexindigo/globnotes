@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 /**
- * Mutable server singletons, initialised once at boot in main.ts.
- * Mirrors the Python server's module-level globals (global_config,
- * auth_state, note_storage); the setup wizard mutates `auth` and the
- * config at runtime.
+ * Direct-handler fixture state. Production uses Pathfinder's instance and
+ * request context and does not initialize these bindings.
  */
 
 import type { InstanceIdentity } from "./auth/instance.ts";
@@ -106,8 +104,7 @@ export interface ServerState {
   mcp: McpEndpoint | null;
 }
 
-// Assigned by initState() before the server starts listening; endpoints only
-// run after that, so the assertion is safe.
+// Direct handler fixtures fill the required stores before invoking handlers.
 export const state: ServerState = {
   identity: null,
   lifecycle: null,
@@ -122,6 +119,11 @@ export const state: ServerState = {
   metadata: null,
   mcp: null,
 } as ServerState;
+
+export function routeFixture(): ServerState {
+  if (!state.config) throw new Error("Request has no installed route fixture.");
+  return state;
+}
 
 export function initState(
   config: GlobalConfig,

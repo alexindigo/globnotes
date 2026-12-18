@@ -17,6 +17,7 @@ const child = new Deno.Command(Deno.execPath(), {
   env: { PATH: Deno.env.get("PATH"), HOME: Deno.env.get("HOME"), NO_COLOR: "1",
     ...(tmpdir === undefined ? {} : { TMPDIR: tmpdir }),
     GLOBNOTES__VAULTS_BASEPATH: fixture,
+    GLOBNOTES_GLOBNOTES_PATH: `${fixture}/globnotes`,
     GLOBNOTES__SERVER_HOST: "0.0.0.0", GLOBNOTES__SERVER_PORT: String(port) },
   stdout: "piped", stderr: "piped",
 }).spawn();

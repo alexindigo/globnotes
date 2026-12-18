@@ -8,7 +8,7 @@ await conflictCase("conflict-review-native", async f => {
     let paused;
     const release = s.page.onEvent(event => { if (event.method === "Fetch.requestPaused") paused = event.params.requestId; });
     try {
-      await s.send("Fetch.enable", { patterns: [{ urlPattern: "*/conflicts/*/resolve", requestStage: "Request" }] });
+      await s.send("Fetch.enable", { patterns: [{ urlPattern: f.url(`/_/api/conflicts/${row.id}/resolve?vault=globnotes`), requestStage: "Request" }] });
       await s.button("Save merge", ".conflicts-page"); await s.button("Save merge", "[role=dialog]"); await until(() => !!paused, "resolution dispatch held");
       const changed = `outside changed ${side}\n`; await Deno.writeTextFile(`${f.vault}/${row[side]}`, changed);
       await s.send("Fetch.continueRequest", { requestId: paused }); await s.send("Fetch.disable");
@@ -94,7 +94,7 @@ await conflictCase("conflict-review-native", async f => {
   let lateResponse;
   const releaseLate = s.page.onEvent(event => { if (event.method === "Fetch.requestPaused") lateResponse = event.params.requestId; });
   try {
-    await s.send("Fetch.enable", { patterns: [{ urlPattern: "*/conflicts/*/resolve", requestStage: "Response" }] });
+    await s.send("Fetch.enable", { patterns: [{ urlPattern: f.url(`/_/api/conflicts/${late.id}/resolve?vault=globnotes`), requestStage: "Response" }] });
     await s.button("Save merge", ".conflicts-page"); await s.button("Save merge", "[role=dialog]"); await until(() => !!lateResponse, "late response after actual effects");
     await s.click('[title="Open sidebar"]'); await s.click('[aria-label="Settings"]'); await s.button("Account"); await s.button("Log out");
     // Exercise the production 60-second bound, without changing any budget or

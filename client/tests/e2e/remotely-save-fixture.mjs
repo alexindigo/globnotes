@@ -31,7 +31,8 @@ export async function remotelySaveCase(backend, mode, run) {
   {
     const label = `${backend}-${mode}`;
     const directory = `${parent}/remotely-save-native/${label}`, vault = `${directory}/vault`, state = `${vault}/.globnotes`;
-    await copyRepositorySources("remotely-save-plugin", `${state}/plugins/globnotes-remotely-save`);
+    await Deno.mkdir(state, { recursive: true });
+    await copyRepositorySources("remotely-save-plugin", `${directory}/.globnotes/plugins/globnotes-remotely-save`);
     let server, session, peer, codec, error, exportControl;
     const results = [], packets = [];
     const captures = backend === "webdav" && ["none", "rclone-base64"].includes(mode);
@@ -154,7 +155,7 @@ export async function remotelySaveCase(backend, mode, run) {
       await s.goto(server.baseUrl + "/_/login");
       await f.fill("#identity-login-name", login); await f.fill("#identity-login-password", adminPassword);
       await s.button("Continue", ".identity-login");
-      await s.poll("fetch('/_/api/auth-check').then(async r=>r.ok&&(await r.json()).capabilities?.canManageVault===true)");
+      await s.poll("fetch('/_/api/config?vault=globnotes').then(async r=>r.ok&&(await r.json()).capabilities?.canManageVault===true)");
       await f.open("Plugins");
       // Install copies exact shipped files; enablement and broad network consent
       // are explicit native gestures, with API read-back of the actual policy.

@@ -73,7 +73,7 @@ Deno.addSignalListener=(signal,listener)=>add(signal,signal==='SIGTERM'?()=>{}:l
 Deno.test("driver API: real HTTP CRUD and keys are write-only, revision-bound and instance-scoped", () =>
   withPluginFixture(async (f, scope) => {
     const marker = "http-key-canary-/+==";
-    await f.install("test-driver", { driver: driverDeclaration }, {
+    await f.installInstance("test-driver", { driver: driverDeclaration }, {
       "driver.js": minimalDriver,
     });
     const server = (await scope.acquire(() =>
@@ -279,7 +279,7 @@ Deno.test("driver API: changed held observations still reject the reviewed decis
 for (const settings of ["true", "false"]) {
   Deno.test(`driver API: ${settings === "true" ? "settings lock" : "read-only vault"} refuses every instance mutation`, async () => {
     const f = await pluginFixture();
-    await f.install("test-driver", { driver: driverDeclaration }, {
+    await f.installInstance("test-driver", { driver: driverDeclaration }, {
       "driver.js": minimalDriver,
     });
     const server = await bootServer({

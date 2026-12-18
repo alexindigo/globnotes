@@ -7,7 +7,7 @@ import { applicationServer } from "./http-origin.mjs";
 import { awaitPluginReady } from "./harness-helpers.mjs";
 import { PERMISSION_CASES, parseFixtureArguments } from "./native-fixture-cases.mjs";
 import { done, failed, pending, waitUntil } from "../../../tests/helpers/wait.ts";
-import { metadataBase, nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
+import { instancePlugins, metadataBase, nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
 import { storedScenario } from "../../../tests/helpers/fixture_scenarios.ts";
 import { assertEquals } from "@std/assert";
 import { bootServer, fixtureSignIn } from "../../../tests/helpers/boot.ts";
@@ -71,7 +71,7 @@ async function openAsAdmin(session, fixture) {
   }
   await session.button("Continue");
   await session.poll("!!document.querySelector('.toast-viewer')");
-  await session.poll("fetch('/_/api/auth-check').then(r=>r.json()).then(status=>status.capabilities?.canManageVault===true)");
+  await session.poll("fetch('/_/api/config?vault=globnotes').then(r=>r.json()).then(status=>status.capabilities?.canManageVault===true)");
 }
 
 async function fixture(name, { importParent = false, gateSaves = false, guardSaves = false } = {}) {
@@ -90,7 +90,7 @@ async function fixture(name, { importParent = false, gateSaves = false, guardSav
   const authority = `127.0.0.1:${receiver.addr.port}`;
   const extraReceiver = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, () => { extraTraffic++; return new Response("new unapproved scope"); });
   const extraAuthority = `127.0.0.1:${extraReceiver.addr.port}`;
-  const dir = `${state}/plugins/networked`; await Deno.mkdir(dir, { recursive: true });
+  const dir = `${instancePlugins(state)}/networked`; await Deno.mkdir(dir, { recursive: true });
   const manifest = { id: "networked", name: "Networked mixed plugin", version: "1.0.0", runtime: { server: "service.js", client: "browser.js" }, client: { entry: "custom-editor.js" },
     ...(guardSaves ? { hooks: ["pre-save"] } : {}),
     capabilities: { network: [authority], imports: [authority], read: [], write: [] },
@@ -108,10 +108,10 @@ async function fixture(name, { importParent = false, gateSaves = false, guardSav
     ctx.commands.register({id:'request-extra',label:'Request new scope',target:'server'},()=>ctx.permissions.requestAccess({kind:'network',hosts:['${extraAuthority}'],reason:'Read a newly discovered service'}));
     ctx.commands.register({id:'fetch-extra',label:'Fetch new scope',target:'server'},async()=>await(await fetch('http://${extraAuthority}/consumer')).text());
   }`);
-  const unrelated = `${state}/plugins/unrelated`; await Deno.mkdir(unrelated, { recursive: true });
+  const unrelated = `${instancePlugins(state)}/unrelated`; await Deno.mkdir(unrelated, { recursive: true });
   await Deno.writeTextFile(`${unrelated}/manifest.json`, JSON.stringify({ id: "unrelated", runtime: { server: "service.js" } }));
   await Deno.writeTextFile(`${unrelated}/service.js`, "const instance=crypto.randomUUID();export function activate(ctx){ctx.commands.register({id:'inspect',label:'Inspect unrelated',target:'server'},()=>({instance}));}");
-  const disabled = `${state}/plugins/disabled-editor`; await Deno.mkdir(disabled, { recursive: true });
+  const disabled = `${instancePlugins(state)}/disabled-editor`; await Deno.mkdir(disabled, { recursive: true });
   await Deno.writeTextFile(`${disabled}/manifest.json`, JSON.stringify({ id: "disabled-editor", name: "Disabled custom editor", client: { entry: "other-editor.js" }, runsInBrowser: false }));
   await Deno.writeTextFile(`${disabled}/other-editor.js`, "export default [];");
   await Deno.writeTextFile(`${state}/plugins.json`, JSON.stringify({ disabled: ["disabled-editor"] }));
@@ -204,7 +204,7 @@ async function removeAcrossReload(session = current.session) {
       scrollTop:pane.scrollTop,scrollHeight:pane.scrollHeight,clientHeight:pane.clientHeight};
   })()`;
   try {
-    await send("Fetch.enable", { patterns: [{ urlPattern: `${current.entryBase}/_/api/plugin-host`, requestStage: "Request" }] });
+    await send("Fetch.enable", { patterns: [{ urlPattern: `${current.entryBase}/_/api/plugin-host?vault=globnotes`, requestStage: "Request" }] });
     await master(session);
     assert((await invoke("networked", "fetch")).status === 200 && current.traffic() === 2, "on did not restore remembered requested approval");
     await waitUntil(() => held.length ? done() : pending(), { label: "browser catalogue request held during permission reload" });

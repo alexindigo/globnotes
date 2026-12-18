@@ -13,6 +13,7 @@ import {
 } from "../../shared/vault_urls.ts";
 import { identityTokenScope } from "../../shared/identity_token.ts";
 import { InstanceAuthority } from "../auth/authority.ts";
+import { AdmissionRefusal } from "../auth/admission_refusal.ts";
 import { deliveryJson, targetNotFound } from "../auth/http_policy.ts";
 import { createInstanceAuth } from "../auth/middleware.ts";
 import type { Principal } from "../auth/sessions.ts";
@@ -111,21 +112,51 @@ export function createVaultRoutes(options: {
     const level = authority.vaultVisibility(principal, entry.acl);
     return level === "none" ? null : level;
   }
+  async function vaultPrincipal(request: Request) {
+    if (instance.bootstrap.status().setupRequired) {
+      throw new AdmissionRefusal("setup_required");
+    }
+    const principal = await auth.principal(request);
+    if (principal.kind === "account" && principal.passwordChangeRequired) {
+      throw new AdmissionRefusal("password_change_required");
+    }
+    return principal;
+  }
   async function bind(
     request: Request,
     name: string,
+    options?: { receipt?: boolean },
+  ) {
+    return await bindPrincipal(
+      name,
+      await vaultPrincipal(request),
+      options,
+    );
+  }
+  async function bindQuery(
+    request: Request,
+    { required, receipt }: { required: boolean; receipt?: boolean },
+  ) {
+    if (!required && !new URL(request.url).searchParams.has("vault")) {
+      return null;
+    }
+    const principal = await vaultPrincipal(request);
+    const name = targetName(request, required);
+    return name ? bindPrincipal(name, principal, { receipt }) : null;
+  }
+  function bindPrincipal(
+    name: string,
+    principal: Principal,
     { receipt = false }: { receipt?: boolean } = {},
   ) {
     const admitted = snapshot();
     const entry = admitted.active.find(({ record }) => record.name === name);
     const bundle = entry && services.activeBundle(entry.record.id);
-    const principal = await auth.principal(request);
     if (!entry) throw targetNotFound();
     const { id } = entry.record;
     const current = snapshot();
     const currentEntry = current.active.find(({ record }) => record.id === id);
-    // A request never moves to another bundle or reinterprets a path under a
-    // layout published while it was authenticating.
+    // The request holds the exact registry entry and service from admission.
     if (
       currentEntry?.record !== entry.record ||
       current.layout.mode !== admitted.layout.mode ||
@@ -254,6 +285,7 @@ export function createVaultRoutes(options: {
     layout,
     targetName,
     bind,
+    bindQuery,
     list,
     create,
     status,
@@ -308,10 +340,7 @@ export function createVaultMcpEndpoint(
   return createMcpEndpoint({
     ...adapters,
     async target(request) {
-      const bound = await routes.bind(
-        request,
-        routes.targetName(request, true)!,
-      );
+      const bound = (await routes.bindQuery(request, { required: true }))!;
       return {
         vault: createMcpVault(bound.bundle),
         writable: () => bound.bundle.lifecycle.writable(),
@@ -323,17 +352,24 @@ export function createVaultMcpEndpoint(
 
 declare module "@pathfinder/pathfinder" {
   interface State {
+    vaultRoutes?: VaultRoutes;
+    vaultMcp?: McpEndpoint | null;
     vaultRequest?: VaultRequestContext;
   }
 }
 
 export function preparedRoutes(context?: Context): VaultRoutes | undefined {
-  return (context?.app as { vaultRoutes?: VaultRoutes } | undefined)
-    ?.vaultRoutes;
+  return context?.state?.vaultRoutes;
 }
 
 export function preparedMcp(context: Context): McpEndpoint | null {
-  return (context.app as { vaultMcp?: McpEndpoint | null }).vaultMcp ?? null;
+  return context.state.vaultMcp ?? null;
+}
+
+export function requireVaultRoutes(context?: Context): VaultRoutes {
+  const routes = preparedRoutes(context);
+  if (!routes) throw new Error("Request has no instance vault routes.");
+  return routes;
 }
 
 /** Used by discovered endpoints after middleware has bound the target. */

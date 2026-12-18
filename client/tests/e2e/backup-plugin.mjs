@@ -11,7 +11,7 @@ import { publishRecord, readRecord, waitForRecord } from "../../../tests/helpers
 import { copyRepositorySources } from "../../../tests/helpers/repository_sources.ts";
 import { repositoryBuild } from "../../../tests/helpers/completed_build.ts";
 import { finalizeNativeCase } from "./native-case-finalization.mjs";
-import { nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
+import { instancePlugins, nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
 import { storedScenario } from "../../../tests/helpers/fixture_scenarios.ts";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url)).replace(/\/$/, "");
@@ -156,7 +156,7 @@ if (options.controls) {
     ({ fixtureScenario: current.fixtureScenario } = await nativeFixtureInput(nativeAccountScenario()));
     if (seed) { await Deno.mkdir(`${current.state}/plugin-data/globnotes-backup`, { recursive: true }); await publishRecord(`${current.state}/plugin-data/globnotes-backup/settings.json`, JSON.stringify({ schemaVersion: 1, revision: 1, values: { backup: seed } })); }
     if (["recovery", "cleanup", "retarget"].includes(label)) {
-      const plugin = `${current.state}/plugins/globnotes-backup`; await copyRepositorySources("backup-plugin", plugin);
+      const plugin = `${instancePlugins(current.state)}/globnotes-backup`; await copyRepositorySources("backup-plugin", plugin);
       const file = `${plugin}/backup.js`, text = await Deno.readTextFile(file), target = label !== "retarget" ? "metadata = await writeRecord(fs, metadataPath, next, metadata, options);" : "const completed = [];";
       equal(text.split(target).length - 1, 1, "fault/barrier seam");
       if (label === "retarget") await publishRecord(`${plugin}/native-record-publication.ts`, await Deno.readFile(new URL("../../../tests/helpers/record_publication.ts", import.meta.url)), { createNew: true });
@@ -193,7 +193,7 @@ if (options.controls) {
       await session.button("Continue", ".identity-login");
     }
     await session.poll("location.pathname==='/Note' && !!document.querySelector('.toast-viewer')");
-    const proof = await session.evaluate("fetch('/_/api/auth-check').then(r=>r.json())");
+    const proof = await session.evaluate("fetch('/_/api/config?vault=globnotes').then(r=>r.json())");
     assert(proof.capabilities.canEdit && (label === "settings-lock" ? proof.principal.kind === "guest" && !proof.capabilities.canManageVault : proof.capabilities.canManageVault), "Wrong browser authority for backup fixture");
   }
   async function openSettingsFrame() {

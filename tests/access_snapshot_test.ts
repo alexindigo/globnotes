@@ -287,7 +287,10 @@ Deno.test("R06: first-account setup cannot publish after retirement during real 
       identity.signing.capture(),
       identity.acl.capture(),
     ], before);
-    assertEquals(identity.bootstrap.status(), { setupRequired: true });
+    assertEquals(identity.bootstrap.status(), {
+      setupRequired: true,
+      vaultTarget: true,
+    });
     assertEquals(lifecycle.epoch, epoch);
   }, { scenario: setupScenario() }));
 

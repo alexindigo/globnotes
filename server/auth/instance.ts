@@ -19,6 +19,7 @@ import { AccountProvisioning } from "./provisioning.ts";
 import { InstanceSessions, SessionRepository } from "./sessions.ts";
 import {
   IdentityBootstrap,
+  IdentityMigrationRequired,
   IdentityRecoveryError,
   legacyIdentityCheck,
   openIdentityTransaction,
@@ -29,6 +30,9 @@ import {
   assertOfflineRecovery,
 } from "./offline_recovery.ts";
 import { createIdentityComposition } from "./composition.ts";
+import { singleVaultPaths } from "../config/single_vault.ts";
+import type { InstanceConfig } from "../config/schema.ts";
+import { openVaultRegistry } from "../vaults/registry.ts";
 
 // Some failed releases leave evidence only in the original transaction (for
 // example, an unlinked journal or an unjournaled discard). Keep its exclusive
@@ -275,3 +279,99 @@ export async function openInstanceIdentity(
   }
 }
 export type InstanceIdentity = Awaited<ReturnType<typeof openInstanceIdentity>>;
+
+const pendingRegistryRecovery = new Map<string, () => Promise<void>>();
+
+/** The registry, signing repository and account directory share one exclusive
+ * instance owner. The live server receives stores, never recovery authority. */
+export async function openRegistryIdentity(
+  config: InstanceConfig,
+  transactionCheckpoint?: (phase: IdentityCheckpoint) => void,
+) {
+  const paths = singleVaultPaths(config);
+  const root = physicalStateRoot(paths.instancePath);
+  const legacy = legacyIdentityCheck(paths, config.metadata.path);
+  await pendingRegistryRecovery.get(root)?.();
+  const custody = createOwnershipScope();
+  const lockScope = createOwnershipScope();
+  custody.defer(async () => (await lockScope.releaseAll()).throwIfFailed());
+  try {
+    const lock = await lockScope.acquire(
+      () => acquireOfflineRecovery(paths.instancePath),
+      (value) => value.close(),
+    );
+    const { authority } = lock.value;
+    const recovery = assertOfflineRecovery(authority, paths.instancePath);
+    const lifetime = createOperationLease("live", [() => undefined], [
+      recovery,
+    ]);
+    custody.defer(lifetime.retire);
+    const accounts = new AccountRepository(paths.instancePath);
+    custody.defer(() => accounts.retireCredentials());
+    const signing = new SessionRepository(paths.instancePath);
+    if (
+      (!accounts.initialized || signing.capture().persistence.raw === null) &&
+      legacy()
+    ) throw new IdentityMigrationRequired();
+    const sessions = new InstanceSessions(
+      accounts,
+      signing,
+      serviceSettings(config).sessions,
+    );
+    const registry = openVaultRegistry({
+      config,
+      accounts,
+      signing,
+      authority,
+      transactionCheckpoint,
+      assertRecoveredIdentity(hasPersistedAcl) {
+        // Replay and orphan cleanup must finish before diagnosing a missing
+        // participant. Stop before interpreting any vault ACL against it.
+        const accountsAbsent = new BoundFileStore(
+          `${accounts.root}/accounts.json`,
+        ).capture().raw === null;
+        const signingAbsent = signing.capture().persistence.raw === null;
+        if (
+          accountsAbsent && !signingAbsent ||
+          accounts.initialized && signingAbsent ||
+          accountsAbsent && signingAbsent && hasPersistedAcl()
+        ) throw new IdentityRecoveryError();
+      },
+      retainIdentityRecovery(transaction, retire, lease) {
+        const retained = createOwnershipScope();
+        lockScope.transfer(lock, retained);
+        retained.defer(retire);
+        let closing: Promise<void> | undefined;
+        const resume = () => {
+          if (!closing) {
+            transaction.recoverAfterShutdown(authority, lease!);
+            transaction.close();
+            closing = retained.releaseAll().then((report) =>
+              report.throwIfFailed()
+            ).finally(() => {
+              if (pendingRegistryRecovery.get(root) === resume) {
+                pendingRegistryRecovery.delete(root);
+              }
+            });
+          }
+          return closing;
+        };
+        pendingRegistryRecovery.set(root, resume);
+      },
+    });
+    custody.defer(registry.close);
+    return Object.freeze({
+      registry,
+      accounts,
+      sessions,
+      legacy,
+      lifetime: lifetime.lease,
+      async close() {
+        (await custody.releaseAll()).throwIfFailed();
+      },
+    });
+  } catch (error) {
+    (await custody.releaseAll()).throwIfFailed(error);
+    throw error;
+  }
+}

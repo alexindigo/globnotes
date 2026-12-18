@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { directoryNames } from "./helpers/directory_names.ts";
-import { assertEquals, assertThrows } from "@std/assert";
+import { assertEquals } from "@std/assert";
 import {
-  ConfigError,
   envName,
   loadInstanceConfig,
   loadVaultConfig,
@@ -140,20 +139,19 @@ Deno.test("metadata namespace: metadata remains valid in supplied and standalone
     );
   }));
 
-Deno.test("metadata namespace: old instance spelling fails loudly at the single-vault launcher instead of acting as an alias", () =>
+Deno.test("metadata namespace: the launcher treats the single-underscore spelling as a vault, never as instance metadata", () =>
   fixture((root) => {
     const notes = `${root}/notes`;
     Deno.mkdirSync(notes);
-    assertThrows(
-      () =>
-        launchProjection({
-          GLOBNOTES_GLOBNOTES_PATH: notes,
-          GLOBNOTES_METADATA_PATH: `${root}/must-not-be-instance-state`,
-        }),
-      ConfigError,
-      "only the sole globnotes vault is supported",
-    );
+    const projection = launchProjection({
+      GLOBNOTES__VAULTS_BASEPATH: root,
+      GLOBNOTES_GLOBNOTES_PATH: notes,
+      GLOBNOTES_METADATA_PATH: `${root}/unavailable-metadata-vault`,
+    }, true);
+    assertEquals(projection.LAUNCH_INSTANCE_METADATA, `${root}/.globnotes`);
+    assertEquals(projection.LAUNCH_NOTES, notes);
     assertEquals(directoryNames(root), [
+      ".globnotes",
       "notes",
     ]);
   }));

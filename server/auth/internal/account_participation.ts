@@ -25,6 +25,20 @@ const setupPair = definePublicationPeerPair(
     account.credentials === access.credentials &&
     account.accountId === access.accountId,
 );
+const signingPair = definePublicationPeerPair(
+  (account: CreatorBinding, signing: CreatorBinding) =>
+    account.credentials === signing.credentials &&
+    account.accountId === signing.accountId,
+);
+const initialSigning = new WeakMap<object, CreatorBinding>();
+export const registerAccountOnlyParticipant = signingPair.left;
+export function registerInitialSigningParticipant(
+  participant: object,
+  binding: CreatorBinding,
+): void {
+  signingPair.right(participant, binding);
+  initialSigning.set(participant, Object.freeze({ ...binding }));
+}
 const grantPair = definePublicationPeerPair(
   (receiptedGrant: object, actualGrant: object) =>
     receiptedGrant === actualGrant,
@@ -35,6 +49,28 @@ const recoveryPair = definePublicationPeerPair(
   (expectedAcl: object, actualAcl: object) => expectedAcl === actualAcl,
 );
 export const registerRecoveredAccountParticipant = recoveryPair.left;
+const recoverySigningPair = definePublicationPeerPair(
+  (expectedSigning: object, actualSigning: object) =>
+    expectedSigning === actualSigning,
+);
+export const registerAccountRecoveredSigningPeer = recoverySigningPair.left;
+const recoveredSigningOwners = new WeakMap<object, object>();
+export function registerRecoveredSigningParticipant(
+  participant: object,
+  credentials: object,
+): void {
+  recoverySigningPair.right(participant, participant);
+  recoveredSigningOwners.set(participant, credentials);
+}
+
+export function assertRecoveredSigningOwner(
+  participant: object,
+  credentials: object,
+): void {
+  if (recoveredSigningOwners.get(participant) !== credentials) {
+    throw new IdentityStateError();
+  }
+}
 
 /** Only the actual ACL repository registers these domain facts, after native
  * participant preparation. Workflows cannot certify an arbitrary grant. */
@@ -91,12 +127,42 @@ export function assertSettledInitialAccountPair(
   acl: object,
   credentials: object,
   accountId: string,
+  signing?: object,
 ): void {
   const binding = accountAclParticipant(acl, credentials, accountId);
   const { members } = settledPublication(account);
   if (
     binding.kind !== "initial" || binding.account.passwordChangeRequired ||
-    members.length !== 2 || !members.includes(account) ||
+    members.length !== (signing ? 3 : 2) || !members.includes(account) ||
     !members.includes(acl)
   ) throw new IdentityStateError();
+  if (signing) {
+    assertInitialSigning(signing, credentials, binding.account, members);
+  }
+}
+
+function assertInitialSigning(
+  signing: object,
+  credentials: object,
+  creator: AccountIdentity,
+  members: readonly object[],
+): void {
+  const binding = initialSigning.get(signing);
+  if (
+    binding?.credentials !== credentials || binding.accountId !== creator.id ||
+    creator.passwordChangeRequired || !members.includes(signing)
+  ) throw new IdentityStateError();
+}
+
+export function assertSettledAccountOnlyPair(
+  account: object,
+  signing: object,
+  credentials: object,
+  creator: AccountIdentity,
+): void {
+  const { members } = settledPublication(account);
+  if (members.length !== 2 || !members.includes(account)) {
+    throw new IdentityStateError();
+  }
+  assertInitialSigning(signing, credentials, creator, members);
 }

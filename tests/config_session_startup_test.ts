@@ -14,7 +14,8 @@ for (const mode of ["edit", "setup", "view"] as const) {
       GLOBNOTES__SESSIONS_EXPIRYDAYS: "3",
     });
     try {
-      const response = await fetch(`${server.baseUrl}/_/api/config`);
+      const query = mode === "setup" ? "" : "?vault=globnotes";
+      const response = await fetch(`${server.baseUrl}/_/api/config${query}`);
       assertEquals(response.status, 200);
       const config = await response.json();
       assertEquals(config.setupRequired, mode === "setup");

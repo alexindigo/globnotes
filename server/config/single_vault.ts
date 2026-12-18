@@ -12,7 +12,10 @@ import { openSingleVaultBinding } from "./vault_binding.ts";
 
 /** Prepared injection only; the active runtime does not yet bind account ACLs. */
 export function singleVaultIdentity(
-  settings: ReturnType<typeof singleVaultSettings>,
+  settings: Pick<
+    ReturnType<typeof singleVaultPaths>,
+    "instancePath" | "statePath"
+  >,
   assertOwnership: () => void,
 ) {
   return openSingleVaultBinding(

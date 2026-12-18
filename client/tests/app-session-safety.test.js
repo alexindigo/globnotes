@@ -17,11 +17,15 @@ import ConfirmModal from "../components/ConfirmModal.vue";
 import SettingsModal from "../components/SettingsModal.vue";
 import { IDENTITY_APPLICATION } from "../identityApplication.js";
 import { reauthenticationRequest } from "../reauthentication.js";
-import { accountProjection, identityFixtureIO, scopedDraftKey } from "./helpers/account-projection.js";
+import { accountProjection, fixtureRegistry, identityFixtureIO, instanceProjection, scopedDraftKey } from "./helpers/account-projection.js";
 import { boundedMilestone as bounded } from "./helpers/bounded-milestone.js";
 
-const state = vi.hoisted(() => ({ router: null, http: null }));
-vi.mock("../router.js", () => ({ bindIdentityRouteSession: () => () => {}, default: {
+const state = vi.hoisted(() => ({ router: null, http: null, session: null, vaults: null }));
+vi.mock("../router.js", () => ({ bindIdentityRouteSession(session, vaults) {
+  state.session = session;
+  state.vaults = vaults;
+  return () => { state.session = state.vaults = null; };
+}, default: {
   get currentRoute() { return state.router.currentRoute; },
   get options() { return state.router.options; },
   push(...args) { return state.router.push(...args); },
@@ -97,7 +101,7 @@ async function mountApp({ projection = accountProjection(), path = "/NoteA", web
   ];
   if (webHistory) {
     const { createClientRouter } = await vi.importActual("../router.js");
-    state.router = createClientRouter({ history, routeTable: routes });
+    state.router = createClientRouter({ history, routeTable: routes, session: () => state.session, vaults: () => state.vaults });
   } else state.router = createRouter({ history, routes });
   await state.router.push(path);
   await state.router.isReady();
@@ -316,6 +320,12 @@ describe("real App/Note session integration", () => {
     state.http = async request => {
       const bearer = request.headers.get("Authorization");
       switch (`${request.method} ${request.url}`) {
+        case "get auth-check":
+          if (bearer === `Bearer ${restoredToken}`) return { data: instanceProjection(restored) };
+          if (!revoked && bearer === `Bearer ${accountToken}`) return { data: instanceProjection(original) };
+          configEntered.resolve();
+          return config.promise;
+        case "get vaults": return { data: fixtureRegistry(original) };
         case "get config":
           if (bearer === `Bearer ${restoredToken}`) return { data: restored };
           if (!revoked && bearer === `Bearer ${accountToken}`) return { data: original };
@@ -361,7 +371,7 @@ describe("real App/Note session integration", () => {
       await mountApp();
       const content = await editImmediately();
       const captured = { newPath: "NoteA", newContent: "immediate dirty marker\n", baseContent: "Seed\n" };
-      const write = token => ({ bearer: `Bearer ${token}`, body: captured, params: { file_refs: "none" } });
+      const write = token => ({ bearer: `Bearer ${token}`, body: captured, params: { file_refs: "none", vault: "globnotes" } });
       visibleButton("Save").click();
       await bounded(wireEntered.promise, "initial Note PATCH entered");
       expect(writes).toEqual([write(accountToken)]);
@@ -647,7 +657,7 @@ describe("real App permission prompt ownership", () => {
 
   it("mandatory setup keeps requests pending and a late request load cannot reopen after login teardown", async () => {
     const unconfigured = accountProjection({ guest: true, level: "none", setupRequired: true });
-    await mountApp({ projection: unconfigured, path: "/_/setup" });
+    await mountApp({ projection: unconfigured, path: "/_/setup", webHistory: true });
     const { view, catalog } = permissionFixture();
     expect(document.querySelector('#identity-setup-title')).not.toBeNull();
     expect(document.querySelector('#permission-request-title')).toBeNull();

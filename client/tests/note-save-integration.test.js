@@ -13,6 +13,7 @@ import { dispatchAction } from "../keybindings/dispatcher.js";
 import { TOPICS } from "../bus/index.js";
 import { getStoredToken, isCurrentTokenStored, storeToken } from "../tokenStorage.js";
 import { identityOwnerKey } from "../../shared/identity_session.ts";
+import { identityFixtureIO } from "./helpers/account-projection.js";
 
 const projection = {
   principal: { kind: "account", id: "alice", login: "alice" }, accountId: "alice",
@@ -21,6 +22,9 @@ const projection = {
   setupRequired: false, brand: {},
 };
 const draftKey = path => `globnotes:draft:identity:${encodeURIComponent(JSON.stringify(["", identityOwnerKey(projection)]))}:${encodeURIComponent(path)}`;
+const boundWrite = (...args) => [...args, undefined, expect.objectContaining({
+  target: { id: projection.vaultId, name: "globnotes", layout: { mode: "root", revision: 0 } },
+})];
 
 const holder = vi.hoisted(() => ({ router: null }));
 const deferredWys = vi.hoisted(() => ({ ready: false, content: "" }));
@@ -41,11 +45,10 @@ vi.mock("../router.js", () => ({ bindIdentityRouteSession: () => () => {}, defau
 vi.mock("primevue/usetoast", () => ({ useToast: () => toastConsumer }));
 vi.mock("../api.js", async importOriginal => ({
   ...await importOriginal(),
-  createIdentityApi: () => ({
+  createIdentityApi: () => identityFixtureIO({
     getConfig: (...args) => getConfig(...args),
-    read: async name => name === "plugin-host" ? { plugins: [] } : [{ path: "NoteA" }],
-    openPluginHostEvents: async () => () => {},
-    openVaultChanges: async () => () => {},
+    getPluginHostCatalog: async () => ({ plugins: [] }),
+    getNoteIndex: async () => [{ path: "NoteA" }],
   }),
   getDrivers: vi.fn(async () => ({revision:0,instances:[],plugins:[]})),
   getConflicts: vi.fn(async () => ({ revision: 0, total: 0, conflicts: [] })),
@@ -144,12 +147,12 @@ describe("foreground FIFO through the real Note", () => {
     expect(hasUnsavedWork()).toBe(mode !== "clean");
     if (mode === "typing") await clickSave();
     if (mode !== "clean") {
-      expect(pending[1].args).toEqual(["NoteA.conflict-copy", "NoteA.conflict-copy", "B", "none", "A"]);
+      expect(pending[1].args).toEqual(boundWrite("NoteA.conflict-copy", "NoteA.conflict-copy", "B", "none", "A"));
       expect(window.onbeforeunload).toBeTypeOf("function");
       await acknowledge(1, "NoteA.conflict-copy", "B");
       if (mode === "queued") {
         expect(hasUnsavedWork()).toBe(true);
-        expect(pending[2].args).toEqual(["NoteA.conflict-copy", "NoteA.conflict-copy", "C", "none", "B"]);
+        expect(pending[2].args).toEqual(boundWrite("NoteA.conflict-copy", "NoteA.conflict-copy", "C", "none", "B"));
         await acknowledge(2, "NoteA.conflict-copy", "C");
       }
       expect(hasUnsavedWork()).toBe(false); expect(window.onbeforeunload).toBeNull();
@@ -263,7 +266,7 @@ describe("foreground FIFO through the real Note", () => {
       expect(document.querySelector('[data-modal-top="true"]').textContent).not.toContain("obsolete.png");
       expect(prompt.emitted("confirm")).toBe(callbacks);
       [...document.querySelectorAll('[data-modal-top="true"] button')].find(el => el.textContent.includes("Move files with the note")).click(); await flushPromises();
-      expect(pending).toHaveLength(1); expect(pending[0].args).toEqual(["NoteA", "new-folder/NoteA", "new snapshot", "move", "Seed\n"]);
+      expect(pending).toHaveLength(1); expect(pending[0].args).toEqual(boundWrite("NoteA", "new-folder/NoteA", "new snapshot", "move", "Seed\n"));
     } finally { vi.useRealTimers(); }
   });
 
@@ -298,7 +301,7 @@ describe("foreground FIFO through the real Note", () => {
       modal.vm.$emit("confirm", "none", oldIdentity); modal.vm.$emit("cancel", oldIdentity); await flushPromises();
       expect(modal.props("promptIdentity")).toBe(currentIdentity); expect(document.querySelector('[data-modal-top="true"]').textContent).toContain("new.png"); expect(pending).toHaveLength(0);
       [...document.querySelectorAll('[data-modal-top="true"] button')].find(el => el.textContent.includes("Move files with the note")).click(); await flushPromises();
-      expect(pending).toHaveLength(1); expect(pending[0].args).toEqual(["NoteA", "new-folder/NoteA", "new snapshot", "move", "Seed\n"]);
+      expect(pending).toHaveLength(1); expect(pending[0].args).toEqual(boundWrite("NoteA", "new-folder/NoteA", "new snapshot", "move", "Seed\n"));
     } finally { vi.useRealTimers(); }
   });
 
@@ -337,7 +340,7 @@ describe("foreground FIFO through the real Note", () => {
     await content("B"); await clickSave();
     await content("C"); await clickSave(); await content("D");
     expect(pending).toHaveLength(1);
-    expect(pending[0].args).toEqual(["NoteA", "NoteA", "A", "none", "Seed\n"]);
+    expect(pending[0].args).toEqual(boundWrite("NoteA", "NoteA", "A", "none", "Seed\n"));
     await acknowledge(0, "NoteA", "A");
     expect(live()).toBe("D"); expect(pending).toHaveLength(2);
     expect(pending[1].args[2]).toBe("B");
@@ -400,7 +403,7 @@ describe("foreground FIFO through the real Note", () => {
     expect(createNote).toHaveBeenCalledTimes(1);
     await acknowledge(0, firstPath, "A");
     expect(createNote).toHaveBeenCalledTimes(1); expect(updateNote).toHaveBeenCalledTimes(1);
-    expect(pending[1].args).toEqual([firstPath, firstPath, "B", "none", "A"]);
+    expect(pending[1].args).toEqual(boundWrite(firstPath, firstPath, "B", "none", "A"));
     expect(live()).toBe("B");
   });
 
@@ -419,10 +422,10 @@ describe("foreground FIFO through the real Note", () => {
     await content("B"); await clickSave();
     await wrapper.find('input[placeholder="Title"]').setValue("NoteA"); await content("C"); await applyRename("Title");
     await acknowledge(0, "Q", "A");
-    expect(pending[1].args).toEqual(["Q", "Q", "B", "none", "A"]);
+    expect(pending[1].args).toEqual(boundWrite("Q", "Q", "B", "none", "A"));
     expect(wrapper.find('input[placeholder="Title"]').element.value).toBe("NoteA");
     await acknowledge(1, "Q", "B");
-    expect(pending[2].args).toEqual(["Q", "NoteA", "C", "none", "B"]);
+    expect(pending[2].args).toEqual(boundWrite("Q", "NoteA", "C", "none", "B"));
     expect(live()).toBe("C");
   });
 
@@ -447,7 +450,7 @@ describe("foreground FIFO through the real Note", () => {
     preview.resolve([{ url: "image.png", kind: "image" }]); await flushPromises();
     const choice = [...document.querySelectorAll('[data-modal-top="true"] button')].find(el => el.textContent.includes("Move files with the note"));
     choice.click(); await flushPromises();
-    expect(pending).toHaveLength(1); expect(pending[0].args).toEqual(["NoteA", "folder/NoteA", "A", "move", "Seed\n"]);
+    expect(pending).toHaveLength(1); expect(pending[0].args).toEqual(boundWrite("NoteA", "folder/NoteA", "A", "move", "Seed\n"));
   });
 
   it("Escape cancels attachment preparation, retains B, and settles without a write", async () => {
@@ -480,7 +483,7 @@ describe("foreground FIFO through the real Note", () => {
       expect(getStoredToken()).toBe("auth-token");
       expect(isCurrentTokenStored()).toBe(persist);
       await clickSave();
-      expect(pending[0].args).toEqual(["token", "token", "token note work", "none", "Seed\n"]);
+      expect(pending[0].args).toEqual(boundWrite("token", "token", "token note work", "none", "Seed\n"));
       await acknowledge(0, "token", "token note work");
       expect(live()).toBe("token note work");
       expect((persist ? localStorage : sessionStorage).getItem(draftKey("token"))).toBeNull();

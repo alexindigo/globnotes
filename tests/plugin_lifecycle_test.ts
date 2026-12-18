@@ -732,7 +732,7 @@ Deno.test("lifecycle: causal chain beyond the limit is rejected visibly", async 
 Deno.test("lifecycle: wire envelope over HTTP carries structured codes; rewrite catch-all keeps them", async () => {
   const fixture = await pluginFixture();
   try {
-    await fixture.install("guard", {
+    await fixture.installInstance("guard", {
       runtime: { server: "service.js" },
       hooks: ["pre-save", "pre-rewrite-refs"],
     }, {

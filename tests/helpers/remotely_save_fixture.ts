@@ -12,7 +12,8 @@ import { copyRepositorySources } from "./repository_sources.ts";
 export async function remotelySaveServerFixture(authorities: string[]) {
   const { value, close } = await preparePluginFixture(
     async (fixture, scope) => {
-      const directory = `${fixture.statePath}/plugins/globnotes-remotely-save`;
+      const directory =
+        `${fixture.metadataBase}/_/plugins/globnotes-remotely-save`;
       const { value: declaration } = await fixture.admit(async () => {
         await copyRepositorySources("remotely-save-plugin", directory);
         return JSON.parse(

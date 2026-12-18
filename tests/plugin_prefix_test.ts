@@ -15,7 +15,7 @@ import { done, pending, waitUntil } from "./helpers/wait.ts";
 Deno.test("prefix: segment boundaries, retained queries and protected plugin routes", async () => {
   const fixture = await pluginFixture();
   try {
-    await fixture.install("ep", {}, {
+    await fixture.installInstance("ep", {}, {
       "endpoints/item/#name/get.js":
         `export default (req) => ({ name: req.params.name, query: req.query });`,
     });

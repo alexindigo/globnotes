@@ -8,7 +8,9 @@ import { createNativeTotpClock } from "../client/tests/e2e/native-totp-fixture.m
 
 for (const configured of [false, true]) {
   Deno.test(`account cutover: ${configured ? "configured first account signs in without setup" : "fresh install submits single-screen setup and opens notes"}`, () =>
-    withFixtureDirectory(async (vault, scope) => {
+    withFixtureDirectory(async (root, scope) => {
+      const vault = `${root}/globnotes`;
+      await Deno.mkdir(vault);
       const password = "first-password";
       const login = "first-owner";
       await Deno.writeTextFile(
@@ -17,7 +19,7 @@ for (const configured of [false, true]) {
       );
       const server = (await scope.acquire(() =>
         bootServer({
-          GLOBNOTES__VAULTS_BASEPATH: vault,
+          GLOBNOTES__VAULTS_BASEPATH: root,
           GLOBNOTES_GLOBNOTES_PATH: vault,
           ...(configured
             ? {
@@ -38,6 +40,7 @@ for (const configured of [false, true]) {
       const setup = await api("setup");
       assertEquals([setup.status, await setup.json()], [200, {
         setupRequired: !configured,
+        vaultTarget: true,
       }]);
       const setupRequest = {
         username: login,
@@ -58,7 +61,7 @@ for (const configured of [false, true]) {
       assertEquals(started.status, 200, JSON.stringify(reply));
       assert(typeof reply.access_token === "string");
       const headers = { Authorization: `Bearer ${reply.access_token}` };
-      const status = await api("auth-check", { headers });
+      const status = await api("auth-check?vault=globnotes", { headers });
       const statusBody = await status.json();
       assertEquals([
         status.status,
@@ -119,17 +122,19 @@ for (const configured of [false, true]) {
         );
       }
       const anonymous = await api("notes/Probe");
-      assertEquals(anonymous.status, configured ? 403 : 200);
+      assertEquals(anonymous.status, configured ? 404 : 200);
       await anonymous.body?.cancel();
       if (configured) {
         const file = await fetch(`${server.baseUrl}/Probe.md`);
-        assertEquals([file.status, await file.json()], [403, {
-          code: "operation_not_permitted",
-          detail: "This account cannot perform that operation.",
+        assertEquals([file.status, await file.json()], [404, {
+          detail: "Not Found",
         }]);
       }
       const stillSetup = await api("setup");
-      assertEquals(await stillSetup.json(), { setupRequired: false });
+      assertEquals(await stillSetup.json(), {
+        setupRequired: false,
+        vaultTarget: true,
+      });
     }));
 }
 
@@ -142,14 +147,16 @@ for (
   ] as const
 ) {
   Deno.test(`account cutover: one current authenticator and independent Access (${peerAccess})`, () =>
-    withFixtureDirectory(async (vault, scope) => {
+    withFixtureDirectory(async (root, scope) => {
+      const vault = `${root}/globnotes`;
+      await Deno.mkdir(vault);
       const login = "alice", password = "candidate-password";
       const clock = (await scope.acquire(() =>
         createNativeTotpClock(vault), (clock) =>
         clock.close())).value;
       const server = (await scope.acquire(() =>
         bootServer({
-          GLOBNOTES__VAULTS_BASEPATH: vault,
+          GLOBNOTES__VAULTS_BASEPATH: root,
           GLOBNOTES_GLOBNOTES_PATH: vault,
           fixtureScenario: accountScenario({
             vaultId: createUuid(),
@@ -192,7 +199,7 @@ for (
         retired.body.secret,
         current.body.secret,
       ]);
-      const accountFile = `${vault}/.globnotes/accounts.json`;
+      const accountFile = `${root}/.globnotes/accounts.json`;
       const bytes = await Deno.readTextFile(accountFile);
       if (peerAccess !== "none") {
         const editor = peerAccess === "same-account-save"

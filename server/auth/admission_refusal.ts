@@ -5,6 +5,7 @@ const refusals = {
   credentials_refused: [401, "Invalid authentication credentials."],
   operation_not_permitted: [403, "This account cannot perform that operation."],
   setup_required: [503, "setup_required"],
+  password_change_required: [403, "password_change_required"],
   mutation_authority_required: [
     401,
     "API mutation request authority is required.",

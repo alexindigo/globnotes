@@ -36,6 +36,21 @@ function unavailable(error: unknown): boolean {
     error instanceof Deno.errors.PermissionDenied;
 }
 
+export function isReadableDirectory(directory: string): boolean {
+  const resolved = path.resolve(directory);
+  try {
+    // Inspecting the directory entry alone does not require search permission.
+    if (!Deno.statSync(`${resolved}/.`).isDirectory) return false;
+    Deno.openSync(resolved, { read: true }).close();
+    return true;
+  } catch (error) {
+    if (unavailable(error) || error instanceof Deno.errors.NotADirectory) {
+      return false;
+    }
+    throw error;
+  }
+}
+
 function directoryIdentity(binding: PathBinding | null): RootIdentity {
   if (!binding || binding.crossedMissing) return null;
   return binding.nodes.find((node) => node.location === binding.target)
@@ -72,16 +87,7 @@ export function observeRoot(configured: string, inactive = false) {
   }
   const canonical = binding.target;
   const identity = directoryIdentity(binding);
-  let readable = false;
-  if (identity) {
-    try {
-      Deno.statSync(`${canonical}/.`);
-      Deno.openSync(canonical, { read: true }).close();
-      readable = true;
-    } catch (error) {
-      if (!unavailable(error)) throw error;
-    }
-  }
+  const readable = identity !== null && isReadableDirectory(canonical);
   return { configured, canonical, readable, binding, identity };
 }
 

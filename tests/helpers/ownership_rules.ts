@@ -169,6 +169,7 @@ export const PUBLICATION_OWNERSHIP: OwnershipRules = {
       "server/auth/acl.ts",
       "server/auth/accounts.ts",
       "server/auth/internal/account_credentials.ts",
+      "server/auth/sessions.ts",
     ],
     [PUBLICATION_OWNER]: [
       "server/vaults/creation.ts",

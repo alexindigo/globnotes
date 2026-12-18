@@ -364,6 +364,7 @@ class VaultCleanupError extends AggregateError {}
 type OwnedVaultServices = {
   bundle: VaultServices;
   drain: VaultServices["close"];
+  unobserve?: () => void;
   retirement?: Promise<void>;
 };
 
@@ -379,6 +380,7 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
   pathPrefix?(vault: string): string;
   readonly index?: Partial<IndexerAdapters>;
   readonly pluginSources?: ReadonlyMap<string, PluginSourceProducer>;
+  onAccessChanged?(): void;
 }) {
   const {
     config,
@@ -552,6 +554,7 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
         return;
       }
       owned.retirement = job;
+      owned.unobserve?.();
       await owned.drain();
     }
   }
@@ -565,12 +568,20 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
     }),
     open,
     async activate(id: string) {
-      const bundle = bundles.get(id)?.bundle;
-      if (!bundle || closing || retiring.has(id)) {
+      const owned = bundles.get(id);
+      if (!owned || closing || retiring.has(id)) {
         throw new Error("Vault stores are not open");
       }
+      const { bundle } = owned;
       try {
         bundle.activate();
+        if (!owned.unobserve && options.onAccessChanged) {
+          owned.unobserve = bundle.identity.vault.acl.subscribe(() => {
+            options.onAccessChanged!();
+            return undefined;
+          });
+          options.onAccessChanged();
+        }
         return bundle;
       } catch (error) {
         failures.set(id, "activation_failed");

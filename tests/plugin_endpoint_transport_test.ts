@@ -426,7 +426,7 @@ async function endpointFixture(prefix = "", invalid?: "grammar" | "shape") {
         "endpoints/exact/get.js":
           "export default()=>('x'.repeat(16*1024*1024-2))",
       };
-      await fixture.install(
+      await fixture.installInstance(
         "transport",
         {
           runtime: { server: "service.js" },
@@ -451,7 +451,7 @@ async function endpointFixture(prefix = "", invalid?: "grammar" | "shape") {
           }
           : common,
       );
-      await fixture.install("transport-unrelated", {
+      await fixture.installInstance("transport-unrelated", {
         runtime: { server: "service.js" },
       }, {
         "service.js":

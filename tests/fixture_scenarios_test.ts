@@ -287,7 +287,9 @@ Deno.test("fixture scenarios: boot captures account input and preserves public w
       await Deno.readTextFile(acl),
       replacement,
     );
-    const current = await fetch(`${reopened.baseUrl}/_/api/config`);
+    const current = await fetch(
+      `${reopened.baseUrl}/_/api/config?vault=globnotes`,
+    );
     const { capabilities } = await current.json();
     assertEquals([current.status, capabilities.canRead, capabilities.canEdit], [
       200,

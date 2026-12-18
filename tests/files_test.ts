@@ -294,7 +294,11 @@ Deno.test("files: upload", async (t) => {
     await t.step("basic upload", async () => {
       const res = await upload("pic.png", "x");
       assertEquals(res.status, 200);
-      assertEquals(await res.json(), { filename: "pic.png", url: "pic.png" });
+      assertEquals(await res.json(), {
+        filename: "pic.png",
+        url: "/pic.png",
+        markdownUrl: "/pic.png",
+      });
       assertEquals(
         await Deno.readTextFile(path.join(server.vault, "pic.png")),
         "x",
@@ -309,7 +313,7 @@ Deno.test("files: upload", async (t) => {
         /^pic_\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z\.png$/.test(body.filename),
         `unexpected deduped name: ${body.filename}`,
       );
-      assertEquals(body.url, encodeURIComponent(body.filename));
+      assertEquals(body.url, "/" + encodeURIComponent(body.filename));
     });
 
     await t.step("upload into subdirectory", async () => {
@@ -410,14 +414,13 @@ Deno.test("files: catch-all routing", async (t) => {
     });
 
     await t.step(
-      "unknown underscore root serves index (Python parity)",
+      "unknown underscore root stays reserved for document requests",
       async () => {
-        // Python: segments[0] != "_" → falls through to serve_index.
         const res = await fetch(`${server.baseUrl}/_unknown`, {
           headers: { accept: "text/html" },
         });
-        assertEquals(res.status, 200);
-        assertStringIncludes(await res.text(), "INDEX");
+        assertEquals(res.status, 404);
+        assertEquals(await res.json(), { detail: "Not Found" });
       },
     );
 
@@ -462,7 +465,7 @@ Deno.test("files: catch-all requires auth for vault files", async () => {
   try {
     await Deno.writeFile(path.join(vault, "img.png"), PNG);
     const unauthed = await fetch(`${server.baseUrl}/img.png`);
-    assertEquals(unauthed.status, 403);
+    assertEquals(unauthed.status, 404);
     await unauthed.body?.cancel();
 
     const login = await fetch(`${server.baseUrl}/_/api/token`, {

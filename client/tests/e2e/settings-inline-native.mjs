@@ -61,7 +61,7 @@ export async function exerciseInlineSettings({ session, server, vault, state, di
   await session.button("Branding");
   await replace("#brand-name", "Native inline brand");
   await session.button("Save branding", "[data-branding-settings]");
-  await session.poll("fetch('/_/api/config').then(r=>r.json()).then(c=>c.brand.name==='Native inline brand')");
+  await session.poll("fetch('/_/api/config?vault=globnotes').then(r=>r.json()).then(c=>c.brand.name==='Native inline brand')");
   const config = parseToml(await Deno.readTextFile(`${state}/config.toml`));
   assert(config.brand.name === "Native inline brand", "Inline branding did not reach persisted config");
   await session.button("Reset branding…", "[data-branding-settings]");

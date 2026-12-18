@@ -43,4 +43,41 @@ describe("vault selection", () => {
     await owner.dispose();
     expect(aBefore.current()).toBe(false);
   });
+
+  it("keeps the original vault transport through same-account reauthentication and retires it on departure", async () => {
+    let generation = 0, accountId = "alice";
+    const canRead = { canRead: true };
+    const owner = createVaultState({
+      io: {
+        getVaults: () => listing([member("A", "first"), member("B", "second")], "named", 1),
+        bindVault: target => ({
+          getConfig: () => ({ principal: { kind: "account" }, accountId, vaultId: target.id, capabilities: canRead }),
+        }),
+      },
+      captureCredential() {
+        const captured = generation;
+        return () => captured === generation;
+      },
+    });
+    const commit = async path => {
+      expect((await owner.prepare(path, { departureSettled: true })).commit()).toBe(true);
+    };
+    await commit("/first/Note");
+    const original = owner.transportScope(), live = owner.currentScope();
+    generation++;
+    expect(live.current()).toBe(false);
+    await commit("/first/Note#source:L2");
+    expect(original.current()).toBe(true);
+    expect(live.current()).toBe(false);
+
+    accountId = "bob";
+    generation++;
+    await commit("/first/Note");
+    expect(original.current()).toBe(false);
+    const replacement = owner.transportScope();
+    await commit("/second/Note");
+    await commit("/first/Note");
+    expect(replacement.current()).toBe(false);
+    await owner.dispose();
+  });
 });

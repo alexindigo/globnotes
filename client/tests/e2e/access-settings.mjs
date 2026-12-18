@@ -1,3 +1,4 @@
+import { instancePlugins } from "./config-fixture.mjs";
 // Native account/ACL equivalents of the retained Access fixture matrix.
 // Labels remain stable for suite admission; removed v2 modes are not restored.
 import { bootExtraAccessFixture as nativeAccountFixture, fixtureTotpSecret as totpSecretFromRawKey } from './access-lock-controls-native.mjs';
@@ -81,7 +82,7 @@ async function geometry(label, currentAuthenticator) {
 }
 async function plugin({state,vault}) {
   await Deno.writeTextFile(`${vault}/Background.md`,'Independent observer seed.\n');
-  const root=`${state}/plugins/access-workflow`;await Deno.mkdir(root,{recursive:true});
+  const root=`${instancePlugins(state)}/access-workflow`;await Deno.mkdir(root,{recursive:true});
   await Deno.writeTextFile(`${state}/plugins.json`,JSON.stringify({enabled:['access-workflow'],autoEnable:false}));
   await Deno.writeTextFile(`${root}/manifest.json`,JSON.stringify({id:'access-workflow',capabilities:{network:['127.0.0.1:9','127.0.0.1:10'],imports:false},runtime:{server:'service.js'},hooks:['on-save'],settings:[{id:'preferences',label:'Access workflow settings',renderer:{kind:'declarative-v1',version:1},fields:[{key:'message',label:'Message',type:'text',default:'retained consumer'},{key:'limit',label:'Limit',type:'number',default:5}]}]}));
   await Deno.writeTextFile(`${root}/service.js`,"const owner=crypto.randomUUID();export function activate(ctx){ctx.hooks.on('on-save',async fact=>{const data=await ctx.data.load();await ctx.data.save({count:(data.values.count??0)+1,content:fact.after?.content,message:(await ctx.settings.read()).values.preferences.message},data.revision);});ctx.commands.register({id:'report',label:'Report',target:'server'},async()=>({owner,...(await ctx.data.load()).values}));ctx.commands.register({id:'request',label:'Request',target:'server'},async()=>{const view=await ctx.permissions.status();return ctx.permissions.requestAccess({kind:'network',hosts:['127.0.0.1:10'],reason:'Native locked request fixture'},{source:view.source});});}");
@@ -105,7 +106,7 @@ try{
       await f.fill('#setup-login','first-owner');await f.fill('#setup-password','first-password');await s.click(`input[name=identity-everybody][value=${level}]`);await s.button('Finish setup');
       await s.poll("location.pathname.endsWith('/')&&!document.querySelector('#identity-setup-title')");
       await f.readToken();
-      const status = (await f.api('auth-check')).body;
+      const status = (await f.api('config?vault=globnotes')).body;
       assert((await f.api('access','PUT',{},null)).status===403,'Guest cannot administer the newly initialized vault');
       assert(status.principal.login==='first-owner'&&status.capabilities.canManageVault,'Setup hands off actual initial Admin');
       const read=await f.api('notes/Seed','GET',undefined,null);assert(read.status===200,'Public setup grants selected View/Edit');
@@ -216,7 +217,7 @@ try{
       try {
         await guest.goto(f.url('/Seed'));
         await guest.poll("document.querySelector('.toast-viewer')?.textContent.includes('Native seed.')");
-        const status = await guest.evaluate("fetch('/_/api/auth-check').then(r=>r.json())");
+        const status = await guest.evaluate("fetch('/_/api/config?vault=globnotes').then(r=>r.json())");
         assert(status.principal.kind === 'guest' && status.capabilities.canEdit && !status.capabilities.canManageVault, 'Independent unsigned browser is Guest Edit, never Admin');
         const denied = await f.api(route, 'PUT', { values: { message: 'guest overwrite', limit: 5 }, revision: seeded.body.revision }, null);
         assert(denied.status === 403, `Guest settings write was not forbidden: ${denied.status}`);
@@ -241,7 +242,7 @@ try{
       await f.select('#access-everybody','view');await f.commitAccess(()=>s.button('Save access'));
       await s.poll("document.querySelector('#access-everybody')?.value===JSON.stringify('view') && ![...document.querySelectorAll('[data-settings-content] button')].some(b=>b.textContent.trim()==='Save access')");
       assert((await f.adminApi('access')).body.everybody === 'view', 'Ordinary sibling ACL change persisted');
-      assert((await f.api('auth-check')).body.capabilities.canManageVault,'Server-set Admin retained');
+      assert((await f.api('config?vault=globnotes')).body.capabilities.canManageVault,'Server-set Admin retained');
       const text = 'Server-set Admin credential rejection retains this editor';
       await f.edit(text);await s.button('Save','.content-column');
       await waitUntil(async()=>await Deno.readTextFile(`${f.vault}/Seed.md`)===text?done():pending(),{label:'Credential-proof fixture saves exact note',intervalMs:50});
@@ -290,7 +291,7 @@ try{
         assert((await report()).body.result.owner===owner,'Browser ACL changes keep independent service owner');
         const restarted=await f.server.restart(); assert(restarted.oldPid!==restarted.newPid, 'Owned backend replaced');
         assert((await f.api('access')).body.everybody==='view','ACL survives restart');
-        assert(await peer.evaluate("fetch('/_/api/config').then(r=>r.json()).then(c=>c.principal.login==='native-owner'&&c.capabilities.canManageVault)"), 'Peer account remains admitted by restarted backend');consumers={peerPolicy:true,guestForbidden:true,sameBackgroundOwner:true,restartPersistence:true};
+        assert(await peer.evaluate("fetch('/_/api/config?vault=globnotes').then(r=>r.json()).then(c=>c.principal.login==='native-owner'&&c.capabilities.canManageVault)"), 'Peer account remains admitted by restarted backend');consumers={peerPolicy:true,guestForbidden:true,sameBackgroundOwner:true,restartPersistence:true};
         assert((await report()).body.result.owner !== owner, 'New backend has a new service owner');
         await retainsPeer('restarted');
         assert(peer.errors.length === 0, 'Peer page exception');
@@ -306,18 +307,18 @@ try{
       if (label === 'protected-public-explicit-unlocked') await f.select('#access-everybody','edit');
       await f.select(`#access-${id}`,label==='protected-public-explicit-unlocked'?'none':'edit');await s.button('Save access');
       await s.poll("document.querySelector('[data-modal-top=true]')?.textContent.includes('Save Changes')");await s.button(cancelled?'Cancel':'Save','[data-modal-top=true]');
-      if(cancelled){await retained(text,true);assert((await f.api('auth-check')).body.capabilities.canManageVault,'Cancelled departure retains Admin');assert(await Deno.readTextFile(`${f.vault}/Seed.md`)==='Native seed.\n','Cancelled departure has no disk write');consumers={cancelKeepsIdentityAndText:true,noDiskEffect:true};}
+      if(cancelled){await retained(text,true);assert((await f.api('config?vault=globnotes')).body.capabilities.canManageVault,'Cancelled departure retains Admin');assert(await Deno.readTextFile(`${f.vault}/Seed.md`)==='Native seed.\n','Cancelled departure has no disk write');consumers={cancelKeepsIdentityAndText:true,noDiskEffect:true};}
        else{await s.poll("document.querySelector('[data-modal-top=true]')?.textContent.includes('Remove your Admin access?')");await f.commitAccess(()=>s.button(label==='protected-public-explicit-unlocked'?'Change my access to No access':'Change my access to Edit','[data-modal-top=true]'));
         await s.poll("!document.querySelector('[data-modal-top=true]')?.textContent.includes('Remove your Admin access?')");assert(await Deno.readTextFile(`${f.vault}/Seed.md`)===text,'Departure Save reaches actual disk before demotion');
         const status=await f.api('auth-check','GET',undefined,old);assert(status.status===200&&!status.body.capabilities.canManageVault,'Same JWT survives ACL self-demotion without Admin');
         if (label === 'protected-public-explicit-unlocked') {
-          const guest = await f.api('auth-check','GET',undefined,null);
+          const guest = await f.api('config?vault=globnotes','GET',undefined,null);
           assert(guest.body.principal.kind==='guest' && guest.body.capabilities.canEdit && !guest.body.capabilities.canManageVault, 'Guest Edit, not Admin');
           const content='Guest still writes after access update\n';
           assert((await f.api('notes','POST',{path:'GuestAfterAccess',content},null)).status===200 && await Deno.readTextFile(`${f.vault}/GuestAfterAccess.md`)===content, 'Guest write reached disk');
           assert((await f.api('access','PUT',{},null)).status===403,'Guest cannot manage access');
         }
-        assert((await f.api('access','GET',undefined,old)).status===403,'Demoted user gets no ACL');
+        assert((await f.api('access','GET',undefined,old)).status===(label==='protected-public-explicit-unlocked'?404:403),'Demoted user gets no ACL');
         assert((await f.api('account','GET',undefined,old)).status===200,'Own account remains reachable');consumers={saveBeforeDemotion:true,ordinaryForbidden:true,ownAccountReachable:true};}
     }
     await f.capture('accepted-state');assert(!s.errors.length,'No native page exceptions');await Deno.writeTextFile(`${directory}/consumers.json`,JSON.stringify({name:label,...consumers,pageErrors:s.errors},null,2));

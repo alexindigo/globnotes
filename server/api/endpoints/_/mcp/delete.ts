@@ -9,16 +9,13 @@ import {
   HttpError,
   type PathfinderRequest,
 } from "@pathfinder/pathfinder";
-import { state } from "@server/state.ts";
-import { preparedMcp, preparedRoutes } from "@server/vaults/routes.ts";
+import { preparedMcp } from "@server/vaults/routes.ts";
 
 export default function (
   request: PathfinderRequest,
-  context?: Context,
+  context: Context,
 ): Response {
-  const mcp = context && preparedRoutes(context)
-    ? preparedMcp(context)
-    : state.mcp;
+  const mcp = preparedMcp(context);
   if (!mcp) throw new HttpError(404, "Not Found");
   return mcp.notAllowed(request._raw);
 }

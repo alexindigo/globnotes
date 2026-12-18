@@ -26,6 +26,7 @@ import { initState } from "../server/state.ts";
 import { Fts5Indexer } from "../server/search/fts5.ts";
 import { bootServer } from "./helpers/boot.ts";
 import { testEnvironment } from "./helpers/environment.ts";
+import { installedSource } from "../server/plugins/installed_source.ts";
 
 function writePlugin(
   vault: string,
@@ -421,25 +422,33 @@ Deno.test("plugins: listPlugins flags dual-mode plugins", async () => {
 });
 
 Deno.test("plugins: client module endpoint serves fresh from disk", async () => {
-  const vault = await Deno.makeTempDir();
+  const root = await Deno.makeTempDir();
+  const vault = path.join(root, "notes");
   try {
+    await Deno.mkdir(vault);
     const clientFile = path.join(
-      vault,
+      root,
       ".globnotes",
       "plugins",
       "dualplug",
       "client.js",
     );
-    writePlugin(vault, "dualplug", "");
+    writePlugin(root, "dualplug", "");
     Deno.writeTextFileSync(clientFile, "export default [];");
-    writePlugin(vault, "plainplug", "");
+    writePlugin(root, "plainplug", "");
 
     const server = await bootServer({
       fixtureScenario: publicScenario(),
+      GLOBNOTES__VAULTS_BASEPATH: root,
       GLOBNOTES_GLOBNOTES_PATH: vault,
     });
     try {
-      const url = `${server.baseUrl}/_/plugins/dualplug/client.js`;
+      const asset = (id: string) =>
+        `${server.baseUrl}/_/plugins/${id}/client.js?v=${
+          installedSource(path.join(root, ".globnotes", "plugins", id))
+            .fingerprint
+        }`;
+      const url = asset("dualplug");
       const res = await fetch(url);
       assertEquals(res.status, 200);
       assertEquals(
@@ -449,8 +458,11 @@ Deno.test("plugins: client module endpoint serves fresh from disk", async () => 
       assertEquals(await res.text(), "export default [];");
       // Fresh from disk: an edit shows without a restart.
       Deno.writeTextFileSync(clientFile, "export default [1];");
-      const res2 = await fetch(url);
+      const res2 = await fetch(asset("dualplug"));
       assertEquals(await res2.text(), "export default [1];");
+      const retired = await fetch(url);
+      assertEquals(retired.status, 404);
+      await retired.body?.cancel();
       // Unknown id and single-mode plugin are 404s.
       assertEquals(
         (await fetch(`${server.baseUrl}/_/plugins/unknown/client.js`)).status,
@@ -458,7 +470,7 @@ Deno.test("plugins: client module endpoint serves fresh from disk", async () => 
       );
       assertEquals(
         (
-          await fetch(`${server.baseUrl}/_/plugins/plainplug/client.js`)
+          await fetch(asset("plainplug"))
         ).status,
         404,
       );
@@ -466,34 +478,40 @@ Deno.test("plugins: client module endpoint serves fresh from disk", async () => 
       await server.close();
     }
   } finally {
-    await Deno.remove(vault, { recursive: true });
+    await Deno.remove(root, { recursive: true });
   }
 });
 
 Deno.test("plugins: app.js endpoint serves the browser runtime entry for enabled plugins", async () => {
-  const vault = await Deno.makeTempDir();
+  const root = await Deno.makeTempDir();
+  const vault = path.join(root, "notes");
   try {
-    writePlugin(vault, "appmod", "", {
+    await Deno.mkdir(vault);
+    writePlugin(root, "appmod", "", {
       runtime: { client: "application.js" },
     });
     Deno.writeTextFileSync(
-      path.join(vault, ".globnotes", "plugins", "appmod", "application.js"),
+      path.join(root, ".globnotes", "plugins", "appmod", "application.js"),
       "export function activate() {}",
     );
-    writePlugin(vault, "noapp", "");
+    writePlugin(root, "noapp", "");
 
     const server = await bootServer({
       fixtureScenario: publicScenario(),
+      GLOBNOTES__VAULTS_BASEPATH: root,
       GLOBNOTES_GLOBNOTES_PATH: vault,
     });
     try {
-      const res = await fetch(
-        `${server.baseUrl}/_/plugins/appmod/app.js?v=some-generation`,
-      );
+      const asset = (id: string) =>
+        `${server.baseUrl}/_/plugins/${id}/app.js?v=${
+          installedSource(path.join(root, ".globnotes", "plugins", id))
+            .fingerprint
+        }`;
+      const res = await fetch(asset("appmod"));
       assertEquals(res.status, 200);
       assertEquals(await res.text(), "export function activate() {}");
       assertEquals(
-        (await fetch(`${server.baseUrl}/_/plugins/noapp/app.js`)).status,
+        (await fetch(asset("noapp"))).status,
         404,
       );
       // Vault-disabled plugins do not serve modules.
@@ -502,14 +520,14 @@ Deno.test("plugins: app.js endpoint serves the browser runtime entry for enabled
         JSON.stringify({ disabled: ["appmod"] }),
       );
       assertEquals(
-        (await fetch(`${server.baseUrl}/_/plugins/appmod/app.js`)).status,
+        (await fetch(asset("appmod"))).status,
         404,
       );
     } finally {
       await server.close();
     }
   } finally {
-    await Deno.remove(vault, { recursive: true });
+    await Deno.remove(root, { recursive: true });
   }
 });
 

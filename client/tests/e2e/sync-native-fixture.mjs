@@ -16,14 +16,15 @@ export const until = (predicate, label) => waitUntil(async () => await predicate
 export async function syncCase(name, run) {
   const parent = Deno.env.get("GLOBNOTES_E2E_ARTIFACTS") ?? await Deno.makeTempDir({prefix:"m5-native-"});
   const directory = `${parent}/${name}`, vault=`${directory}/vault`, state=`${vault}/.globnotes`;
-  await Deno.mkdir(`${state}/plugins/globnotes-test-driver`,{recursive:true});
+  await Deno.mkdir(state,{recursive:true});
+  await Deno.mkdir(`${directory}/.globnotes/plugins/globnotes-test-driver`,{recursive:true});
   const fixture=new URL("../../../tests/fixtures/plugins/globnotes-test-driver/",import.meta.url);
   const manifest=JSON.parse(await Deno.readTextFile(new URL("manifest.json",fixture)));
   manifest.capabilities.network=["globnotes.test"];
   // Exercise the required static disclosure as well as actual native conditions.
   manifest.driver.capabilities.mutations.create="emulated";
-  await Deno.writeTextFile(`${state}/plugins/globnotes-test-driver/manifest.json`,JSON.stringify(manifest));
-  await Deno.copyFile(new URL("driver.js",fixture),`${state}/plugins/globnotes-test-driver/driver.js`);
+  await Deno.writeTextFile(`${directory}/.globnotes/plugins/globnotes-test-driver/manifest.json`,JSON.stringify(manifest));
+  await Deno.copyFile(new URL("driver.js",fixture),`${directory}/.globnotes/plugins/globnotes-test-driver/driver.js`);
   const token="m5-browser-secret-marker-72819";
   const remote=memoryRemote({hostname:bindAddress(),token});
   const remoteUrl=httpOrigin(new URL(remote.baseUrl).port);
@@ -60,7 +61,7 @@ export async function syncCase(name, run) {
         await session.goto(f.url("/_/login"));
         await f.fill("#identity-login-name", login); await f.fill("#identity-login-password", password);
         await session.button("Continue", ".identity-login");
-        await session.poll("fetch('/_/api/auth-check').then(async r=>r.ok&&(await r.json()).capabilities?.canManageVault===true)");
+        await session.poll("fetch('/_/api/config?vault=globnotes').then(async r=>r.ok&&(await r.json()).capabilities?.canManageVault===true)");
       },
       async open() {
         if(!await session.evaluate("!!document.querySelector('#settings-modal-title')")){
@@ -83,7 +84,7 @@ export async function syncCase(name, run) {
       async one(){return (await api("drivers")).instances.find(row=>row.id==="home");},
       async driverAction(route, text, scope) {
         const receipt = await withNativeMutationReceipt(session,
-          { method: "POST", url: f.url(`/_/api/drivers/home/${route}`) },
+          { method: "POST", url: f.url(`/_/api/drivers/home/${route}?vault=globnotes`) },
           () => session.button(text, scope));
         await f.controlsReady();
         return receipt;

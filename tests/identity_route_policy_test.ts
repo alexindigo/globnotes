@@ -42,13 +42,14 @@ const ROUTES: Record<HttpOperation, readonly string[]> = {
     "_/api/auth-check/get.ts",
     "_/api/config/get.ts",
     "_/api/accounts/get.ts",
+    "_/api/vaults/get.ts",
   ],
   manageOwnAccount: [
     "_/api/account/get.ts",
     "_/api/account/patch.ts",
     "_/api/account/totp-enrolment/post.ts",
   ],
-  createVault: [],
+  createVault: ["_/api/vaults/post.ts"],
   readVault: [
     "_/api/changes/get.ts",
     "_/api/conflicts/get.ts",
@@ -136,12 +137,13 @@ Deno.test("identity route policy: all discovered endpoints declare operations an
   const root = fromFileUrl(
     new URL("../server/api/endpoints/", import.meta.url),
   );
+  const middleware = new Set(["00-instance.ts", "_/00-auth.ts"]);
   const operations: Record<string, string> = {};
   const visit = (directory: string) => {
     for (const entry of directoryEntries(`${root}${directory}`)) {
       const file = `${directory}${entry.name}`;
       if (entry.isDirectory) visit(`${file}/`);
-      else if (file.endsWith(".ts") && file !== "_/00-auth.ts") {
+      else if (file.endsWith(".ts") && !middleware.has(file)) {
         const source = Deno.readTextFileSync(`${root}${file}`);
         operations[file] = classified(file, source);
         assert(

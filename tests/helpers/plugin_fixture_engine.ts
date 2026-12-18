@@ -105,7 +105,8 @@ function pluginCapabilities(
   const admit = <T>(effect: (signal: AbortSignal) => T | PromiseLike<T>) =>
     rootOwner.admit(effect, scope);
   const mkdir = bind(Deno.mkdir), writeTextFile = bind(Deno.writeTextFile);
-  const install = async function (
+  const installSource = async function (
+    metadata: string,
     id: string,
     manifest: Record<string, unknown>,
     files: Record<string, string> = {},
@@ -113,7 +114,7 @@ function pluginCapabilities(
     // Pending installation is owned before the first filesystem await. Close
     // joins it before deleting the older root, even if a write is in flight.
     const installed = await admit(async () => {
-      const dir = path.join(statePath, "plugins", id);
+      const dir = path.join(metadata, "plugins", id);
       await mkdir(dir, { recursive: true });
       await writeTextFile(
         path.join(dir, "manifest.json"),
@@ -128,12 +129,18 @@ function pluginCapabilities(
     });
     return installed.value;
   };
+  const install = installSource.bind(null, statePath);
+  const installInstance = installSource.bind(
+    null,
+    path.join(metadataBase, "_"),
+  );
   const fixture = Object.freeze({
     root,
     vault,
     statePath,
     metadataBase,
     install,
+    installInstance,
     admit,
   });
   const binding = {
@@ -161,6 +168,7 @@ export interface ScopedPluginFixture {
     manifest: Record<string, unknown>,
     files?: Record<string, string>,
   ) => Promise<string>;
+  readonly installInstance: ScopedPluginFixture["install"];
 }
 
 /** Project only scoped capabilities, including when borrowing a legacy fixture. */

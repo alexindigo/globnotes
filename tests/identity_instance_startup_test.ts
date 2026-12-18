@@ -8,7 +8,10 @@ import {
   assertThrows,
 } from "@std/assert";
 import { createUuid } from "../shared/uuid.ts";
-import { openInstanceIdentity } from "../server/auth/instance.ts";
+import {
+  openInstanceIdentity,
+  openRegistryIdentity,
+} from "../server/auth/instance.ts";
 import {
   IdentityMigrationRequired,
   IdentityRecoveryError,
@@ -18,6 +21,7 @@ import { IdentityTransactionUnavailable } from "../server/auth/transaction.ts";
 import { IdentityStateError } from "../server/auth/records.ts";
 import { AuthenticationError } from "../server/auth/account_credentials.ts";
 import { VaultBindingError } from "../server/config/vault_binding.ts";
+import { loadInstanceConfig } from "../server/config/loader.ts";
 import { OwnershipError } from "../shared/ownership.js";
 import type { PluginManager } from "../server/plugins/manager.ts";
 import { fixturePasswordHash, GlobalConfig } from "./helpers/config.ts";
@@ -101,6 +105,71 @@ function present(filename: string) {
   }
 }
 
+Deno.test("registry identity startup: a failed retained lock release does not poison future opens", () =>
+  identityFixture(async (root, scope) => {
+    const config = loadInstanceConfig({
+      env: { GLOBNOTES__VAULTS_BASEPATH: root },
+      overlayPath: null,
+    }).config;
+    const open = Deno.openSync;
+    const lock = `${root}/.globnotes/identity.lock`;
+    const closeError = new IdentityTransactionUnavailable();
+    const releaseError = new Error("fixture could not report identity unlock");
+    let acquisitions = 0;
+    let owner: Awaited<ReturnType<typeof openRegistryIdentity>>;
+    try {
+      Deno.openSync = (path, options) => {
+        const file = open(path, options);
+        if (path === lock && options?.read && !options.write) {
+          const acquire = file.tryLockSync.bind(file);
+          file.tryLockSync = (exclusive) => {
+            acquisitions++;
+            return acquire(exclusive);
+          };
+          if (acquisitions === 0) {
+            file.unlockSync = () => {
+              throw releaseError;
+            };
+          }
+        }
+        return file;
+      };
+      owner = await openRegistryIdentity(config);
+      const transaction = owner.registry.identityTransaction();
+      const close = transaction.close;
+      try {
+        transaction.close = () => {
+          throw closeError;
+        };
+        const failure = await assertRejects(
+          owner.close,
+          IdentityTransactionUnavailable,
+          closeError.message,
+        );
+        assertStrictEquals(failure, closeError);
+      } finally {
+        transaction.close = close;
+      }
+      const released = await assertRejects(
+        async () => (await openRegistryIdentity(config)).close(),
+        Error,
+        releaseError.message,
+      );
+      assertStrictEquals(released, releaseError);
+
+      const successor = await scope.acquire(
+        () => openRegistryIdentity(config),
+        (value) => value.close(),
+      );
+      assertEquals([acquisitions, successor.value.registry.snapshot().vaults], [
+        2,
+        [],
+      ]);
+    } finally {
+      Deno.openSync = open;
+    }
+  }));
+
 for (const phase of ["account", "signing", "active"] as const) {
   Deno.test(`instance startup: resumes configured seed interrupted after ${phase} publication`, () =>
     identityFixture(async (root, scope) => {
@@ -164,7 +233,7 @@ for (const phase of ["account", "signing", "active"] as const) {
         resumed.acl.effectiveLevel(principal),
         present(access),
       ], [
-        { setupRequired: false },
+        { setupRequired: false, vaultTarget: true },
         undefined,
         before.accounts,
         before.accounts[0].id,
@@ -202,7 +271,14 @@ Deno.test("instance startup: fresh preparation binds one target without creating
       present(`${config.resolved.instancePath}/accounts.json`),
       present(`${config.resolved.instancePath}/sessions.json`),
       present(`${config.statePath}/access.json`),
-    ], [{ setupRequired: true }, false, false, null, null, null]);
+    ], [
+      { setupRequired: true, vaultTarget: true },
+      false,
+      false,
+      null,
+      null,
+      null,
+    ]);
     assertEquals(
       JSON.parse(present(`${config.resolved.instancePath}/single-vault.json`)!)
         .id,
@@ -290,7 +366,7 @@ for (const declared of [false, true]) {
         instance.acl.capture().value.grants,
         present(`${config.statePath}/access.json`),
       ], [
-        { setupRequired: false },
+        { setupRequired: false, vaultTarget: true },
         [["alice", false]],
         declared ? "admin" : "none",
         true,
@@ -368,7 +444,7 @@ Deno.test("instance startup: split metadata roots support setup and durable acce
         reopened.acl.effectiveLevel({ kind: "guest" }),
         paths.map(present),
       ], [
-        { setupRequired: false },
+        { setupRequired: false, vaultTarget: true },
         instance.binding.id,
         "admin",
         "edit",
@@ -404,7 +480,11 @@ Deno.test("instance startup: changed credentials and token revocation survive re
       token2.principal.accountId,
       reopened.bootstrap.status(),
       reopened.accounts.capture().value.accounts.length,
-    ], [token.principal.accountId, { setupRequired: false }, 1]);
+    ], [
+      token.principal.accountId,
+      { setupRequired: false, vaultTarget: true },
+      1,
+    ]);
     await assertRejects(
       () => reopened.sessions.validateToken(token.access_token),
       AuthenticationError,
@@ -533,7 +613,10 @@ Deno.test("instance startup: seed failure and cancellation release the lock and 
       present(`${config.resolved.instancePath}/sessions.json`),
     ], [null, null]);
     const instance = await opened(scope, config);
-    assertEquals(instance.bootstrap.status(), { setupRequired: false });
+    assertEquals(instance.bootstrap.status(), {
+      setupRequired: false,
+      vaultTarget: true,
+    });
   }));
 
 Deno.test("instance startup: a decided setup recovers before binding and normal sign-in", () =>
@@ -567,7 +650,13 @@ Deno.test("instance startup: a decided setup recovers before binding and normal 
       instance.acl.effectiveLevel(token.principal),
       instance.acl.effectiveLevel({ kind: "guest" }),
       present(`${config.resolved.instancePath}/identity-transaction.json`),
-    ], [{ setupRequired: false }, VAULT_A, "admin", "view", null]);
+    ], [
+      { setupRequired: false, vaultTarget: true },
+      VAULT_A,
+      "admin",
+      "view",
+      null,
+    ]);
   }));
 
 Deno.test("instance startup: a different persisted binding refuses journal replay before either participant changes", () =>
@@ -907,6 +996,7 @@ Deno.test("instance startup: recovery of an abandoned staged group releases cand
     const instance = await joinRecovery();
     assertEquals([candidates(), instance.bootstrap.status()], [[], {
       setupRequired: true,
+      vaultTarget: true,
     }]);
     const issued = await instance.bootstrap.setup({
       username: "alice",

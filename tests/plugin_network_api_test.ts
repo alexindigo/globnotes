@@ -107,7 +107,7 @@ async function apiFixture(
           },
         ), (receiver) => receiver.shutdown())).value;
       const authority = `127.0.0.1:${receiver.addr.port}`;
-      await fixture.install("networked", {
+      await fixture.installInstance("networked", {
         runtime: { server: "service.js" },
         ...(runtimeOnly ? { hooks: ["pre-save"] } : {}),
         settings: [fixturePage],
@@ -157,7 +157,7 @@ async function apiFixture(
           }
     }`,
       });
-      await fixture.install("disabled-browser", {
+      await fixture.installInstance("disabled-browser", {
         runtime: { client: "application.js" },
       }, { "application.js": "export function activate(){}" });
       await Deno.writeTextFile(
@@ -1004,7 +1004,8 @@ Deno.test("plugin network api: corrupted control bytes are retained and cannot b
 });
 
 Deno.test("plugin network api: setup, password and read-only enforcement cover the new host routes", async () => {
-  for (const mode of ["", "password", "read_only"]) {
+  const status = { "": 503, password: 404, read_only: 403 };
+  for (const mode of ["", "password", "read_only"] as const) {
     const legacyAuth = {
       auth_type: mode || undefined,
       username: "fixture-user",
@@ -1026,19 +1027,19 @@ Deno.test("plugin network api: setup, password and read-only enforcement cover t
       const response = await b.get("networked/permissions");
       assertEquals(
         response.status,
-        mode === "" ? 503 : 403,
+        status[mode],
       );
       await response.body?.cancel();
       const pending = await b.get("permission-requests");
       assertEquals(
         pending.status,
-        mode === "" ? 503 : 403,
+        status[mode],
       );
       await pending.body?.cancel();
       const mutation = await b.put({ allowNetwork: true });
       assertEquals(
         mutation.status,
-        mode === "" ? 503 : 403,
+        status[mode],
       );
       await mutation.body?.cancel();
       const decision = await fetch(
@@ -1052,7 +1053,7 @@ Deno.test("plugin network api: setup, password and read-only enforcement cover t
       );
       assertEquals(
         decision.status,
-        mode === "" ? 503 : 403,
+        status[mode],
       );
       await decision.body?.cancel();
       assertEquals(b.traffic(), 0);

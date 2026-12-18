@@ -1,11 +1,22 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { directoryNames } from "./helpers/directory_names.ts";
-import { assert, assertEquals, assertFalse } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertFalse,
+  assertRejects,
+  assertThrows,
+} from "@std/assert";
 import { parse, stringify } from "@std/toml";
 import { fromFileUrl } from "@std/path";
-import { assertThrows } from "@std/assert";
-import { ConfigError, loadInstanceConfig } from "../server/config/loader.ts";
+import {
+  ConfigError,
+  loadInstanceConfig,
+  vaultDefaultsPath,
+} from "../server/config/loader.ts";
+import { launchProjection } from "../server/config/cli.ts";
 import { singleVaultBindings } from "../server/config/single_vault.ts";
+import { VaultRootError } from "../server/vaults/layout.ts";
 import { command, DENO } from "./helpers/process.ts";
 const ROOT = fromFileUrl(new URL("../", import.meta.url));
 
@@ -89,9 +100,10 @@ Deno.test("config launch: real CLI emits only allowlisted safely quoted values a
     assertEquals(
       projection.trim().split("\n").map((row) => row.split("=")[0]),
       [
+        "LAUNCH_BASE",
         "LAUNCH_NOTES",
-        "LAUNCH_VAULT_METADATA",
         "LAUNCH_INSTANCE_METADATA",
+        "LAUNCH_VAULT_METADATA_DIRS",
         "LAUNCH_HOST",
         "LAUNCH_PORT",
         "LAUNCH_PREFIX",
@@ -101,7 +113,7 @@ Deno.test("config launch: real CLI emits only allowlisted safely quoted values a
     const shell = await command("sh", {
       args: [
         "-c",
-        `${projection}\nprintf '%s\\n' "$LAUNCH_NOTES" "$LAUNCH_VAULT_METADATA" "$LAUNCH_INSTANCE_METADATA" "$LAUNCH_HOST" "$LAUNCH_PORT" "$LAUNCH_PREFIX" "$LAUNCH_HEALTH_HOST"`,
+        `${projection}\nprintf '%s\\n' "$LAUNCH_BASE" "$LAUNCH_NOTES" "$LAUNCH_INSTANCE_METADATA" "$LAUNCH_VAULT_METADATA_DIRS" "$LAUNCH_HOST" "$LAUNCH_PORT" "$LAUNCH_PREFIX" "$LAUNCH_HEALTH_HOST"`,
       ],
       env,
       stdout: "piped",
@@ -109,9 +121,10 @@ Deno.test("config launch: real CLI emits only allowlisted safely quoted values a
     }).output();
     assertEquals(shell.code, 0);
     assertEquals(new TextDecoder().decode(shell.stdout).trim().split("\n"), [
+      `${root}/base`,
       `${root}/vault's ; $(unrequested)`,
-      `${root}/metadata/globnotes`,
       `${root}/metadata/_`,
+      "",
       "::",
       "18765",
       "/notes",
@@ -129,7 +142,7 @@ Deno.test("config launch: CLI projects the instance-prefixed metadata override",
     assertEquals(result.code, 0, new TextDecoder().decode(result.stderr));
     const projection = new TextDecoder().decode(result.stdout);
     assert(
-      projection.includes(`LAUNCH_VAULT_METADATA='${metadata}/globnotes'`),
+      projection.includes("LAUNCH_VAULT_METADATA_DIRS=''"),
     );
     assert(projection.includes(`LAUNCH_INSTANCE_METADATA='${metadata}/_'`));
     assertFalse(await Deno.stat(metadata).then(() => true).catch(() => false));
@@ -185,18 +198,87 @@ Deno.test("config launch: invalid launcher configuration stops before mkdir/chow
     assertEquals(directoryNames(`${root}/vault's ; $(unrequested)`), []);
   }));
 
-Deno.test("config launch: recursive metadata ownership cannot include the mounted notes root", async () => {
+Deno.test("config launch: prepare rejects metadata inside an absent declared vault without creating the vault", () =>
+  fixture(async (root, env) => {
+    const notes = `${root}/not-mounted`;
+    assertThrows(
+      () =>
+        launchProjection({
+          ...env,
+          GLOBNOTES_WORK_PATH: notes,
+          GLOBNOTES__METADATA_PATH: `${notes}/.globnotes`,
+        }, true),
+      VaultRootError,
+      "Conflicting or changed vault filesystem roots.",
+    );
+    await assertRejects(() => Deno.lstat(notes), Deno.errors.NotFound);
+  }));
+
+Deno.test("config launch: unreadable notes leave only that declared vault unavailable", async () => {
+  const root = await Deno.makeTempDir({ prefix: "config-launch-unreadable-" });
+  const locked = `${root}/locked`, available = `${root}/available`;
+  const lockedOverlay = `${locked}/.globnotes/config.toml`;
+  const availableOverlay = `${available}/.globnotes/config.toml`;
+  const env = {
+    GLOBNOTES_CONFIG: `${root}/instance.toml`,
+    GLOBNOTES__VAULTS_BASEPATH: root,
+    GLOBNOTES_LOCKED_PATH: locked,
+    GLOBNOTES_AVAILABLE_PATH: available,
+  };
+  try {
+    await Deno.writeTextFile(env.GLOBNOTES_CONFIG, "");
+    await Deno.mkdir(`${locked}/.globnotes`, { recursive: true });
+    await Deno.mkdir(`${available}/.globnotes`, { recursive: true });
+    await Deno.writeTextFile(lockedOverlay, '[brand]\nname = "Locked"\n');
+    await Deno.writeTextFile(availableOverlay, '[brand]\nname = "Available"\n');
+    await Deno.chmod(locked, 0o000);
+    try {
+      await assertRejects(
+        () => Deno.readTextFile(lockedOverlay),
+        Deno.errors.PermissionDenied,
+      );
+      const loaded = loadInstanceConfig({ env });
+      assertEquals(loaded.config.vaults.entries.locked.path, locked);
+      assertEquals(loaded.vaults.locked.loaded, [vaultDefaultsPath]);
+      assertEquals(loaded.vaults.available.config.brand.name, "Available");
+      const projection = launchProjection(env, true);
+      assertEquals(projection.LAUNCH_NOTES, available);
+      assertEquals(
+        projection.LAUNCH_VAULT_METADATA_DIRS,
+        `'${available}/.globnotes'`,
+      );
+
+      await Deno.writeTextFile(availableOverlay, "[brand");
+      assertThrows(
+        () => launchProjection(env),
+        ConfigError,
+        `config: ${availableOverlay}: invalid TOML (values withheld)`,
+      );
+      await Deno.chmod(availableOverlay, 0o000);
+      assertThrows(
+        () => loadInstanceConfig({ env }),
+        ConfigError,
+        `config: ${availableOverlay}: cannot read configuration file`,
+      );
+    } finally {
+      await Deno.chmod(locked, 0o700);
+    }
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("config launch: recursive metadata ownership skips an alias introduced after prepare that contains notes", async () => {
   const root = await Deno.makeTempDir({ prefix: "config-launch-ownership-" });
   try {
-    const notes = `${root}/metadata/globnotes`;
-    await Deno.mkdir(notes, { recursive: true });
-    // A canonical root reached through an instance metadata link also contains notes.
-    await Deno.symlink("/", `${root}/metadata/_`);
+    const notes = `${root}/notes`;
+    await Deno.mkdir(notes);
     await Deno.writeTextFile(`${notes}/Note.md`, "unchanged notes\n");
     await Deno.mkdir(`${root}/bin`);
     for (
       const [name, script] of Object.entries({
-        id: "#!/bin/sh\necho 0\n",
+        id:
+          '#!/bin/sh\nif [ ! -L "$FIXTURE_INSTANCE" ]; then\n  rmdir "$FIXTURE_INSTANCE" && ln -s "$FIXTURE_ROOT" "$FIXTURE_INSTANCE" || exit 1\nfi\necho 0\n',
         chown: '#!/bin/sh\nprintf "%s\\n" "$@" >> "$FIXTURE_CHOWN"\n',
         executor: "#!/bin/sh\nexit 0\n",
       })
@@ -217,11 +299,14 @@ Deno.test("config launch: recursive metadata ownership cannot include the mounte
         PGID: "1000",
         EXEC_TOOL: `${root}/bin/executor`,
         FIXTURE_CHOWN: `${root}/chown.log`,
+        FIXTURE_INSTANCE: `${root}/metadata/_`,
+        FIXTURE_ROOT: root,
       },
     }).output();
     assertEquals(result.code, 0, new TextDecoder().decode(result.stderr));
-    assertFalse(
-      await Deno.stat(`${root}/chown.log`).then(() => true).catch(() => false),
+    assertEquals(
+      await Deno.readTextFile(`${root}/chown.log`),
+      `-R\n1000:1000\n${root}/metadata/globnotes\n`,
     );
     assertEquals(
       await Deno.readTextFile(`${notes}/Note.md`),

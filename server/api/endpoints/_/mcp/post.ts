@@ -10,20 +10,18 @@ import {
   HttpError,
   type PathfinderRequest,
 } from "@pathfinder/pathfinder";
-import { state } from "@server/state.ts";
-import { preparedMcp, preparedRoutes } from "@server/vaults/routes.ts";
+import { preparedMcp } from "@server/vaults/routes.ts";
+import { deliverAdmissionRefusals } from "@server/auth/admission_refusal.ts";
 
-export default function (
+export default deliverAdmissionRefusals(function (
   request: PathfinderRequest,
-  context?: Context,
+  context: Context,
 ): Promise<Response> {
-  const mcp = context && preparedRoutes(context)
-    ? preparedMcp(context)
-    : state.mcp;
+  const mcp = preparedMcp(context);
   if (!mcp) throw new HttpError(404, "Not Found");
   // The peer address as the HTTP server saw it: the rate limit's client
   // key without authentication.
   return mcp.post(request._raw, {
     remoteAddress: request.remoteAddr?.hostname,
   });
-}
+});

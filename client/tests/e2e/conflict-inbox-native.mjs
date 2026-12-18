@@ -97,7 +97,7 @@ await conflictCase("conflict-inbox-native", async f => {
   await f.restart(); const readonly = await f.create("ReadOnly");
   await f.setEverybody("view"); await f.restart();
   await f.compare(readonly);
-  const guest = await f.api("config");
+  const guest = await f.api("config?vault=globnotes");
   assert(guest.principal?.kind === "guest" && guest.capabilities.canRead && !guest.capabilities.canEdit && !guest.capabilities.canManageVault,
     `Expected Guest View after restarting persisted ACL: ${JSON.stringify(guest)}`);
   assert(!await s.evaluate("[...document.querySelectorAll('.conflicts-page button')].some(b=>/^(Keep |Edit a merge|Save merge)/.test(b.textContent))"), "Read-only shows mutation controls");

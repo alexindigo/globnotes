@@ -4,7 +4,7 @@ import { PREFIX_AUTH_CASES, parsePrefixAuthArguments } from "./prefix-auth-cases
 import { done, fixtureWallNow, pending, waitUntil } from "../../../tests/helpers/wait.ts";
 import { bounded } from "../../../tests/helpers/worker_liveness.ts";
 import { bootPrefixAuthFixture } from "./prefix-auth-fixture.mjs";
-import { nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
+import { instancePlugins, nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
 import { setupScenario } from "../../../tests/helpers/fixture_scenarios.ts";
 import { identityTokenScope } from "../../../shared/identity_token.ts";
 import { signInFixtureWithExpiry } from "../../../tests/helpers/identity_fixture.ts";
@@ -56,7 +56,7 @@ async function login(session, value = password) {
   // GPS08_LOGIN_BOUNDARY_DIAGNOSTIC: observe actual receipt; never inject a token.
   await session.poll(`!!${storedToken()}`);
   const received = await session.evaluate(storedToken());
-  const proof = await api("/_/api/auth-check", "GET", undefined, received);
+  const proof = await api("/_/api/config?vault=globnotes", "GET", undefined, received);
   assert(proof.status === 200 && proof.body.principal?.login === username && proof.body.capabilities.canManageVault, "Real prefix sign-in did not produce the named Admin");
   const cookies = (await session.send("Network.getCookies", { urls: [`${current.server.baseUrl}${current.prefix}/_/plugins/gps08/app.js`] })).cookies.map(cookie => ({ name: cookie.name, path: cookie.path, domain: cookie.domain, sameSite: cookie.sameSite }));
   const observations = current.loginObservations ??= [];
@@ -113,16 +113,16 @@ async function fixture(prefix, mode) {
   await Deno.writeTextFile(`${vault}/Seed.md`, seed);
   const scenario = nativeAccountScenario({ account: { login: username, password }, everybody: mode === "read_only" ? "view" : mode === "none" ? "edit" : "none" });
   const fixtureInput = mode === "setup" ? { fixtureScenario: setupScenario() } : await nativeFixtureInput(scenario);
-  await Deno.mkdir(`${state}/plugins/gps08/endpoints/query`, { recursive: true });
-  await Deno.mkdir(`${state}/plugins/gps08/endpoints/counts`);
+  await Deno.mkdir(`${instancePlugins(state)}/gps08/endpoints/query`, { recursive: true });
+  await Deno.mkdir(`${instancePlugins(state)}/gps08/endpoints/counts`);
   await Deno.writeTextFile(`${state}/plugins.json`, JSON.stringify({ enabled: ["gps08"], autoEnable: false }));
-  await Deno.writeTextFile(`${state}/plugins/gps08/manifest.json`, JSON.stringify({ id: "gps08", runtime: { server: "service.js", client: "custom-browser-entry.js" }, client: { entry: "custom-editor-entry.js" }, hooks: ["on-save"], settings: [{ id: "preferences", label: "GPS08 preferences", renderer: { kind: "declarative-v1", version: 1 }, fields: [{ key: "message", label: "Message", type: "text", default: "GPS08 default", maxLength: 100 }] }] }));
-  await Deno.writeTextFile(`${state}/plugins/gps08/counts.js`, "let commands=0,queries=0;export const read=()=>({commands,queries});export const command=()=>{commands++;};export const query=()=>{queries++;};");
-  await Deno.writeTextFile(`${state}/plugins/gps08/service.js`, "import {read,command} from './counts.js';export function activate(ctx){console.log('GPS08_WORKER_ACTIVATED');ctx.commands.register({id:'consume',label:'GPS08 server consumer',target:'server'},async()=>{command();const message=(await ctx.settings.read()).values.preferences.message;const data=await ctx.data.load();await ctx.data.save({...data.values,commands:(data.values.commands??0)+1,message,privateProof:'GPS08_PRIVATE_PROOF'},data.revision);return {message,...read()};});ctx.hooks.on('on-save',async fact=>{const data=await ctx.data.load();await ctx.data.save({...data.values,saves:(data.values.saves??0)+1,content:fact.after.content,message:(await ctx.settings.read()).values.preferences.message},data.revision);});}");
-  await Deno.writeTextFile(`${state}/plugins/gps08/endpoints/query/get.js`, "import {query,read} from '../../counts.js';export default request=>{query();return {query:request.query,...read()};};");
-  await Deno.writeTextFile(`${state}/plugins/gps08/endpoints/counts/get.js`, "import {read} from '../../counts.js';export default ()=>read();");
-  await Deno.writeTextFile(`${state}/plugins/gps08/custom-browser-entry.js`, "import * as sdk from '@globnotes/plugin-sdk';import * as milk from '@milkdown/utils';export async function activate(ctx){window.__gps08Runtime={sdk,milk,version:sdk.PLUGIN_SDK_VERSION,message:(await ctx.settings.read('preferences')).values.message};let output;ctx.commands.register({id:'browser-consumer',label:'GPS08 browser settings consumer',target:'browser'},async()=>{const message=(await ctx.settings.read('preferences')).values.message;if(!output){output=document.createElement('div');output.setAttribute('data-gps08-consumer','');document.body.prepend(output);}output.textContent=message;return message;});ctx.register(()=>{output?.remove();delete window.__gps08Runtime;window.__gps08Disposed=(window.__gps08Disposed??0)+1;});}");
-  await Deno.writeTextFile(`${state}/plugins/gps08/custom-editor-entry.js`, "import * as sdk from '@globnotes/plugin-sdk';import * as milk from '@milkdown/utils';window.__gps08Editor={sdk,milk,version:sdk.PLUGIN_SDK_VERSION};export default [];");
+  await Deno.writeTextFile(`${instancePlugins(state)}/gps08/manifest.json`, JSON.stringify({ id: "gps08", runtime: { server: "service.js", client: "custom-browser-entry.js" }, client: { entry: "custom-editor-entry.js" }, hooks: ["on-save"], settings: [{ id: "preferences", label: "GPS08 preferences", renderer: { kind: "declarative-v1", version: 1 }, fields: [{ key: "message", label: "Message", type: "text", default: "GPS08 default", maxLength: 100 }] }] }));
+  await Deno.writeTextFile(`${instancePlugins(state)}/gps08/counts.js`, "let commands=0,queries=0;export const read=()=>({commands,queries});export const command=()=>{commands++;};export const query=()=>{queries++;};");
+  await Deno.writeTextFile(`${instancePlugins(state)}/gps08/service.js`, "import {read,command} from './counts.js';export function activate(ctx){console.log('GPS08_WORKER_ACTIVATED');ctx.commands.register({id:'consume',label:'GPS08 server consumer',target:'server'},async()=>{command();const message=(await ctx.settings.read()).values.preferences.message;const data=await ctx.data.load();await ctx.data.save({...data.values,commands:(data.values.commands??0)+1,message,privateProof:'GPS08_PRIVATE_PROOF'},data.revision);return {message,...read()};});ctx.hooks.on('on-save',async fact=>{const data=await ctx.data.load();await ctx.data.save({...data.values,saves:(data.values.saves??0)+1,content:fact.after.content,message:(await ctx.settings.read()).values.preferences.message},data.revision);});}");
+  await Deno.writeTextFile(`${instancePlugins(state)}/gps08/endpoints/query/get.js`, "import {query,read} from '../../counts.js';export default request=>{query();return {query:request.query,...read()};};");
+  await Deno.writeTextFile(`${instancePlugins(state)}/gps08/endpoints/counts/get.js`, "import {read} from '../../counts.js';export default ()=>read();");
+  await Deno.writeTextFile(`${instancePlugins(state)}/gps08/custom-browser-entry.js`, "import * as sdk from '@globnotes/plugin-sdk';import * as milk from '@milkdown/utils';export async function activate(ctx){window.__gps08Runtime={sdk,milk,version:sdk.PLUGIN_SDK_VERSION,message:(await ctx.settings.read('preferences')).values.message};let output;ctx.commands.register({id:'browser-consumer',label:'GPS08 browser settings consumer',target:'browser'},async()=>{const message=(await ctx.settings.read('preferences')).values.message;if(!output){output=document.createElement('div');output.setAttribute('data-gps08-consumer','');document.body.prepend(output);}output.textContent=message;return message;});ctx.register(()=>{output?.remove();delete window.__gps08Runtime;window.__gps08Disposed=(window.__gps08Disposed??0)+1;});}");
+  await Deno.writeTextFile(`${instancePlugins(state)}/gps08/custom-editor-entry.js`, "import * as sdk from '@globnotes/plugin-sdk';import * as milk from '@milkdown/utils';window.__gps08Editor={sdk,milk,version:sdk.PLUGIN_SDK_VERSION};export default [];");
   current = { label, directory, vault, state, prefix, mode, responses: [], sessions: [], streams: [], token: null, closed: false };
   current.server = await bootPrefixAuthFixture({ ...fixtureInput, directory, vault, state, prefix, setup: mode === "setup" });
   if (mode === "password") current.token = current.server.adminToken;
@@ -156,12 +156,16 @@ async function guestValues(message) {
 }
 async function configured() {
   const { mode, prefix, session, directory, server, state, vault } = current;
+  const catalogue = (await api("/_/api/plugin-host")).body;
+  const generation = catalogue.plugins.find(plugin => plugin.id === "gps08")?.sourceGeneration;
+  assert(generation, "The vault catalog did not publish the plugin source generation");
+  const modules = ["app.js", "client.js"].map(file => `/_/plugins/gps08/${file}?v=${generation}`);
   if (mode === "password") {
     await session.poll(`!!document.querySelector('${nameField}')`);
     assert(!await session.evaluate("!!window.__gps08Runtime || !!window.__gps08Editor"), "Unauthenticated document executed plugin consumers");
     const before = (await api("/_/api/plugins/gps08/counts")).body;
-    for (const route of ["/_/plugins/gps08/app.js?v=gps08", "/_/plugins/gps08/client.js", "/_/api/plugin-host/gps08/settings/preferences", "/_/api/plugins/gps08/query?x=1&x=2"]) assert((await api(route, "GET", undefined, null)).status === 403, "Guest with No access reached a protected consumer");
-    assert((await api("/_/api/plugin-host/gps08/commands/consume", "POST", {}, null)).status === 403, "Unauthorized command executed");
+    for (const route of [...modules, "/_/api/plugin-host/gps08/settings/preferences", "/_/api/plugins/gps08/query?x=1&x=2"]) assert((await api(route, "GET", undefined, null)).status === 404, "Guest with No access reached a protected consumer");
+    assert((await api("/_/api/plugin-host/gps08/commands/consume", "POST", {}, null)).status === 404, "Unauthorized command executed");
     assert(JSON.stringify((await api("/_/api/plugins/gps08/counts")).body) === JSON.stringify(before), "Rejected requests changed actual Worker counters");
     assert(await privateBytes() === null && await Deno.readTextFile(`${vault}/Seed.md`) === seed, "Unauthorized requests changed private data/note bytes");
     current.token = await login(session);
@@ -182,7 +186,7 @@ async function configured() {
       const response = await fetch(`${server.baseUrl}${route}`, { signal: AbortSignal.timeout(5000) }); assert(response.status === 404, "Wrong prefix/neighbor admitted"); await response.body?.cancel();
     }
   }
-  for (const route of ["/_/plugins/gps08/app.js?v=gps08", "/_/plugins/gps08/client.js"]) assert((await api(route)).status === 200, "Authorized custom-basename module rejected");
+  for (const route of modules) assert((await api(route)).status === 200, "Authorized custom-basename module rejected");
   const queried = await api("/_/api/plugins/gps08/query?x=one&x=two");
   assert(queried.status === 200 && JSON.stringify(queried.body.query) === JSON.stringify([["x", "one"], ["x", "two"]]), "Prefix wrapper lost actual query pairs");
   if (mode === "read_only") {

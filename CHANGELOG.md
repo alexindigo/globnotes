@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Run zero, one, or many vaults through the same server registry, with
+  account-only setup, explicit vault requests, and create or adopt endpoints.
 - Block plugin filesystem grants from entering other registered vaults while
   preserving access to external backup folders and the owning vault's tree.
 - Keep vault and instance metadata out of sync, recursive watches, plugin

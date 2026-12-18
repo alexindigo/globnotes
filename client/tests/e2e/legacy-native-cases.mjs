@@ -263,8 +263,11 @@ export const cases = {
     return { actual, expected, persistedThenDisabled: true };
   },
   async "sidebar-refresh"(f) {
-    await f.page.addInitScript('localStorage.setItem("sidebarVisible","true");localStorage.setItem("sidebarPinned","true");');
-    await f.page.goto(f.baseUrl + "/"); await f.page.poll("!!document.querySelector('aside')?.getBoundingClientRect().width");
+    await f.page.goto(f.baseUrl + "/");
+    await showSidebar(f.page);
+    await f.page.click('[title="Pin sidebar"]');
+    await f.page.reload();
+    await f.page.poll("!!document.querySelector('aside [title=\"Unpin sidebar\"]')?.getBoundingClientRect().width");
     await showSidebar(f.page);
     assert((await f.api("notes/SidebarProbe")).status === 404, "Live-refresh fixture is not fresh");
     await f.page.click('[title="New note"]'); await f.page.poll("!!document.querySelector('input[placeholder=Title]')");

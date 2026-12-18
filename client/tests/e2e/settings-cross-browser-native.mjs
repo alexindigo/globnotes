@@ -86,7 +86,7 @@ export async function exerciseSettingsCrossBrowser({ session: a, server, directo
    await c.goto(`${server.baseUrl}/NoteA`); await c.poll("!!document.querySelector('#identity-login-name')");
   const rejectedRead = await api(c, "/_/api/plugin-host/session-guard/settings/preferences");
   const rejectedCommand = await api(c, "/_/api/plugin-host/session-guard/commands/report", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-  assert(rejectedRead.status === 403 && rejectedCommand.status === 403, `Guest with no vault access: expected both private operations forbidden, got ${rejectedRead.status}/${rejectedCommand.status}`);
+  assert([rejectedRead, rejectedCommand].every(({status, body}) => status === 404 && body.detail === "Not Found"), `Guest with no vault access: expected both private operations hidden, got ${rejectedRead.status}/${rejectedCommand.status}`);
   const count = await api(a, "/_/api/plugin-host/session-guard/commands/report-count", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   assert(count.status === 200 && count.body.result === 0, "Rejected command had a Worker side effect");
   await b.goto(`${server.baseUrl}/NoteA`); await b.poll("!!document.querySelector('#identity-login-name')");
