@@ -25,6 +25,21 @@ Inspect `native/suite.json`, child `.exit.json` records and the layered case's
 sibling, explicit empty overrides and the plugin settings consumer. Logs or
 printed success words alone do not establish browser acceptance.
 
+Multi-vault acceptance covers isolation and restart recovery on the server and
+creation, adoption, and vault-scoped browser navigation over ordinary HTTP:
+
+```sh
+GLOBNOTES_CONTAINER_ENGINE=podman .devcontainer/run.sh -- deno test --allow-all --unstable-worker-options tests/vault_acceptance_test.ts tests/vault_races_test.ts
+GLOBNOTES_CONTAINER_ENGINE=podman GLOBNOTES_CHROMIUM_NO_SANDBOX=0 .devcontainer/run.sh --browser -- bash -c 'set -euo pipefail; deno task build:client; GLOBNOTES_E2E_CASES=vault-creation-native,multi-vault-native GLOBNOTES_E2E_ARTIFACTS=/artifacts/native bash client/tests/e2e/run.sh'
+```
+
+Inspect the suite and child exit records, then the two case directories under
+`artifacts/native/`. `vault-creation-native/result.json` records the automatic
+handoff to `/work/` and the desktop light, desktop dark, and narrow phone
+geometry measurements. Its PNGs are working captures for visual review.
+`multi-vault-native/result.json` records path-prefix routing, hidden-vault
+refusals, per-vault persistence, Back/Forward, and held-response outcomes.
+
 | # | Part | What it is |
 |---|---|---|
 | 1 | Dev image | `.devcontainer/Dockerfile`: Deno 2.9.6 (the root `Dockerfile`'s version) and git, user `dev` (uid/gid 1000). Tagged `localhost/globnotes-dev:<first 16 hex of the Dockerfile's SHA-256>` and built only when that tag is missing |

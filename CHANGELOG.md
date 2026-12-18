@@ -33,6 +33,13 @@
   vault. Track creation and adoption outcomes under the initiating account.
 - Keep Back and Forward on their original entries when leaving a note saves a rename.
 
+### Tests
+
+- Cover multi-vault isolation, concurrent writes, and interrupted registration
+  recovery with real server fixtures.
+- Exercise vault creation, folder adoption, and vault-scoped Back/Forward in
+  sandboxed Chromium over ordinary HTTP.
+
 ## v3.0.1 (2026-12-03)
 
 ### Docs
