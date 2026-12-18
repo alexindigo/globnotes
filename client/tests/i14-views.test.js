@@ -9,6 +9,8 @@ import { createIdentityTokenStorage } from "../tokenStorage.js";
 import { createIdentityApplication, IDENTITY_APPLICATION } from "../identityApplication.js";
 import { accountProjection, identityFixtureIO } from "./helpers/account-projection.js";
 import { useGlobalStore } from "../globalStore.js";
+import { bindVaultPaths } from "../notePath.js";
+import { createVaultState } from "../vaultState.js";
 import Home from "../views/Home.vue";
 import LogIn from "../views/LogIn.vue";
 import NavBar from "../partials/NavBar.vue";
@@ -25,7 +27,7 @@ vi.mock("primevue/usetoast", () => ({ useToast: () => toast }));
 
 const wrappers = [];
 const apps = [];
-async function setup(Component, { path = "/", props } = {}) {
+async function setup(Component, { path = "/", props, vaults } = {}) {
   const pinia = createPinia(); setActivePinia(pinia);
   const store = useGlobalStore();
   store.config = { ...accountProjection(), quickAccessLimit: 1, quickAccessSort: "lastModified", quickAccessTerm: "#inbox", quickAccessTitle: "Inbox" };
@@ -37,6 +39,7 @@ async function setup(Component, { path = "/", props } = {}) {
   ] });
   await router.push(path); await router.isReady();
   const provide = {};
+  if (vaults) provide[IDENTITY_APPLICATION] = { vaults };
   let tokens;
   if (Component === LogIn) {
     store.config = accountProjection({ guest: true, level: "view" });
@@ -60,6 +63,49 @@ describe("I14 view wiring", () => {
     wrappers.splice(0).forEach(w => w.unmount());
     for (const app of apps.splice(0)) (await app.dispose()).throwIfFailed();
     localStorage.clear(); sessionStorage.clear(); vi.useRealTimers();
+  });
+
+  it.each([
+    ["root", "globnotes", "", "/", "/_/new"],
+    ["named", "work", "/work", "/work/", "/_/new?vault=work"],
+  ])("renders the logo and scoped Home and New links in %s layout", async (mode, name, suffix, home, create) => {
+    const target = { name, layout: { mode, revision: 1 } };
+    const vaults = { latestTarget: () => target, snapshot: () => ({ layout: target.layout, selected: target }) };
+    const { wrapper: nav } = await setup(NavBar, { vaults, path: mode === "root" ? "/Seed" : "/work/Seed" });
+    const { wrapper: page } = await setup(Home, { vaults });
+    expect([nav, page].map(view => view.element.querySelector("[data-vault-suffix]")?.textContent.trim() ?? "")).toEqual([suffix, suffix]);
+    expect([nav.get("nav a").attributes("href"), page.get("a").attributes("href")]).toEqual([home, create]);
+  });
+
+  it("uses the refreshed named layout for the logo and all navigation links before a new route commits", async () => {
+    const capabilities = { canRead: true, canEdit: true, canManageVault: true };
+    const first = { id: "first", name: "globnotes", status: "active", capabilities };
+    const second = { ...first, id: "second", name: "family" };
+    const getVaults = vi.fn()
+      .mockResolvedValueOnce({ layout: { mode: "root", revision: 1 }, vaults: [first], canCreateVault: true })
+      .mockResolvedValueOnce({ layout: { mode: "named", revision: 2 }, vaults: [first, second], canCreateVault: true });
+    const vaults = createVaultState({ prefix: "", captureCredential: () => () => true,
+      io: { getVaults, bindVault: target => ({ getConfig: () => ({ vaultId: target.id, capabilities }) }) } });
+    const unbind = bindVaultPaths(() => vaults.transportScope()?.target);
+    const path = "/folder/Seed";
+    try {
+      expect((await vaults.prepare(path)).commit()).toBe(true);
+      const { wrapper, router } = await setup({ components: { NavBar, Home }, template: "<NavBar/><Home/>" }, { path, vaults });
+      const links = () => [
+        wrapper.get("nav a").attributes("href"),
+        wrapper.get('a[title="All notes"]').attributes("href"),
+        wrapper.get('[title="New note"]').element.closest("a").getAttribute("href"),
+        wrapper.findComponent(Home).get("a").attributes("href"),
+      ];
+      expect(links()).toEqual(["/", "/_/search?term=*&sortBy=1", "/_/new?folder=folder", "/_/new"]);
+      expect(wrapper.findAll("[data-vault-suffix]")).toEqual([]);
+      expect(await vaults.refresh()).toBe(true);
+      await flushPromises();
+      expect([router.currentRoute.value.fullPath, vaults.snapshot().selected.layout.mode]).toEqual([path, "root"]);
+      expect(wrapper.findAll("[data-vault-suffix]").map(suffix => suffix.text())).toEqual(["/globnotes", "/globnotes"]);
+      expect(links()).toEqual(["/globnotes/", "/_/search?term=*&sortBy=1&vault=globnotes",
+        "/_/new?folder=folder&vault=globnotes", "/_/new?vault=globnotes"]);
+    } finally { unbind(); await vaults.dispose(); }
   });
 
   it("renders quick-access rows, truncates the extra row and routes Show more", async () => {

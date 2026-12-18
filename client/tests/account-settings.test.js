@@ -244,6 +244,36 @@ it("lost setup reply checks readiness without replay", async () => {
   const c = owned(createIdentitySetupFormState({ submit, signIn, readStatus })); c.setField("username", "alice"); c.setField("password", "password"); await c.finish();
   expect([submit.mock.calls.length, readStatus.mock.calls, signIn.mock.calls, c.state.password]).toEqual([1, [[]], [["Setup finished. Sign in to continue."]], ""]);
 });
+it.each([
+  [true, true], [true, false], [false, false], [false, true],
+])("setup retries status before submitting when vault targeting changes from %s to %s", async (initialVaultTarget, vaultTarget) => {
+  const readStatus = vi.fn().mockRejectedValueOnce(Error("offline")).mockResolvedValue({ vaultTarget });
+  const submit = vi.fn(async () => ({ access_token: "token" }));
+  const c = owned(createIdentitySetupFormState({ readStatus, submit, initialVaultTarget }));
+  c.setField("username", "alice"); c.setField("password", "password");
+  expect(await c.loadStatus()).toBe(false);
+  expect(c.state.error).toBe("Setup is unavailable. Ask the server operator to check its accounts.");
+  const needsReview = !initialVaultTarget && vaultTarget;
+  expect(await c.finish()).toBe(!needsReview);
+  expect([readStatus.mock.calls, c.state.error, c.state.vaultTarget]).toEqual([[[], []], "", vaultTarget]);
+  if (needsReview) {
+    expect(submit.mock.calls).toEqual([]);
+    c.setField("everybody", "none");
+    expect(await c.finish()).toBe(true);
+  }
+  expect(submit.mock.calls).toEqual([[{ username: "alice", password: "password", updateId: expect.any(String),
+    ...(vaultTarget && { everybody: needsReview ? "none" : "view" }) }]]);
+});
+it("setup retains the status error and never submits if the retry also fails", async () => {
+  const readStatus = vi.fn().mockRejectedValue(Error("offline")), submit = vi.fn();
+  const c = owned(createIdentitySetupFormState({ readStatus, submit }));
+  c.setField("username", "alice"); c.setField("password", "password");
+  expect(await c.loadStatus()).toBe(false);
+  expect(await c.finish()).toBe(false);
+  expect([readStatus.mock.calls, submit.mock.calls, c.state.error]).toEqual([
+    [[], []], [], "Setup is unavailable. Ask the server operator to check its accounts.",
+  ]);
+});
 it("setup candidate follows the displayed login, not a late earlier enrollment", async () => {
   const held = Promise.withResolvers(), fresh = { ...candidate, key: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", secret: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP" };
   const submit = vi.fn(async () => ({ access_token: "token" }));

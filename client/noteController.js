@@ -201,12 +201,13 @@ export function createNoteController({
       return result;
     } finally { await reads.release(operation); }
   }
+  const getVaultId = () => captureVault?.()?.target.id;
   const urlSync = createNoteUrlSync({
     router, ownerId, getLocation, getPath: () => getContext().path,
-    ...(captureVault && { getVaultId: () => captureVault()?.target.id, getSessionId: () => saveOwner.queueState()?.sessionId,
+    ...(captureVault && { getVaultId, getSessionId: () => saveOwner.queueState()?.sessionId,
       resourceUrl: path => {
         const target = latestVault?.();
-        return target?.id === captureVault()?.target.id && target ? notePath(path, target) : null;
+        return target && target.id === getVaultId() ? notePath(path, target) : null;
       } }),
     getState: () => ({ isNewNote: isNewNote.value, editMode: editMode.value,
       editorMode: editorMode.value, editorLine: editorLine.value, viewLine: viewLine.value }),
@@ -370,7 +371,7 @@ export function createNoteController({
   }
   function navigationDecision(to) {
     const saveState = saveOwner.queueState();
-    return decideNavigation({ ...urlSync.state(), ownerId,
+    return decideNavigation({ ...urlSync.state(), ownerId, vaultId: getVaultId(),
       sessionId: saveState?.sessionId, activeSubmissionId: saveState?.active?.submissionId,
       resourceIdentity: resourceIdentity.value, editMode: editMode.value, editorMode: editorMode.value,
       canModify: canModify.value, queue: queueState.value, dirty: isDirty() }, to);

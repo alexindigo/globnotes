@@ -7,18 +7,25 @@ trusted same-origin code. Plugins can extend rendering, editing and app workflow
 ## Layout
 
 ```
-<vault>/.globnotes/plugins/my-plugin/
-├── manifest.json
-└── main.js
+<instance metadata>/plugins/my-plugin/
+  manifest.json
+  main.js
 ```
 
-(With `GLOBNOTES__METADATA_PATH` set, `<metadata>/<vault name>` replaces `<vault>/.globnotes`
-in every path below.)
+Instance metadata is `<base>/.globnotes/` by default, or `<metadata>/_/` with
+`GLOBNOTES__METADATA_PATH=<metadata>`. Vault state remains separate:
+`<vault>/.globnotes/` by default or `<metadata>/<vault name>/` with relocation.
 
-Two roots are scanned (internal first, vault overrides by ID):
+The shared catalog discovers two roots (manual instance overrides by ID):
 
-- `<repo>/plugins/<id>/` — built-ins shipped in the image
-- `<vault>/.globnotes/plugins/<id>/` — yours
+- `<repo>/plugins/<id>/` - built-ins shipped in the image
+- `<instance metadata>/plugins/<id>/` - manually installed plugins
+
+Each vault keeps its own enablement, settings, private data, and consent.
+Network and import approvals for one fingerprint do not authorize its
+replacement or another vault. Filesystem grants cannot reach another
+registered vault through an external path grant. See the
+[shared code and consent contract](plugin-api.md#shared-installed-code).
 
 ## manifest.json
 
@@ -147,8 +154,8 @@ their owners. Render pools stay lazy until rendering is first requested.
 The host owns one installed inventory for both roots. Discovery refreshes at
 catalogue, module/style and owner-reconciliation boundaries. Unchanged installed
 sources reuse their parsed descriptors; policy order and enablement do not change
-installed-source revisions. Invalid vault overrides remain visible failures, not
-fallbacks to an older built-in. Addressed settings pins are validated against the
+installed-source revisions. Invalid instance overrides remain visible failures
+instead of falling back to a built-in. Addressed settings pins are validated against the
 whole installed roster, including disabled and failed plugins.
 
 Source leases still check current selected paths, bytes and symlink topology at

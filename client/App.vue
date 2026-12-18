@@ -17,6 +17,8 @@
     <IdentityDialog v-if="app.state.signInVisible && !app.session.state.reloadRequired" :open="true" title="Sign in" size="compact" :cancel="app.closeSignIn">
       <LoginForm :on-authenticated="app.closeSignIn" dialog />
     </IdentityDialog>
+    <VaultCreation v-if="app.state.vaultCreation" :open="app.state.vaultCreationVisible"
+      :controller="app.state.vaultCreation" :on-close="app.closeVaultCreation" />
     <div class="contents" data-app-shell :inert="modalStack.length || app.session.state.reloadRequired ? '' : undefined">
       <QuickSwitcher
         v-model="isQuickSwitcherVisible"
@@ -30,6 +32,8 @@
         :permission-controller="permissions"
         :identity-controllers="identityControllers"
         :writable="permissionsWritable"
+        :can-create-vault="app.state.canCreateVault"
+        @create-vault="app.openVaultCreation"
         @logout="app.logoutFromSettings"
       />
       <PermissionRequestModal :request="activePermissionRequest" :presentation="requestPresentation" :narrow-error="narrowError" :narrow-host-text="narrowHostText" :on-narrow-text="permissionReview.setNarrowHost" :on-narrow-host="permissionReview.selectNarrowHost"
@@ -47,10 +51,11 @@
            share the column's edges by construction; the column centers
            on the window and yields to the pinned sidebar. -->
       <div
-        class="content-column flex min-h-0 flex-1 flex-col print:max-w-full"
+        class="flex min-h-0 flex-1 flex-col print:max-w-full"
         :class="{
+          'content-column': !showVaultLanding,
           'content-column--pinned':
-            sidebarVisible && sidebarPinned,
+            !showVaultLanding && sidebarVisible && sidebarPinned,
         }"
       >
         <NavBar
@@ -63,7 +68,15 @@
           @openSyncSettings="settingsModal?.openSettings('core:sync')"
         />
         <div class="min-w-0 flex-1 overflow-y-auto py-4">
-          <RouterView v-if="app.state.configReady" />
+          <RouterView v-if="app.state.configReady" v-slot="{ Component, route: destination }">
+            <Home v-if="destination.meta.vaultRoute?.kind === 'home'" :key="app.vaults?.latestTarget()?.id ?? 'home'" />
+            <NoVaultAccess
+              v-else-if="showVaultLanding"
+              :login="app.state.rootAccount.login" :vaults="app.state.readableVaults"
+              :can-create-vault="app.state.canCreateVault" :on-create-vault="app.openVaultCreation"
+            />
+            <component :is="Component" v-else />
+          </RouterView>
         </div>
       </div>
     </div>
@@ -98,7 +111,7 @@ import NavBar from "./partials/NavBar.vue";
 import QuickSwitcher from "./components/QuickSwitcher.vue";
 import CommandPalette from "./components/CommandPalette.vue";
 import LoadingIndicator from "./components/LoadingIndicator.vue";
-import router, { bindIdentityRouteSession } from "./router.js";
+import router, { bindIdentityRouteSession, navigateCreatedVault } from "./router.js";
 import { readPathPrefix } from "./pathPrefix.js";
 import { DIALOG_HOST, isActionAvailable, modalStack } from "./modalState.js";
 import Modal from "./components/Modal.vue";
@@ -106,6 +119,9 @@ import LoginForm from "./components/LoginForm.vue";
 import { reauthenticationRequest as reauthentication } from "./reauthentication.js";
 import { CONFLICT_INBOX, createConflictInbox } from "./conflictInbox.js";
 import { SYNC_STATUS, createSyncStatus } from "./syncStatusController.js";
+import VaultCreation from "./components/VaultCreation.vue";
+import NoVaultAccess from "./components/NoVaultAccess.vue";
+import Home from "./views/Home.vue";
 
 const globalStore = useGlobalStore();
 const dialogHost = ref(null);
@@ -126,7 +142,7 @@ const app = createIdentityApplication({
   vaults: { prefix: readPathPrefix() },
   confirmDeparture: request => settingsModal.value.confirmDeparture(request),
   setSettingsVisible: value => { isSettingsVisible.value = value; },
-  navigate: target => router.push(target), toast,
+  navigate: target => router.push(target), navigateVault: (path, options) => navigateCreatedVault(router, path, options), toast,
   loaded: () => loadingIndicator.value.setLoaded(), failed: () => loadingIndicator.value.setFailed(),
 });
 provide(IDENTITY_APPLICATION, app);
@@ -194,9 +210,11 @@ const showNavBar = computed(() => {
   return app.state.noteShell;
 });
 const showSidebar = computed(() => app.state.noteShell || route.name === "login");
+const showVaultLanding = computed(() => app.state.rootAccount &&
+  (route.meta.vaultRoute?.kind === "picker" || (route.name === "home" && !app.state.noteShell)));
 
 const showNavBarLogo = computed(() => {
-  return route.name !== "home";
+  return route.name !== "home" && route.meta.vaultRoute?.kind !== "home";
 });
 
 function toggleQuickSwitcher() {

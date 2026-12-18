@@ -144,6 +144,35 @@ describe("acknowledgement navigation authority", () => {
 });
 
 describe("logical note resources", () => {
+  it("keeps the edit active when root layout canonicalizes the same vault note", () => {
+    const current = state({ resourceIdentity: noteResourceIdentity("Seed", {}), vaultId: "original", editMode: true, dirty: true });
+    const to = { ...destination("note", "globnotes/Seed", "#source:L1"),
+      meta: { vaultRoute: { path: "Seed", target: { id: "original" } } } };
+    expect(decideNavigation(current, to)).toEqual({ type: "sync-editor", mode: "markdown", line: { from: 1, to: 1 } });
+  });
+
+  it("treats the same logical path in another vault as a departure", () => {
+    const current = state({ resourceIdentity: noteResourceIdentity("Same", {}), vaultId: "alpha", editMode: true });
+    const to = { ...destination("note", "beta/Same", "#source:L1"),
+      meta: { vaultRoute: { path: "Same", target: { id: "beta" } } } };
+    expect(decideNavigation(current, to)).toEqual(exit);
+    expect(decideNavigation({ ...current, dirty: true }, to)).toEqual(prompt);
+  });
+
+  it("requires a matching ID even when only one side has a vault", () => {
+    const to = destination("note", "Folder/Note", "#source:L2-4");
+    expect(decideNavigation(state({ vaultId: "alpha", editMode: true, dirty: true }), to)).toEqual(prompt);
+    expect(decideNavigation(state({ editMode: true, dirty: true }),
+      { ...to, meta: { vaultRoute: { path: "Folder/Note", target: { id: "alpha" } } } })).toEqual(prompt);
+  });
+
+  it("does not confuse a named vault home with an unsaved new note", () => {
+    const current = state({ resourceIdentity: noteResourceIdentity(null, {}), vaultId: "alpha", editMode: true, dirty: true });
+    const to = { ...destination("note", "alpha/", "#source:L1"),
+      meta: { vaultRoute: { kind: "home", path: "", target: { id: "alpha" } } } };
+    expect(decideNavigation(current, to)).toEqual(prompt);
+  });
+
   it("existing paths ignore query intent, but preserve literal path identity", () => {
     expect(noteResourceIdentity("A/B", { path: "other", folder: "other" })).toBe(noteResourceIdentity("A/B", {}));
     expect(noteResourceIdentity("A/B", {})).not.toBe(noteResourceIdentity("A%2FB", {}));

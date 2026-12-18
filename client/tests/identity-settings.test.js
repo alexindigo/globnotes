@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { nextTick, ref } from "vue";
+import { h, nextTick, ref } from "vue";
 import { mount } from "@vue/test-utils";
 import { heldOperation } from "../../tests/helpers/owned_operation.ts";
 import { createIdentityAccountPage, createIdentitySettingsControllers } from "../identitySettings.js";
@@ -23,18 +23,18 @@ const accountView = login => ({ id: login, login, credentialRevision: 0, totpEna
 const accessView = login => ({ revision: 0, signature: "signature", everybody: "view", grants: { [login]: "admin" }, named: [{ id: login, login }], declaredAdmin: null });
 const controlled = (label, owner) => ({ label, owner: () => owner, progress: { kind: "controlled", clock: "external" } });
 function fixture(options = {}) {
-  const config = ref(configFor()); let token = "alice-token";
+  const config = ref(configFor()), token = ref("alice-token");
   const account = { read: vi.fn(async () => accountView(config.value.accountId)), write: vi.fn(), enrol: vi.fn() };
   const access = { read: vi.fn(async () => accessView(config.value.accountId)), write: vi.fn(), createAccount: vi.fn() };
   const session = { key: () => identitySessionKey(config.value), snapshot: () => config.value,
-    tokens: { getStoredToken: () => token, clearStoredToken: vi.fn(() => { token = null; }) },
+    tokens: { getStoredToken: () => token.value, clearStoredToken: vi.fn(() => { token.value = null; }) },
     refresh: vi.fn(async () => true), invalidate: vi.fn(), logout: vi.fn(), beginCredentialHandoff: () => () => {}, ...options.session };
   const navigate = vi.fn(), toast = { add: vi.fn() };
   const controllers = createIdentitySettingsControllers({ session, account, access, navigate, toast,
     confirmDeparture: async () => "discard", ...options });
   closes.push(controllers.dispose);
-  return { config, account, access, session, controllers, navigate, toast,
-    replace(name = "bob", revision = 0) { token = `${name}-token`; config.value = configFor(name, revision); } };
+  return { config, account, access, session, controllers, navigate, toast, token,
+    replace(name = "bob", revision = 0) { config.value = configFor(name, revision); token.value = `${name}-token`; } };
 }
 it.each([[AccountSettings, "account"], [AccessSettings, "access"]])("clean replacement renders only the new owner in %s", async (View, kind) => {
   const f = fixture(); await f.controllers[kind].load();
@@ -43,6 +43,47 @@ it.each([[AccountSettings, "account"], [AccessSettings, "access"]])("clean repla
   await vi.waitFor(() => expect(f.controllers[kind].state.view).not.toBeNull());
   await wrapper.setProps({ controller: f.controllers[kind] });
   expect([wrapper.text().includes("alice"), wrapper.text().includes("bob")]).toEqual([false, true]);
+});
+it("an authority revision refreshes Access in place while retaining the mounted rows and Account", async () => {
+  const f = fixture(), { account, access } = f.controllers;
+  await Promise.all([account.load(), access.load()]);
+  const previousView = access.state.view;
+  const wrapper = mount({ render: () => h(AccessSettings, { controller: f.controllers.access }) });
+  closes.push(() => wrapper.unmount());
+  const row = wrapper.get('[data-account-row="alice"]').element;
+  const next = Promise.withResolvers();
+  f.access.read.mockReturnValueOnce(next.promise);
+  try {
+    f.config.value = configFor("alice", 1);
+    await nextTick();
+    expect(f.controllers.account).toBe(account);
+    expect(f.controllers.access).toBe(access);
+    expect(access.state.view).toBe(previousView);
+    expect(access.state.loading).toBe(true);
+    expect(wrapper.get('[data-account-row="alice"]').element).toBe(row);
+    expect(f.account.read.mock.calls).toEqual([[{ token: "alice-token" }]]);
+    expect(f.access.read.mock.calls).toEqual([[{ token: "alice-token" }], [{ token: "alice-token" }]]);
+    next.resolve({ ...accessView("alice"), revision: 1, named: [{ id: "alice", login: "alice-renamed" }] });
+    expect(await access.settle()).toBe(true);
+    expect(access.state.view.revision).toBe(1);
+    expect(wrapper.get('[data-account-row="alice"]').element).toBe(row);
+    expect(row.textContent).toContain("alice-renamed");
+  } finally { next.resolve(accessView("alice")); }
+});
+it.each([
+  ["accountId", "bob"], ["sessionGeneration", "new-session"], ["vaultId", "other"], ["token", "renewed-token"],
+])("a change to %s replaces and retires both settings controllers", async (field, value) => {
+  const f = fixture(), { account, access } = f.controllers;
+  await Promise.all([account.load(), access.load()]);
+  if (field === "token") f.token.value = value;
+  else f.config.value = { ...f.config.value, [field]: value };
+  expect(f.controllers.account).not.toBe(account);
+  expect(f.controllers.access).not.toBe(access);
+  expect(await Promise.all([account.load(), access.load()])).toEqual([null, null]);
+  await f.controllers.settle();
+  await Promise.all([f.controllers.account.settle(), f.controllers.access.settle()]);
+  expect(f.controllers.account.state.view).not.toBeNull();
+  expect(f.controllers.access.state.view).not.toBeNull();
 });
 it("an authority refresh during account creation does not lose the confirmed success notice", async () => {
   const response = Promise.withResolvers(), started = Promise.withResolvers();
@@ -63,7 +104,7 @@ it("clean full-identity replacement fences the original held Account read", asyn
   const f = fixture(), old = f.controllers.account; let hold;
   f.account.read.mockImplementationOnce(async () => { await hold(); return accountView("obsolete"); });
   await heldOperation(controlled("old account read", old), boundary => { hold = boundary; return old.load(); }, async work => {
-    await work.reached(); f.replace("alice", 1); await nextTick();
+    await work.reached(); f.config.value = { ...f.config.value, sessionGeneration: "new-session" }; await nextTick();
     expect(f.controllers.account).not.toBe(old); await f.controllers.account.load();
     expect(await work.result()).toBeNull();
     expect([old.state.view, f.controllers.account.state.view.login]).toEqual([null, "alice"]);
@@ -101,6 +142,33 @@ it("self-demotion projection cannot dispose its original late Access acknowledgm
     expect([access.state.status, access.state.unknown, access.state.mutable]).toEqual(["Access saved.", false, false]);
     expect(f.access.write.mock.calls.map(([, options]) => options)).toEqual([{ token: "alice-token" }]);
   });
+});
+it("restored Admin authority reloads a self-demoted Access form without replacing its owner", async () => {
+  const f = fixture(), { account, access } = f.controllers;
+  await access.load();
+  f.access.write.mockImplementation(async ({ updateId }) => ({
+    committed: true, updateId, capabilities: { canManageVault: false },
+  }));
+  access.setLevel("alice", "view");
+  expect(await access.requestCommit()).toBe(true);
+  expect(await access.confirmChange()).toBe(true);
+  expect(access.presentation.view).toBeUndefined();
+  f.config.value = configFor("alice", 1, "view");
+  expect(access.presentation.view).toBeUndefined();
+  expect(f.access.read.mock.calls).toEqual([[{ token: "alice-token" }]]);
+
+  const next = Promise.withResolvers();
+  f.access.read.mockReturnValueOnce(next.promise);
+  try {
+    f.config.value = configFor("alice", 2);
+    expect(access.presentation.view).toBeUndefined();
+    next.resolve({ ...accessView("alice"), revision: 2 });
+    expect(await access.settle()).toBe(true);
+    expect(f.controllers.account).toBe(account);
+    expect(f.controllers.access).toBe(access);
+    expect(access.presentation.view?.revision).toBe(2);
+    expect(f.access.read.mock.calls).toEqual([[{ token: "alice-token" }], [{ token: "alice-token" }]]);
+  } finally { next.resolve(accessView("alice")); }
 });
 it.each(["demotion", "replacement"])("retained Access work does not render old Admin rows after %s", async change => {
   const f = fixture(); const original = f.controllers.access;

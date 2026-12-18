@@ -30,24 +30,34 @@ every underscore in the name doubles. For example,
 is reserved for instance state. Schema section names such as `metadata` and
 `brand` remain valid vault names: `GLOBNOTES_METADATA_PATH` declares the notes
 path of a vault named `metadata`, never the instance metadata path. It is not an
-alias for `GLOBNOTES__METADATA_PATH`. The current single-vault runtime rejects
-unsupported declarations instead of treating old instance spellings as aliases.
+alias for `GLOBNOTES__METADATA_PATH`.
 
-Declare the served vault's path and optional Admin login together:
+Declare each vault's path and optional Admin login together:
 
 ```toml
 [vaults.entries.globnotes]
 path = "/srv/notes"
 admin = "alex"
+
+[vaults.entries.family]
+path = "/srv/family"
 ```
 
-The env equivalents are `GLOBNOTES_GLOBNOTES_PATH` and `GLOBNOTES_GLOBNOTES_ADMIN`.
+Use `GLOBNOTES_<NAME>_PATH` and `GLOBNOTES_<NAME>_ADMIN` for the env equivalents.
+For `globnotes` these are `GLOBNOTES_GLOBNOTES_PATH` and
+`GLOBNOTES_GLOBNOTES_ADMIN`; for `family` set `GLOBNOTES_FAMILY_PATH`.
 Set a path even if it is the default when declaring an Admin. This setting does
 not create the account. It gives Admin access when the matching login exists,
 and remains pending until then. Vault Access shows it as **Admin, Set by server**.
 Removing the Admin setting removes only the server-set grant; saved grants and the
 Everybody else fallback are unchanged. The shipped `vaults.entrydefaults` is a
-template, not an operator setting.
+template, not an operator setting. A sole `globnotes` vault keeps the root
+layout; other names and multiple vaults use named URLs such as `/family/`.
+
+`GLOBNOTES__VAULTS_BASEPATH` selects the base directory (default `/data`) for
+vaults created or adopted in the app. With no declarations, stored registrations
+and any imported v3 binding determine which vaults are served. A fresh instance
+with neither starts with zero vaults.
 
 Without relocation, instance data is `<base>/.globnotes/` and each vault's data
 is `<notes>/.globnotes/`. With `GLOBNOTES__METADATA_PATH=/etc/globnotes`, instance
@@ -66,13 +76,14 @@ not vault TOML leaves.
 `plugins.allowedsources` is an instance-only list of stable source IDs. Its
 shipped value is `["official"]`. Override it with `[plugins]` in the operator
 TOML or with `GLOBNOTES__PLUGINS_ALLOWEDSOURCES` (comma-separated; an empty
-value allows no sources). Vault settings cannot change it. A configured ID
+value allows no sources). `GLOBNOTES__PLUGINS_ALLOWED_SOURCES` is not an alias.
+Vault settings cannot change it. A configured ID
 does not register a producer, pick a URL, or grant runtime permissions.
 Configuration changes use the normal restart semantics.
 
-The shared-catalog installation boundary is preparatory. There is no
-downloader, installation endpoint, or button. No source is contacted during
-startup or plugin listing; the active server still uses single-vault discovery.
+The server discovers bundled code and manual overrides in the shared catalog.
+There is no downloader, installation endpoint, or button. No source is
+contacted during startup or plugin listing.
 
 ## First-account configuration
 
@@ -87,11 +98,11 @@ password = "REPLACE WITH YOUR PASSWORD"
 ```
 
 Set both values or neither; spaces in the password are kept. On first startup,
-globnotes creates the account without an implicit vault grant. Stop the server,
-run the [offline command](accounts-and-access.md#offline-commands)
-`vault grant-admin --vault globnotes --login alex`, then restart and sign in.
-Set **Everybody else** in **Vault Access**. To add an authenticator, open
-**Your account**.
+globnotes creates the account without an implicit vault grant. To grant access
+to an existing vault, declare its Admin or stop the server and use the
+[offline command](accounts-and-access.md#offline-commands)
+`vault grant-admin --vault <name> --login alex`. With no vaults, sign in and
+choose **Create vault** at the root. To add an authenticator, open **Your account**.
 
 Protect these values and remove them from the file or environment after use.
 On an initialized instance, they do not reset credentials or add another
@@ -120,11 +131,11 @@ as failed operations.
 ### Owned state-root permissions and durability
 
 The configured instance and vault metadata roots are the durability boundaries.
-Startup prepares both before serving requests. The server user needs
+Startup prepares instance metadata and opens available vaults separately. The server user needs
 read and search (`r+x`) permission on active roots and their owned directories,
 plus write permission wherever it creates or replaces entries. Failure to prepare
-an active root is a startup operator error naming the directory and required
-permission.
+the instance root stops startup. A vault that cannot open its stores is
+unavailable while other vaults can still serve.
 
 Every publication re-syncs the target directory and every directory back through
 its owned root, including directories left by an earlier failed attempt. Saves
@@ -188,17 +199,16 @@ rename can still be overwritten, as described above.
 Invalid TOML is retained. Plugin policy/settings writes still go to their existing
 owners, not to a second app-saved TOML copy. Branding images remain in `brand/`.
 
-## Current single-vault startup
+## Startup
 
-This version serves only the vault named `globnotes`, declared with
-`GLOBNOTES_GLOBNOTES_PATH` or `[vaults.entries.globnotes]`, otherwise at
-`<vaults.basepath>/globnotes` (default `/data/globnotes`). The notes folder must
-already exist. Other names or multiple declarations are rejected.
+Empty, single-vault and multi-vault instances use the same registry. Declare an
+existing notes directory to serve it; startup does not create missing declared
+notes folders. To create a vault on a zero-vault instance, complete account-only
+setup and choose **Create vault**.
 
-Version, all configuration scopes and installed plugin pins validate before
-metadata parents are prepared by the bound-file owner and services start.
-The launcher uses that same owner, never recursively chowns mounted notes, and
-retains PUID/PGID/non-root handling. Health uses the same nonsecret shell projection
+Version and configuration validate before startup proceeds. The bound-file owner
+prepares metadata parents. The launcher never recursively chowns mounted notes
+and retains PUID/PGID/non-root handling. Health uses the same nonsecret shell projection
 for address, port, prefix and allowed Host header. It does not write configuration
 or export resolved values as environment overrides.
 

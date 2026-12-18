@@ -33,6 +33,7 @@ const defaultRegistry = {
  * this owner composes controllers, decisions, handoffs and host path reads. */
 export function createSettingsSession({
   config, applyBrand, writable, isVisible, setVisible, focus,
+  canCreateVault = () => false, onCreateVault = () => {},
   permissionController,
   catalog = pluginCatalog, pages = settingsPages, registry = defaultRegistry,
   refreshCatalog: refreshRuntimeCatalog = refreshPluginRuntimeCatalog,
@@ -287,16 +288,29 @@ export function createSettingsSession({
     return true;
   }
   /** Close keeps pending/invalid drafts unless explicitly resolved. */
-  async function requestClose() {
-    if (identityControllers && !await identityControllers.resolveDeparture('closing Settings')) return false;
-    if (!await drivers.resolveDeparture("closing Settings")) return false;
-    if (!await inventory.resolveDeparture("closing Settings")) return false;
-    if (!await pageState.resolveDeparture(pageState.pageIds(), "closing Settings")) return false;
-    if (!await resolvePermissionDeparture(permissions.recoveryIds(), "closing Settings")) return false;
-    if (!await resolveCoreDeparture('closing Settings')) return false;
+  async function closeSettings(reason, current = () => true) {
+    if (identityControllers && !await identityControllers.resolveDeparture(reason)) return false;
+    if (!await drivers.resolveDeparture(reason)) return false;
+    if (!await inventory.resolveDeparture(reason)) return false;
+    if (!await pageState.resolveDeparture(pageState.pageIds(), reason)) return false;
+    if (!await resolvePermissionDeparture(permissions.recoveryIds(), reason)) return false;
+    if (!await resolveCoreDeparture(reason) || !current()) return false;
     core.stopCapture(); closePathChoice();
     setVisible(false);
     return true;
+  }
+  function requestClose() { return closeSettings("closing Settings"); }
+
+  let openingVaultCreation = false;
+  async function requestCreateVault() {
+    if (openingVaultCreation || !isVisible() || !canCreateVault()) return false;
+    const current = identityControllers?.captureCredential?.() ?? (() => true);
+    openingVaultCreation = true;
+    try {
+      if (!await closeSettings("creating a vault", () => current() && isVisible() && canCreateVault()) || !current()) return false;
+      onCreateVault();
+      return true;
+    } finally { openingVaultCreation = false; }
   }
   async function reloadCurrentPage() {
     if (!await pageState.resolveDeparture([currentPageId.value], "reloading")) return;
@@ -413,7 +427,7 @@ export function createSettingsSession({
     core, permissions, pageState, inventory, drivers, identityControllers, confirmDeparture: askDeparture,
     setRiskVisible: value => { riskVisible.value = value; },
     setDepartureVisible: value => { departureVisible.value = value; },
-    openSettings, selectPage, requestClose, reloadCurrentPage, decideDeparture,
+    openSettings, selectPage, requestClose, requestCreateVault, reloadCurrentPage, decideDeparture,
     togglePlugin, togglePluginRow, toggleAutoEnable, toggleLineNumbers, toggleDebug, discardInventoryChoice, managePlugin, toggleExpansion,
     approveScope, deleteScope, togglePermissionMaster, permissionHostAction, discardPermission, resolveRisk,
     cancelBranding, discardDriverDraft, cancelDriverAdd, resetCoreBranding, parentPath, closePathChoice, browseField, loadPathChoices, selectPath, choosePathEntry, dispose,

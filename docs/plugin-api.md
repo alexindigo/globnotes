@@ -7,7 +7,7 @@ host interfaces. Enablement, plugin configuration and plugin data belong to
 the **vault** (following Obsidian's ownership model); theme/keybindings stay
 browser preferences.
 
-## Shared installed code (preparatory)
+## Shared installed code
 
 The shared catalog reads bundled application code and instance overrides in
 `<instance metadata>/plugins/<id>/`. A versioned `plugin-catalog.json` selects
@@ -16,8 +16,8 @@ manual discovery. Unpublished generations never change which code is selected.
 Browser code is identified by its installed fingerprint across server restarts.
 Manual overrides are not labeled `official`; invalid overrides do not fall back
 to a different source.
-The active single-vault server still discovers code in the vault metadata.
-There is no automatic move, install endpoint, button, or fetch on startup or list.
+There is no automatic move from vault-local plugin folders, installation
+endpoint, button, or fetch on startup or list.
 
 Future installation code supplies a trusted source producer that verifies a
 stage and supplies its fingerprint. The catalog rechecks the bytes and requires
@@ -33,13 +33,14 @@ The instance-scoped catalog does not block updates on unrelated or offline vault
 `validateConfiguration()` checks each vault's TOML and environment pins; a pin to a removed setting makes only that vault report `open_failed` with a pin error.
 Sibling vaults keep serving while the operator updates or removes the stale pin.
 
-On this prepared path, a change of code fingerprint requires each vault's
+Changing the code fingerprint requires each vault's
 Admin to approve network and remote imports again. Old consent is retained as
 history, not delegated to the replacement. Render Workers can natively read
 their plugin code and the fixed host-shared modules only. Use `ctx.readNote`
-and `ctx.readFile` for data: declared grants are checked by the host against the
-vault's root ownership. These changes do not sandbox same-origin browser code.
-They will apply to normal serving at the multi-vault cutover.
+and `ctx.readFile` for data: the host checks grants against the current vault
+layout and blocks access to other registered vault roots. Nested vault files
+remain visible through their parent's vault if its own policy permits. Browser
+code still runs as trusted same-origin code.
 
 ## The default: `on-*` hooks
 

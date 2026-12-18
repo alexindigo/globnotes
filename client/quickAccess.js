@@ -18,19 +18,19 @@ export function quickAccessQuery(config) {
   ];
 }
 
-export function quickAccessTarget(config) {
+export function quickAccessTarget(config, target) {
   return vaultPageTarget({ name: "search", query: {
     [params.searchTerm]: config.quickAccessTerm,
     [params.sortBy]: searchSortOptions[config.quickAccessSort],
-  } });
+  } }, target);
 }
 
-export function homeSearchTarget(input) {
+export function homeSearchTarget(input, target) {
   const term = input.trim();
-  return term ? vaultPageTarget({ name: "search", query: { [params.searchTerm]: term } }) : null;
+  return term ? vaultPageTarget({ name: "search", query: { [params.searchTerm]: term } }, target) : null;
 }
 
-export function createQuickAccess({ config, toast, loadNotes = getNotes, reportError = apiErrorHandler } = {}) {
+export function createQuickAccess({ config, getTarget, toast, loadNotes = getNotes, reportError = apiErrorHandler } = {}) {
   const notes = ref([]);
   const loaded = ref(false);
   const load = ref({ status: "loading" });
@@ -57,7 +57,7 @@ export function createQuickAccess({ config, toast, loadNotes = getNotes, reportE
   }
 
   function snapshot() {
-    return { notes: notes.value, loaded: loaded.value, load: load.value, moreTarget: quickAccessTarget(config()) };
+    return { notes: notes.value, loaded: loaded.value, load: load.value, moreTarget: quickAccessTarget(config(), getTarget?.()) };
   }
 
   const release = subscribeVaultNotes(init);

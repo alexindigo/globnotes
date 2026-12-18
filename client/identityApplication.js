@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-import { computed, reactive, readonly, ref } from "vue";
+import { computed, reactive, readonly, ref, shallowRef, watch } from "vue";
 import { createIdentityAppSession } from "./appSession.js";
 import { createIdentitySetupFormState } from "./setupFormState.js";
 import { createIdentitySettingsControllers, createIdentityAccountPage } from "./identitySettings.js";
@@ -14,8 +14,9 @@ import { createIdentityLoginState } from "./loginFlow.js";
 import { matchReauthentication } from "./reauthentication.js";
 import { canCreateNote } from "./noteCreation.js";
 import { createVaultState } from "./vaultState.js";
+import { createVaultCreationState } from "./vaultCreationState.js";
 import { bindVaultTransport } from "./api.js";
-import { bindVaultPaths, vaultPageTarget } from "./notePath.js";
+import { appRelativePath, bindVaultPaths, vaultPageTarget } from "./notePath.js";
 import { bindVaultPreferences } from "./vaultPreferenceScope.js";
 
 export const IDENTITY_APPLICATION = Symbol("identity application");
@@ -23,7 +24,7 @@ export const IDENTITY_APPLICATION = Symbol("identity application");
 /** Injection seam for I14c. Constructing this factory installs no global
  * transport, route or active application. All workflows stay in plain modules. */
 export function createIdentityApplication({ config, setConfig, tokens, transport, store,
-  navigate, toast, loaded = () => {}, failed = () => {}, outage = () => {}, currentRoute = () => null,
+  navigate, navigateVault, toast, loaded = () => {}, failed = () => {}, outage = () => {}, currentRoute = () => null,
   reauthenticate, resolve = resolveParticipants, settle = resolve === resolveParticipants ? resolveParticipantSettlement : resolve, applyBrand,
   index: indexAdapters, runtime: runtimeAdapters, changes: changesAdapters,
   setup: setupAdapters, account, access, confirmDeparture, setSettingsVisible = () => {}, vaults: vaultAdapters } = {}) {
@@ -39,6 +40,7 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
   custody.defer(async () => { (await session.dispose()).throwIfFailed(); });
   const hasLiveConfig = computed(() => session.key() != null);
   const io = session.transport;
+  const prefix = vaultAdapters?.prefix ?? "";
   if (vaultAdapters) {
     vaults = createVaultState({ ...vaultAdapters, io, captureCredential: session.captureCredential, resolve,
       acceptProjection: projection => session.adopt(projection), refused: vaultAdapters.refused ?? failed });
@@ -49,6 +51,66 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
     return scope?.target ? io.bindVault(scope.target, scope.current) : null;
   };
   const vaultIO = () => vaults ? captureVault() : io;
+  const vaultCreationVisible = ref(false), vaultCreationController = shallowRef(null);
+  const canCreateVault = computed(() => Boolean(vaults && session.state.ready && !config()?.setupRequired &&
+    !config()?.principal?.passwordChangeRequired && vaults.snapshot().canCreateVault));
+  const rootAccount = computed(() => {
+    const principal = config()?.principal;
+    return hasLiveConfig.value && principal?.kind === "account" && !principal.passwordChangeRequired ? principal : null;
+  });
+  const readableVaults = computed(() => vaults?.snapshot().vaults.filter(vault =>
+    vault.status === "active" && vault.capabilities.canRead) ?? []);
+  const retiringCreations = new Set();
+  let creationCredential;
+
+  function retireVaultCreation() {
+    const controller = vaultCreationController.value;
+    vaultCreationVisible.value = false;
+    vaultCreationController.value = null;
+    creationCredential = null;
+    const pending = controller?.dispose();
+    if (pending) {
+      retiringCreations.add(pending);
+      const release = () => retiringCreations.delete(pending);
+      pending.then(release, release);
+    }
+  }
+  const stopCreationWatch = watch([session.key, () => vaultCreationController.value && creationCredential()],
+    ([, current]) => { if (current === false) retireVaultCreation(); }, { flush: "sync" });
+  custody.defer(() => Promise.allSettled(retiringCreations));
+  custody.defer(stopCreationWatch);
+
+  function captureRoute() {
+    const captured = currentRoute();
+    return { href: `${prefix}${captured?.fullPath || "/"}`, current: () => currentRoute() === captured };
+  }
+  async function openVaultDestination(href, options) {
+    if (!await navigateVault(appRelativePath(href, prefix), options)) return false;
+    return vaults.latestTarget()?.id === options.vaultId;
+  }
+  function closeVaultCreation() {
+    if (vaultCreationController.value && !vaultCreationController.value.snapshot().canLeave) return false;
+    retireVaultCreation();
+    return true;
+  }
+  function openVaultCreation() {
+    if (!canCreateVault.value || session.isDisposed()) return false;
+    if (!vaultCreationController.value) {
+      creationCredential = session.captureCredential();
+      const controller = createVaultCreationState({
+        postVault: (payload, options) => io.postVault(payload, options), vaults, prefix,
+        captureCredential: session.captureCredential, captureRoute, navigate: openVaultDestination,
+      });
+      controller.subscribe(state => {
+        if (state.phase !== "opened" || !state.canLeave || vaultCreationController.value !== controller) return;
+        setSettingsVisible(false);
+        closeVaultCreation();
+      });
+      vaultCreationController.value = controller;
+    }
+    vaultCreationVisible.value = true;
+    return true;
+  }
   async function readVaultConfig(io, options) {
     const retained = vaults.retainedTarget();
     const current = session.captureCredential(), status = await io.getStatus(options);
@@ -92,11 +154,11 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
   custody.defer(async () => { const report = await changes.dispose(); if (report.errors.length) throw new AggregateError(report.errors, "Vault changes cleanup failed"); });
   const setup = createIdentitySetupFormState({ ...setupAdapters,
     beforeCommit: async () => await resolve("finishing setup") === "proceed",
-    captureHandoff({ username, everybody }) {
+    captureHandoff({ username, everybody, vaultTarget }) {
       const route = currentRoute();
       const redirect = route?.name === "setup" ? route.query?.redirect : null;
       return Object.freeze({ username, everybody,
-        redirect: typeof redirect === "string" && /^\/(?![\\/])/.test(redirect) ? redirect : null,
+        redirect: vaultTarget && typeof redirect === "string" && /^\/(?![\\/])/.test(redirect) ? redirect : null,
         current: () => currentRoute() === route });
     },
     completed: async (result, { username, everybody, redirect, current }) => {
@@ -105,7 +167,8 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
       const failure = await navigate(redirect ?? { name: "home" });
       if (!failure && accepted.current()) {
         const access = { edit: "Everybody else can view and edit this vault.", view: "Everybody else can view this vault.", none: "Everybody else has no access to this vault." };
-        toast.add(getToastOptions(`Signed in as ${accepted.principal.login}. ${access[everybody]}`, "Setup finished", "success"));
+        const detail = everybody ? ` ${access[everybody]}` : "";
+        toast.add(getToastOptions(`Signed in as ${accepted.principal.login}.${detail}`, "Setup finished", "success"));
       }
     },
     signIn: async (message, { redirect, current }) => {
@@ -124,13 +187,17 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
       return custody.defer(bindVaultTransport(captureVault));
     },
     state: readonly(reactive({ configReady: computed(() => session.state.ready), hasLiveConfig, signInVisible,
-      noteShell: computed(() => hasLiveConfig.value && config().capabilities?.canRead === true && !["account", "login", "setup"].includes(currentRoute()?.name)) })),
+      canCreateVault, vaultCreationVisible, vaultCreation: vaultCreationController, rootAccount, readableVaults,
+      noteShell: computed(() => hasLiveConfig.value && config().capabilities?.canRead === true &&
+        (!vaults || Boolean(vaults.snapshot().selected)) && !["account", "login", "setup"].includes(currentRoute()?.name)) })),
+    openVaultCreation, closeVaultCreation,
     createLogin({ redirect, authenticated, isCurrent }) {
       const recovery = matchReauthentication(authenticated, isCurrent);
       async function canReadLanding(path) {
         if (session.snapshot().capabilities.canRead) return true;
         if (!vaults || !await vaults.refresh()) return false;
-        return !!vaults.locate(`${vaultAdapters.prefix ?? ""}${path || "/"}`).target;
+        const landing = vaults.locate(`${prefix}${path || "/"}`);
+        return landing.kind === "picker" || !!landing.target;
       }
       return createIdentityLoginState({ session, navigate, redirect, authenticated, isCurrent, recovery, toast, canReadLanding });
     },
@@ -160,6 +227,7 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
     refreshConfig: session.refreshLive, logoutFromSettings: session.logout,
     dispose() {
       if (closing) return closing;
+      retireVaultCreation();
       closing = Promise.resolve().then(() => custody.releaseAll());
       custody.retire(); void session.dispose(); return closing;
     },

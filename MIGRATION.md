@@ -26,23 +26,33 @@ maintenance releases do not move `latest` back to v2.
 
 ## Preparing a v3 deployment
 
-Back up the notes and metadata before changing mounts or configuration. This
-version serves one vault named `globnotes`, with the same note URL paths as v2.
-The default notes directory is `/data/globnotes`, not `/data`. Mount the existing
-notes there or set `GLOBNOTES_GLOBNOTES_PATH` to their directory. Startup neither
-creates the notes directory nor moves notes or state.
+Back up notes and metadata before changing mounts or configuration. An existing
+v3 vault binding is imported into the registry with its stable ID and existing
+access. Preserve its original paths. For an existing notes folder without a v3
+binding, set `GLOBNOTES_GLOBNOTES_PATH=/data/globnotes` (or use the path where you
+mounted it). A sole vault named `globnotes` serves the same note URLs as v2.
+Other layouts serve named vaults at `/<name>/`; old root note links cannot
+identify a vault after the layout changes.
+
+The multi-vault build starts with zero, one, or many vaults. A fresh instance
+with no declarations opens account-only setup, then offers **Create vault**.
+Creation or explicitly confirmed adoption uses a folder beneath
+`GLOBNOTES__VAULTS_BASEPATH`. Startup does not create missing declared notes
+folders or move notes or state. See [Vaults](docs/vaults.md).
 
 Instance data lives at `<base>/.globnotes/` and vault data at
 `<notes>/.globnotes/`. With `GLOBNOTES__METADATA_PATH=/state`, they live at
-`/state/_/` and `/state/globnotes/` respectively. Startup does not convert
+`/state/_/` and `/state/<name>/` respectively. Startup does not convert
 `config.json` to TOML, move external metadata or delete legacy index files.
 Do not assume v2 branding, plugin settings or other app state will transfer.
 
 If you start without a legacy record and want the old public behavior, create a
 named Admin and choose **Everybody else: Edit** for public editing or **View**
 for public reading. **No access** makes the vault private to named accounts
-with grants. The setup screen makes its creator Admin. A configured first
-account gets no implicit grant; use the offline `vault grant-admin` command.
+with grants. Web setup grants Admin only for an available sole `globnotes` vault
+that has no saved access. Otherwise, create a vault after setup or get access
+to an existing one through a grant. A configured first account gets no implicit
+vault access; use a declared Admin or the offline `vault grant-admin` command.
 See [Accounts and vault access](docs/accounts-and-access.md#offline-commands).
 
 ## Environment variables
@@ -84,6 +94,9 @@ Obsidian. Custom keeps its overrides and uses Obsidian for the remaining keys.
 - REST updates and renames require `base` or `baseContent`; deletes require
   `?base_version=`. MCP updates and deletes require `expected_last_modified` or
   `expected_hash`. See [Bases](docs/hub.md#bases) and [MCP writes](docs/mcp.md#writes-and-plugins).
+- Named layouts require `?vault=<name>` on vault-scoped REST and MCP requests.
+  Move custom installed code into the instance's `plugins/` directory manually
+  after backing it up. Saved settings and consent belong to each vault.
 - Plugin contract 2 requires `base` for plugin writes, and render Workers cannot
   write files directly. See [Contract version](docs/plugin-api.md#contract-version).
 - The search index is derived data. An older format is rebuilt from the live

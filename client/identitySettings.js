@@ -44,9 +44,11 @@ export function createIdentitySettingsControllers({ session, config = session.sn
   account: accountIO, access: accessIO } = {}) {
   let excluded = null, disposed = false, closing = null, resolvingDeparture = false;
   const custody = createOwnershipScope();
-  const identity = () => [config().accountId, session.key(), session.tokens.getStoredToken()];
-  let activeIdentity = identity();
-  const sameIdentity = () => identity().every((value, index) => value === activeIdentity[index]);
+  const ownerFields = [() => config().accountId, () => config().sessionGeneration ?? null,
+    () => config().vaultId ?? null, () => session.tokens.getStoredToken()];
+  const identity = () => ownerFields.map(read => read());
+  const authorityRevision = () => config().authorityRevision ?? null;
+  let activeIdentity = identity(), activeRevision = authorityRevision();
   const active = shallowRef();
   async function before(kind) {
     excluded = kind;
@@ -81,20 +83,34 @@ export function createIdentitySettingsControllers({ session, config = session.sn
   active.value = create();
   const retainedWork = () => ["account", "access"].filter(kind => active.value[kind].retainedWork());
   const work = () => retainedWork().filter(kind => kind !== excluded);
+  function shouldReload({ state }) {
+    // A demoted Access form drops its view but still needs to reload on regrant.
+    return Boolean(state.view || state.loading || state.demoted);
+  }
   // Publish the clean replacement before invoking old cleanup, which may reenter.
   // G5 owns late reads; P02 joins their cleanup at whole-composition disposal.
-  function replace(reload = true) {
-    if (disposed || resolvingDeparture || session.key() == null || sameIdentity() || retainedWork().length) return false;
+  function replace(reload) {
     const previous = active.value;
-    const visible = ["account", "access"].filter(kind => previous[kind].state.view || previous[kind].state.loading);
-    activeIdentity = identity();
+    const visible = ["account", "access"].filter(kind => shouldReload(previous[kind]));
     active.value = create();
     void previous.account.dispose(); void previous.access.dispose();
     if (reload) for (const kind of visible) void active.value[kind].load();
-    return true;
   }
-  const stop = watch([() => config().accountId, session.key, () => session.tokens.getStoredToken(),
-    () => retainedWork().length], () => replace(), { flush: "sync" });
+  function synchronize(reload = true) {
+    if (disposed || resolvingDeparture || session.key() == null || retainedWork().length) return;
+    const nextIdentity = identity(), revision = authorityRevision();
+    if (!nextIdentity.every((value, index) => value === activeIdentity[index])) {
+      activeIdentity = nextIdentity;
+      activeRevision = revision;
+      replace(reload);
+    } else if (revision !== activeRevision) {
+      activeRevision = revision;
+      const { access } = active.value;
+      if (shouldReload(access)) void access.load();
+    }
+  }
+  const stop = watch([...ownerFields, session.key, authorityRevision,
+    () => retainedWork().length], () => synchronize(), { flush: "sync" });
   const departurePages = () => work().map(kind => ({ page: { label: kind === "account" ? "Your account" : "Access" },
     canSave: kind === "access" && active.value.access.state.canSave,
     uncertain: kind === "access" && (active.value.access.state.unknown || active.value.access.state.provisioningUnknown) }));
@@ -104,24 +120,24 @@ export function createIdentitySettingsControllers({ session, config = session.sn
     async settle() {
       const group = active.value;
       for (const kind of work()) if (!await group[kind].settle()) return false;
-      replace(); return true;
+      synchronize(); return true;
     },
     async resolveDeparture(reason, decision) {
       const group = active.value, kinds = work();
-      if (!kinds.length) { replace(); return true; }
+      if (!kinds.length) { synchronize(); return true; }
       const pages = departurePages();
       const choice = decision ?? await confirmDeparture({ reason, pages, canSave: pages.every(page => page.canSave) });
       if (disposed || active.value !== group) return false;
       if (choice === "save") {
         if (kinds.includes("account")) return false;
         const saved = await group.access.resolveDeparture(reason, "save");
-        replace(); return saved;
+        synchronize(); return saved;
       }
       if (choice !== "discard") return false;
       resolvingDeparture = true;
       try { for (const kind of kinds) if (!await group[kind].discard()) return false; }
       finally { resolvingDeparture = false; }
-      replace(false); return true;
+      synchronize(false); return true;
     },
     dispose() {
       if (closing) return closing;

@@ -5,7 +5,7 @@ import { createPinia } from "pinia";
 import { afterEach, describe, expect, it } from "vitest";
 import Logo from "../components/Logo.vue";
 import { useGlobalStore } from "../globalStore.js";
-import { logoVaultSuffix } from "../vaultState.js";
+import { logoVaultName, logoVaultSuffix } from "../vaultState.js";
 
 enableAutoUnmount(afterEach);
 
@@ -39,6 +39,7 @@ it.each([
   ["unavailable snapshot", null, ""],
 ])("formats the logo suffix for a %s", (_, state, suffix) => {
   expect(logoVaultSuffix(state)).toBe(suffix);
+  expect(logoVaultName(state)).toBe(suffix.slice(1));
 });
 
 it("omits the suffix by default and whenever the prop is empty", async () => {

@@ -1,11 +1,74 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { createVaultState } from "../vaultState.js";
+import { boundedMilestone } from "./helpers/bounded-milestone.js";
 
 const member = (id, name = id) => ({ id, name, status: "active", capabilities: { canRead: true, canEdit: true, canManageVault: false } });
 const listing = (vaults, mode, revision) => ({ vaults, layout: { mode, revision }, canCreateVault: true });
 
 describe("vault selection", () => {
+  it.each(["earlier", "later"])("both same-credential callers succeed when the %s read finishes first", async first => {
+    const old = Promise.withResolvers(), latest = Promise.withResolvers();
+    const oldEntered = Promise.withResolvers(), latestEntered = Promise.withResolvers();
+    const a = member("A", "globnotes"), b = member("B", "family");
+    const root = listing([a], "root", 1), named = listing([a, b], "named", 2);
+    const getVaults = vi.fn()
+      .mockImplementationOnce(() => { oldEntered.resolve(); return old.promise; })
+      .mockImplementationOnce(() => { latestEntered.resolve(); return latest.promise; });
+    const owner = createVaultState({ io: { getVaults }, captureCredential: () => () => true });
+    try {
+      const firstRead = owner.refresh();
+      await boundedMilestone(oldEntered.promise, "first registry read entered");
+      const secondRead = owner.refresh();
+      await boundedMilestone(latestEntered.promise, "second registry read entered");
+      if (first === "earlier") old.resolve(root);
+      latest.resolve(named);
+      expect(await secondRead).toBe(true);
+      old.resolve(root);
+      expect(await firstRead).toBe(true);
+      expect(owner.snapshot()).toEqual({ ...named, selected: null });
+    } finally { old.resolve(root); latest.resolve(named); await owner.dispose(); }
+  });
+
+  it("reports a failed replacement to the earlier caller without installing its obsolete list", async () => {
+    const old = Promise.withResolvers(), entered = Promise.withResolvers();
+    const root = listing([member("A", "globnotes")], "root", 1);
+    const failure = new Error("registry unavailable");
+    const getVaults = vi.fn()
+      .mockImplementationOnce(() => { entered.resolve(); return old.promise; })
+      .mockRejectedValueOnce(failure);
+    const owner = createVaultState({ io: { getVaults }, captureCredential: () => () => true });
+    try {
+      const firstRead = owner.refresh();
+      await boundedMilestone(entered.promise, "first registry read entered");
+      const secondRead = owner.refresh();
+      old.resolve(root);
+      await expect(secondRead).rejects.toBe(failure);
+      expect(await firstRead).toBe(false);
+      expect(owner.snapshot()).toEqual({ layout: null, vaults: [], selected: null, canCreateVault: false });
+    } finally { old.resolve(root); await owner.dispose(); }
+  });
+
+  it("returns false to an aborted caller while the same credential's other read succeeds", async () => {
+    const old = Promise.withResolvers(), entered = Promise.withResolvers();
+    const root = listing([member("A", "globnotes")], "root", 1);
+    const named = listing([member("A", "globnotes"), member("B", "family")], "named", 2);
+    const getVaults = vi.fn()
+      .mockImplementationOnce(() => { entered.resolve(); return old.promise; })
+      .mockResolvedValueOnce(named);
+    const owner = createVaultState({ io: { getVaults }, captureCredential: () => () => true });
+    const abort = new AbortController();
+    try {
+      const firstRead = owner.refresh({ signal: abort.signal });
+      await boundedMilestone(entered.promise, "abortable registry read entered");
+      const secondRead = owner.refresh();
+      old.resolve(root);
+      abort.abort();
+      expect(await Promise.all([firstRead, secondRead])).toEqual([false, true]);
+      expect(owner.snapshot()).toEqual({ ...named, selected: null });
+    } finally { old.resolve(root); await owner.dispose(); }
+  });
+
   it("rejects obsolete lists and never picks a remembered or hidden name", async () => {
     let generation = 0;
     const stale = Promise.withResolvers(), entered = Promise.withResolvers();

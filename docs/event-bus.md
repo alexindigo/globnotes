@@ -42,10 +42,9 @@ including reentrant delivery; `note:edit-start`,
 
 ## Topic registry
 
-Prepared multi-vault routing attaches `vaultId` to accepted `note:open` and
-`search:perform` facts. These are committed route facts, not departure intents.
-The single-vault path keeps the existing payload. A denied or cancelled
-traversal publishes no destination fact.
+Vault routing attaches `vaultId` to accepted `note:open` and `search:perform`
+facts. These report committed routes. A denied or cancelled traversal publishes
+no destination fact.
 
 | # | Topic | Payload | Published from |
 |---|---|---|---|

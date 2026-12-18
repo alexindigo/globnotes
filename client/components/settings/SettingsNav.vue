@@ -11,11 +11,15 @@
         :aria-current="page.active ? 'page' : undefined" :data-settings-nav-id="page.id" @click="onSelect(page.target)">
         {{ page.label }}
       </button>
+      <button v-if="group.id === 'account' && canCreateVault" type="button" class="focus-ring"
+        data-settings-action="create-vault" @click="onCreateVault()">
+        Create vault
+      </button>
     </div>
   </nav>
 </template>
 <script setup>
-defineProps({ groups: Array, onSelect: Function, attentionItems:{type:Array,default:()=>[]} });
+defineProps({ groups: Array, onSelect: Function, canCreateVault: Boolean, onCreateVault: Function, attentionItems:{type:Array,default:()=>[]} });
 </script>
 <style scoped>
 .settings-nav { flex-shrink:0; width:13rem; min-width:0; overflow-y:auto; padding:1rem 0; border-right:1px solid rgb(var(--theme-border)); }

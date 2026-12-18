@@ -446,13 +446,12 @@ context, later-check expiry, context-free callback refusal and reentrant
 ordinary/background refusal. Type contracts reject callback invocations without
 a context and construction of a context DTO.
 
-The preparatory instance sign-in API returns an issued principal and a lazy
+The instance sign-in API returns an issued principal and a lazy
 response body, never raw token fields. Its private stream retains signed bytes
 and the claimed proof until native enqueue or cancellation. Parent, claim and
 session-validation callbacks precede the final lifetime fences. Proof completion
 and retirement happen after actual delivery, not before those fences. Tests
-consume the real JSON response body through a test-only consumer helper; active
-legacy sign-in handlers are unchanged.
+consume the real JSON response body through a test-only consumer helper.
 Inspection returns a plain envelope; token bytes are delivered data, never a
 pending inspection result.
 
@@ -466,7 +465,7 @@ verification remain generic, including adapter-thrown errors with that code.
 ## Credential publication dependencies (P09-P10)
 
 Credential commands pass their admitted domain/aggregate lease through the sealed
-transition and repository adapter to the identity writer. Prepared account writes
+transition and repository adapter to the identity writer. Account writes
 retain the same chain; offline recovery also retains the issued recovery-lock
 lease. Storage validation runs before final fences for every ancestor, rather
 than relying on nested assertion callbacks that finish before storage checks.

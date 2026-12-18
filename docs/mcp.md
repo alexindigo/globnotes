@@ -8,21 +8,21 @@ separate process. It uses the same authentication, write path and plugin guards
 as the web app and the REST API, and grants nothing that the same token doesn't
 already grant there.
 
-## Prepared multi-vault transport
+## Multi-vault transport
 
-Production remains single-vault. In the prepared multi-vault layout MCP uses
-`P/_/mcp?vault=family`, where `P` is the optional instance prefix. Only the
-sole-`globnotes` layout may omit `vault`. Bind the target in the transport URL,
-not in tool arguments. Target validation does not change host and Origin
-checks, per-client rate limits, or each tool's read/write requirements. An
-unavailable vault returns 503 only to a verified member; hidden and unknown
-targets use the same 404.
+In named layouts use `P/_/mcp?vault=family`, where `P` is the optional instance
+prefix. Only the sole-`globnotes` root layout may omit `vault`. Bind the target in
+the transport URL. An account's token is instance-wide; each request resolves
+that account's access and obtains a lease for the selected vault. A token or
+lease does not carry access from another vault. Host and Origin checks, client
+rate limits, and tool permissions still apply. An unavailable vault returns
+503 only to a verified member; hidden and unknown targets use the same 404.
 
 ## The endpoint
 
 | # | Item | Value |
 |---|---|---|
-| 1 | URL | `<origin><prefix>/_/mcp`, e.g. `http://globnotes.home/_/mcp`, or `http://nas.home/mom/_/mcp` with `GLOBNOTES__SERVER_PATHPREFIX=/mom` |
+| 1 | URL | `<origin><prefix>/_/mcp`, e.g. `http://globnotes.home/_/mcp?vault=family` for a named vault, or `http://nas.home/mom/_/mcp` for root layout with `GLOBNOTES__SERVER_PATHPREFIX=/mom` |
 | 2 | Transport | Streamable HTTP, stateless: every JSON-RPC message is one `POST`, answered with one JSON body. No sessions and no server-sent event streams. The server sends no change notifications, so `subscriptions/listen` answers `404` (method not found) |
 | 3 | Protocol revisions | 2026-07-28 and the 2025 revisions (`initialize` handshake), from the same endpoint |
 | 4 | `GET`, `DELETE` | `405 Method Not Allowed`, `Allow: POST` |
@@ -65,8 +65,12 @@ tokens or MCP OAuth.
 
 ## Client configuration
 
-The examples use `http://globnotes.home/_/mcp`; replace it with your server's address and
-prefix. They read the token from `GLOBNOTES_TOKEN` ([Getting a token](#getting-a-token)).
+The examples use the root layout at `http://globnotes.home/_/mcp`. Replace it
+with your server address and prefix, and append `?vault=<name>` for a named
+vault. You can configure a separate MCP entry per vault using your account
+token ([Getting a token](#getting-a-token)). The Claude Desktop example uses
+`GLOBNOTES_AUTH` with the full `Bearer <token>` value; the other examples use
+`GLOBNOTES_TOKEN` with the bare token.
 For guest access, leave out the `Authorization` header or token setting.
 
 Each setup follows the client's official documentation, linked below. The command-line
@@ -164,7 +168,7 @@ In `opencode.json`:
 ### Claude Desktop and other stdio-only clients
 
 Clients that only launch local (stdio) servers can reach the endpoint through a standard
-stdio↔HTTP bridge such as [`mcp-remote`](https://github.com/geelen/mcp-remote). Its
+stdio-to-HTTP bridge such as [`mcp-remote`](https://github.com/geelen/mcp-remote). Its
 `--allow-http` flag permits a plain-HTTP server on your network. For Claude Desktop, in
 `claude_desktop_config.json`:
 
@@ -281,10 +285,10 @@ details, which can include paths on the server, go only to the server log.
 
 | # | Tool | Input | Output | Annotations |
 |---|---|---|---|---|
-| 1 | `globnotes_search_notes` | `query`; `folder`; `include_subfolders` (default `true`); `sort` (`score`, `path`, `lastModified`; default `score`); `order` (`asc`, `desc`; default `desc`); `limit` (1–100, default 20); `offset` (default 0) | `{total, count, offset, has_more, next_offset?, results: [{path, title, last_modified, score?, snippet, matched_tags, truncated?, omitted_tags?}]}` | read-only, idempotent |
+| 1 | `globnotes_search_notes` | `query`; `folder`; `include_subfolders` (default `true`); `sort` (`score`, `path`, `lastModified`; default `score`); `order` (`asc`, `desc`; default `desc`); `limit` (1-100, default 20); `offset` (default 0) | `{total, count, offset, has_more, next_offset?, results: [{path, title, last_modified, score?, snippet, matched_tags, truncated?, omitted_tags?}]}` | read-only, idempotent |
 | 2 | `globnotes_get_note` | `path`; `offset` (characters, default 0); `length` (characters, optional) | `{path, title, content, last_modified, hash, offset, total_length, has_more, next_offset?, truncated?}` | read-only, idempotent |
-| 3 | `globnotes_list_folder` | `path` (default: the vault root); `limit` (1–500, default 100); `offset` (default 0) | `{path, total, count, offset, has_more, next_offset?, folders: [{name, path}], notes: [{path, title, truncated?}]}`: subfolders first, then notes | read-only, idempotent |
-| 4 | `globnotes_list_tags` | `limit` (1–2000, default 500); `offset` (default 0) | `{total, count, offset, has_more, next_offset?, tags, truncated?}` | read-only, idempotent |
+| 3 | `globnotes_list_folder` | `path` (default: the vault root); `limit` (1-500, default 100); `offset` (default 0) | `{path, total, count, offset, has_more, next_offset?, folders: [{name, path}], notes: [{path, title, truncated?}]}`: subfolders first, then notes | read-only, idempotent |
+| 4 | `globnotes_list_tags` | `limit` (1-2000, default 500); `offset` (default 0) | `{total, count, offset, has_more, next_offset?, tags, truncated?}` | read-only, idempotent |
 | 5 | `globnotes_create_note` | `path`, `content` | `{path, title, content, last_modified, hash}` | not destructive |
 | 6 | `globnotes_update_note` | `path`; `content`; `new_path`; `expected_last_modified` and/or `expected_hash` (one is required); `file_refs` (`none`, `move`, `relink`; default `none`) | the note, plus `moved_files: [{old_path, new_path}]` | destructive |
 | 7 | `globnotes_delete_note` | `path`; `expected_last_modified` and/or `expected_hash` (one is required) | `{deleted}` | destructive |
@@ -301,7 +305,7 @@ Notes:
 - **Search syntax** is the web app's: words (all must match), `"exact phrase"`, `#tag`,
   `prefix*`, and `*` alone for every note. `*` with `sort: "lastModified"` lists the
   latest notes. A query with an unpaired `"` is refused with a tool error that says so.
-- **Snippets** are plain text with the matches marked `«like this»`. A match only in the
+- **Snippets** are plain text with matches enclosed in guillemets (U+00AB and U+00BB). A match only in the
   path shows the marked path. The snippet is empty when no content or path text matched: a
   tag-only match, or `query: "*"`.
 - **Pagination.** Search, folder listings and the tag list come in pages. A page has

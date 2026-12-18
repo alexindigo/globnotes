@@ -6,10 +6,11 @@
   </Modal>
 </template>
 <script setup>
-import { inject } from 'vue';
+import { inject, onMounted } from 'vue';
 import IdentitySetupForm from '../components/IdentitySetupForm.vue';
 import Modal from '../components/Modal.vue';
 import { IDENTITY_APPLICATION } from '../identityApplication.js';
 const { setup } = inject(IDENTITY_APPLICATION);
+onMounted(setup.loadStatus);
 const keepOpen = () => {};
 </script>

@@ -3,8 +3,9 @@
 globnotes is a self-hosted web app for reading and editing Obsidian vaults and
 other Markdown folders. Your notes and attachments stay in place as plain files
 you can use with other editors. [v3.0.0](CHANGELOG.md#v300-2026-12-03) adds instance
-accounts and per-vault access. An instance currently serves one vault, named
-`globnotes`.
+accounts and per-vault access. The multi-vault build serves zero, one, or many
+vaults under the same instance. A sole vault named `globnotes` stays at `/`;
+named vault homes use `/<name>/`. See [Vaults](docs/vaults.md).
 
 ## Upgrading from v2
 
@@ -15,18 +16,24 @@ untouched. Stay on v2 until the migration tool ships. See [MIGRATION.md](MIGRATI
 
 ## Getting started
 
-For a new install, use `alexindigo/globnotes:3` from
+For a released v3 install, use `alexindigo/globnotes:3` from
 [Docker Hub](https://hub.docker.com/r/alexindigo/globnotes) or
 `ghcr.io/alexindigo/globnotes:3` from
 [GHCR](https://github.com/alexindigo/globnotes/pkgs/container/globnotes).
 `3` follows v3 releases; an exact version such as `3.0.1` pins one release. `latest` is now v3 and
 follows the highest stable major. See the [tag guide](docs/releasing.md).
 
+The examples below use a multi-vault image built from this checkout:
+
+```sh
+docker build -t globnotes:v3-dev .
+```
+
 Create the host directories first, or substitute an existing notes folder and a
-separate state directory. Both must be owned by the non-root user globnotes
-should run as: the container runs as the owner of the notes folder and does not
-change its ownership (a root-owned notes folder makes it fall back to UID 1000,
-which may not be able to write). The path on the right of each mount is inside
+separate state directory. Both must be writable by the non-root application
+user. The launcher uses the first available declared notes directory or the
+vault base for UID/GID discovery, unless you set `PUID` and `PGID`. It does not
+change ownership of mounted notes. The path on the right of each mount is inside
 the container.
 
 ```bash
@@ -36,32 +43,47 @@ docker run -d \
   --name globnotes \
   --restart unless-stopped \
   -p 8080:8080 \
-  -v /srv/notes:/data/globnotes \
+  -v /srv/notes:/data \
   -v /srv/appdata/globnotes:/state \
   -e GLOBNOTES__METADATA_PATH=/state \
-  alexindigo/globnotes:3
+  globnotes:v3-dev
 ```
 
-Or save this as `compose.yaml` and run `docker compose up -d`:
+For a fresh start with the included `docker-compose.yml`, run from the checkout:
+
+```sh
+mkdir -p vaults && sudo chown "$(id -u):$(id -g)" vaults
+docker compose up -d
+```
+
+Create and own `./vaults` before starting Compose. Otherwise Docker creates the
+bind mount as `root:root`, and **Create vault** cannot write to `/data` after the
+container switches to its non-root user.
+
+To use the absolute paths from the `docker run` example, save this as
+`compose.yaml` and run `docker compose up -d` after preparing those directories:
 
 ```yaml
 services:
   globnotes:
-    image: alexindigo/globnotes:3
+    image: globnotes:v3-dev
     container_name: globnotes
     restart: unless-stopped
     ports:
       - "8080:8080"
     volumes:
-      - /srv/notes:/data/globnotes
+      - /srv/notes:/data
       - /srv/appdata/globnotes:/state
     environment:
       GLOBNOTES__METADATA_PATH: "/state"
 ```
 
-Keep the state mount and `GLOBNOTES__METADATA_PATH`: without them, accounts and
-the session signing key are lost from `/data/.globnotes` on container replacement.
-Existing sessions survive replacement with the same state mount.
+The example starts with no vaults. After setup, choose **Create vault** to create a directory
+under the `/data` mount, or explicitly adopt a folder already there. To serve a
+folder at startup instead, set `GLOBNOTES_GLOBNOTES_PATH=/data/globnotes` or
+declare any named vault using the [configuration guide](docs/configuration.md).
+Keep the notes and state mounts so files, accounts, sessions, and the vault
+registry survive container replacement.
 
 **Rootless Podman:** Make sure your user owns both host directories. Add
 `--userns=keep-id` to both the server and offline `podman run` commands
@@ -74,10 +96,11 @@ Choose one way:
 
 **Setup screen.** Open `http://localhost:8080` (or use the server's address) while
 only you can reach it. In **Set up globnotes**, choose a login and password,
-optionally add an authenticator, and set **Everybody else** to View (the default),
-Edit or No access. This is the fallback for visitors who are not signed in and
-signed-in accounts without their own grant on the vault. **Finish setup** makes
-you the vault Admin and signs you in.
+optionally add an authenticator, and select **Finish setup**. With an available,
+sole `globnotes` vault that has no saved access, setup also chooses the
+**Everybody else** fallback and grants you Admin. Otherwise it creates your
+account without changing access. At the root, **No vault access** offers
+**Create vault**. In a vault, find it under **Settings -> Your account**.
 
 **Configured first account.** Pass both variables to the container before first
 startup, for example with a private Docker `--env-file`:
@@ -89,20 +112,22 @@ GLOBNOTES__ACCOUNTS_FIRST_PASSWORD=<your password>
 
 1. Start globnotes once. It creates the account without vault access and skips
    the setup screen.
-2. Stop the server and grant Admin offline. For the mounts above, run the command
-   below as the same user the server runs as. If you set `PUID` and `PGID`, pass
-   those IDs to `--user` instead. Include the same configuration mounts and
-   settings if you changed the example.
+2. For an existing declared `globnotes` vault, stop the server and grant Admin
+   offline, or use its declared Admin setting. For the offline command, use
+   the same image, user, mounts and vault configuration as the server. With
+   zero vaults, skip the offline grant and create a vault in the app after
+   signing in.
 
    ```bash
    docker stop globnotes
    docker run --rm \
      --user "$(stat -c %u /srv/notes):$(stat -c %g /srv/notes)" \
-     -v /srv/notes:/data/globnotes \
+     -v /srv/notes:/data \
      -v /srv/appdata/globnotes:/state \
      -e GLOBNOTES__METADATA_PATH=/state \
+     -e GLOBNOTES_GLOBNOTES_PATH=/data/globnotes \
      --entrypoint deno \
-     alexindigo/globnotes:3 \
+     globnotes:v3-dev \
      run --cached-only --allow-read --allow-write --allow-env --allow-net \
      server/auth/cli.ts vault grant-admin --vault globnotes --login alex
    ```
@@ -173,14 +198,15 @@ private vault. On an untrusted network, use HTTPS to protect sign-in credentials
 ## Keep application state outside your notes
 
 With `GLOBNOTES__METADATA_PATH=/state`, instance state is in `/state/_/` (accounts,
-session signing key and vault binding), and vault state is in `/state/globnotes/`
-(access, settings, index, branding and plugins). Back up both the notes and state
+session signing key, vault registry and installed plugin code). Each vault keeps
+its own state in `/state/<name>/` (access, settings, index, branding and plugin
+state). Back up both the notes and state
 mounts, and keep state backups private. The application user needs access to both
 mounts and write permission where it saves data. Container startup does not change
 ownership of the notes; see [`PUID` and `PGID`](docs/configuration.md#service-inputs).
 
 Changing the metadata path does not move state. To move v3 state, stop globnotes,
-back up and copy both metadata directories in full, then restart with the new paths
+back up and copy the instance and every vault metadata directory in full, then restart with the new paths
 and verify access and settings. See the [default and custom layouts](docs/configuration.md#vault-scopes-and-declarations).
 Do not use an empty state mount to recover access or a v2 state copy as an import.
 
@@ -207,8 +233,9 @@ those existing backup files yourself if their text must stay private.
 ## URL model
 
 Note URLs follow the file tree, without `.md`: `dad/recipes/soup.md` is at
-`/dad/recipes/soup`. An attachment at `dad/assets/broth.jpg` is served at
-`/dad/assets/broth.jpg`. Keep relative links between notes and files.
+`/dad/recipes/soup` in root layout, or `/family/dad/recipes/soup` for a
+named vault `family`. Attachments follow the same layout. Keep links between
+notes and files relative. The full logo includes `/<vault name>` in named layout.
 
 The top-level `_` segment is reserved for the app (`/_/setup`, `/_/search`),
 REST API (`/_/api/*`), MCP (`/_/mcp`) and built assets (`/_/assets/*`).
@@ -217,7 +244,9 @@ prefix, for example `/notes/dad/recipes/soup`.
 
 ## Agent access
 
-Agents use `/_/mcp` to search, browse, read and edit. Provide an account's bearer
+Agents use `/_/mcp` in root layout and `/_/mcp?vault=<name>` in named layout to
+search, browse, read and edit. Vault-specific REST calls also use `?vault=<name>`
+in named layout. Provide an account's bearer
 token or omit credentials to use **Everybody else** access. View callers get
 read-only tools; writes need Edit or Admin. The REST API also serves raw Markdown
 and vault files subject to the same access rules. See the [MCP guide](docs/mcp.md)
@@ -227,7 +256,8 @@ for sign-in tokens, client setup and write requirements.
 
 Plugins can add renderers, server workflows and guards, browser and editor
 extensions, commands, settings pages, sync drivers and HTTP endpoints. Install
-custom plugins in the vault state directory under `plugins/<id>/`. Admins manage
+custom code in the instance state directory under `plugins/<id>/`. Each vault
+keeps its own settings, enablement and permission grants. Admins manage
 enablement and permissions in **Settings -> Plugins** and run sync connections
 from **Settings -> Sync**.
 

@@ -5,7 +5,10 @@ export function noteResourceIdentity(path, query) {
 }
 
 function destinationResourceIdentity(to) {
-  if (to.name === "note") return noteResourceIdentity(to.params.path, to.query);
+  if (to.name === "note") {
+    const path = to.meta?.vaultRoute?.path ?? to.params.path;
+    return path ? noteResourceIdentity(path, to.query) : null;
+  }
   if (to.name === "new") return noteResourceIdentity(null, to.query);
   return null;
 }
@@ -23,7 +26,8 @@ export function decideNavigation(state, to) {
   }
 
   const frag = parseFragment(to.hash);
-  const sameResource = destinationResourceIdentity(to) === state.resourceIdentity;
+  const sameVault = (state.vaultId ?? null) === (to.meta?.vaultRoute?.target?.id ?? null);
+  const sameResource = sameVault && destinationResourceIdentity(to) === state.resourceIdentity;
   if (!state.editMode && !state.queue.unresolved) {
     const target = editorStateFromFragment(frag);
     if (state.canModify && to.name === "note" && sameResource && target) {

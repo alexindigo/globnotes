@@ -47,10 +47,12 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
   });
   const everybody = computed(() => changes.get(everyone)?.next ?? fields.view?.everybody ?? "none");
   const original = () => !disposed.value && form.scope != null && form.scope === sessionKey() && form.token === token();
-  const current = () => !revoked.value && !fields.demoted && original();
-  function requireLive() {
-    const allowed = canManage();
-    if (!allowed || !current()) throw Object.assign(Error("Original access authority retired; choices are retained."), { status: 403 });
+  const liveOwner = () => !revoked.value && original();
+  const current = () => liveOwner() && !fields.demoted;
+  const canLoad = () => canManage() && liveOwner();
+  function requireLive(kind) {
+    const allowed = kind === "read" ? canLoad() : canManage() && current();
+    if (!allowed) throw Object.assign(Error("Original access authority retired; choices are retained."), { status: 403 });
   }
   const dirty = computed(() => changes.size > 0);
   const pending = computed(() => !!aclAction.value);
@@ -94,13 +96,13 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
     prepare(intent) {
       const value = { ...intent };
       if (!original()) throw Object.assign(Error("Access form is no longer current."), { status: 403 });
-      if (!["acl-outcome", "create-outcome"].includes(value.kind)) requireLive();
+      if (!["acl-outcome", "create-outcome"].includes(value.kind)) requireLive(value.kind);
       return { value };
     },
     dispatch(intent) {
       // Recheck after preparation getters and immediately before transport entry.
       if (!original()) throw Object.assign(Error("Access form is no longer current."), { status: 403 });
-      if (!["acl-outcome", "create-outcome"].includes(intent.kind)) requireLive();
+      if (!["acl-outcome", "create-outcome"].includes(intent.kind)) requireLive(intent.kind);
       const options = { token: form.token };
       if (intent.kind === "read") return read(options);
       if (intent.kind === "write") return write(intent.payload, options);
@@ -113,8 +115,7 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
         const view = { ...value.view };
         view.grants = { ...view.grants }; view.named = view.named?.map(row => ({ ...row })); view.declaredAdmin = { ...view.declaredAdmin };
         const captured = { ...value, view };
-        const allowed = canManage();
-        if (!allowed || !current() || captured.ticket !== ticket || !captured.retain && dirty.value) void live.release(captured.operation);
+        if (!canLoad() || captured.ticket !== ticket || !captured.retain && dirty.value) void live.release(captured.operation);
         return { value: captured };
       },
       deliver(value) {
@@ -130,6 +131,8 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
         } else changes.clear();
         fields.view = value.view;
         fields.error = "";
+        // Only the fresh, server-authorized ACL can reopen a self-demoted form.
+        fields.demoted = false;
       },
     } },
     completion: {
@@ -170,7 +173,7 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
     void work.promise.finally(() => work.owner.release(work.operation)).catch(() => {});
   }
   async function load({ retain = false } = {}, owner) {
-    if (!current() || !canManage() || pending.value && aclAction.value !== owner || provisioning.value && creation.value !== owner || !retain && (dirty.value || unknown.value || provisioningUnknown.value)) return null;
+    if (!canLoad() || pending.value && aclAction.value !== owner || provisioning.value && creation.value !== owner || !retain && (dirty.value || unknown.value || provisioningUnknown.value)) return null;
     const own = ++ticket, work = start(live, "read", {}); fields.loading = true;
     const wire = work.promise.then(handle => live.deliver(work.operation, "view", { operation: work.operation, ticket: own, view: handle.value, retain }))
       .finally(() => live.release(work.operation));
@@ -198,7 +201,13 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
   function acknowledge(attempt, result) {
     if (!ownsAcl(attempt) || result.updateId !== attempt.payload.updateId || result.committed !== true) return;
     attempt.receipt = result; fields.needsReview = false; fields.error = "";
-    if (result.capabilities?.canManageVault === false) fields.demoted = true;
+    if (result.capabilities?.canManageVault === false) {
+      // Retire outstanding reads even if live Admin authority later returns.
+      ticket += 1;
+      fields.demoted = true;
+      fields.view = null;
+      fields.loading = false;
+    }
     changes.clear(); fields.status = "Access saved.";
     if (attempt.payload.additions) fields.dialog = null;
     submission.value = null;

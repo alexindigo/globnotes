@@ -14,12 +14,13 @@ export const identitySetupLevels = [
 /** Prepared public setup form; account/ACL publication stays on the server. */
 export function createIdentitySetupFormState({ submit = postIdentitySetup, readStatus = getSetupStatus,
   enrol = postIdentitySetupEnrolment, completed = () => {}, signIn = () => {},
-  beforeCommit = async () => true, captureHandoff = () => undefined, copy, sessionKey,
+  beforeCommit = async () => true, captureHandoff = () => undefined, copy, sessionKey, initialVaultTarget = true,
 } = {}) {
   const identity = Object.freeze({});
   const scopeKey = sessionKey ?? (() => identity), scope = scopeKey();
-  const fields = reactive({ username: "", password: "", everybody: "view", totpEnabled: false, totpCode: "", busy: false, error: "" });
-  let disposed = false, pending = null, completing;
+  const fields = reactive({ username: "", password: "", everybody: "view", vaultTarget: initialVaultTarget,
+    checkingStatus: false, totpEnabled: false, totpCode: "", busy: false, error: "" });
+  let disposed = false, pending = null, statusPending = null, statusKnown = true, completing;
   const current = () => !disposed && scope != null && scope === scopeKey();
   const complete = (callback, value, handoff) => handoff === undefined ? callback(value) : callback(value, handoff);
   fields.editable = computed(() => !fields.busy && current());
@@ -43,9 +44,33 @@ export function createIdentitySetupFormState({ submit = postIdentitySetup, readS
     signIn: { prepare(intent) { if (!current()) owner.revoke(); return { value: intent }; },
       deliver({ message, handoff }) { erase(); completing = complete(signIn, message, handoff); } } },
   });
+  function loadStatus() {
+    if (statusPending || !current()) return statusPending;
+    const operation = owner.operation();
+    statusKnown = false;
+    fields.checkingStatus = true;
+    fields.error = "";
+    statusPending = (async () => {
+      try {
+        const { value: status } = await owner.dispatch(operation, { kind: "status" });
+        if (!current()) return false;
+        fields.vaultTarget = status?.vaultTarget !== false;
+        statusKnown = true;
+        return true;
+      } catch {
+        if (current()) fields.error = "Setup is unavailable. Ask the server operator to check its accounts.";
+        return false;
+      } finally {
+        if (current()) fields.checkingStatus = false;
+        statusPending = null;
+        await owner.release(operation);
+      }
+    })();
+    return statusPending;
+  }
   function setField(name, value) {
     if (!current() || fields.busy || !["username", "password", "everybody", "totpCode"].includes(name)) return;
-    if (name === "everybody" && !["edit", "view", "none"].includes(value)) return;
+    if (name === "everybody" && (!fields.vaultTarget || !["edit", "view", "none"].includes(value))) return;
     fields[name] = value;
     if (name === "username" && fields.totpEnabled) { fields.totpCode = ""; return enrollment.start(value); }
   }
@@ -56,16 +81,23 @@ export function createIdentitySetupFormState({ submit = postIdentitySetup, readS
     enrollment.clear(); return true;
   }
   function erase() { fields.password = ""; fields.totpCode = ""; enrollment.clear(); }
+  async function retryStatusAndFinish() {
+    const hadVaultTarget = fields.vaultTarget;
+    if (!await loadStatus() || !current() || !hadVaultTarget && fields.vaultTarget) return false;
+    return await finish();
+  }
   function finish() {
     if (pending || fields.busy || !current()) return pending;
+    if (!statusKnown) return retryStatusAndFinish();
     fields.error = "";
     if (!fields.username.trim() || !fields.password) { fields.error = "Enter a login name and password."; return Promise.resolve(false); }
     if (fields.totpEnabled && (!enrollment.state.candidate || !/^\d{6}$/.test(fields.totpCode))) {
       fields.error = "Confirm the new authenticator with its six-digit code."; return Promise.resolve(false);
     }
-    const payload = { username: fields.username, password: fields.password, everybody: fields.everybody, updateId: createUuid(),
+    const payload = { username: fields.username, password: fields.password, updateId: createUuid(),
+      ...(fields.vaultTarget ? { everybody: fields.everybody } : {}),
       ...(fields.totpEnabled ? { totp: { key: enrollment.state.candidate.key, code: fields.totpCode } } : {}) };
-    const handoff = captureHandoff({ username: payload.username, everybody: payload.everybody });
+    const handoff = captureHandoff({ username: payload.username, everybody: payload.everybody, vaultTarget: fields.vaultTarget });
     fields.busy = true;
     const operation = owner.operation();
     pending = (async () => {
@@ -99,7 +131,7 @@ export function createIdentitySetupFormState({ submit = postIdentitySetup, readS
     })();
     return pending;
   }
-  return { state: readonly(fields), setField, toggleAuthenticator, finish, copyKey: enrollment.copyKey,
-    hasWork: () => !!pending || owner.hasWork(), async settle() { if (pending) await pending; await enrollment.settle(); return true; },
+  return { state: readonly(fields), setField, toggleAuthenticator, loadStatus, finish, copyKey: enrollment.copyKey,
+    hasWork: () => !!pending || owner.hasWork(), async settle() { await statusPending; if (pending) await pending; await enrollment.settle(); return true; },
     dispose() { disposed = true; erase(); return owner.dispose(); } };
 }

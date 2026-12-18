@@ -50,6 +50,38 @@ it("self-demotion acknowledges safely without reopening the full ACL", async () 
   f.controller.setLevel("alice", "none"); await f.controller.requestCommit(); expect(await f.controller.confirmChange()).toBe(true);
   expect(f.read).toHaveBeenCalledOnce(); expect(f.controller.state.status).toBe("Access saved."); expect(f.controller.state.mutable).toBe(false);
 });
+it("retires an in-flight ACL read on self-demotion even if Admin authority returns", async () => {
+  vi.useFakeTimers();
+  let canManage = true;
+  const stale = heldResponse(), restored = { ...view(), revision: 4, signature: "restored" };
+  const read = vi.fn()
+    .mockResolvedValueOnce(view())
+    .mockReturnValueOnce(stale.promise)
+    .mockResolvedValueOnce(restored);
+  const { controller: c } = await fixture({
+    read, canManage: () => canManage,
+    completed: () => { canManage = false; },
+    write: async ({ updateId }) => ({ updateId, committed: true, capabilities: { canManageVault: false } }),
+    timeoutMs: 20,
+  });
+  const oldLoad = c.load();
+  await vi.advanceTimersByTimeAsync(20);
+  expect(await oldLoad).toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
+
+  expect(c.setLevel("alice", "view")).toBe(true);
+  expect(await c.requestCommit()).toBe(true);
+  expect(await c.confirmChange()).toBe(true);
+  expect(c.state.demoted).toBe(true);
+  canManage = true;
+  stale.resolve({ ...view(), signature: "pre-demotion" });
+  expect(await c.settle()).toBe(true);
+  expect(c.state).toMatchObject({ demoted: true, view: null, loading: false, mutable: false });
+  expect(c.presentation).not.toHaveProperty("view");
+
+  expect(await c.load()).toEqual(restored);
+  expect(c.state).toMatchObject({ demoted: false, view: restored, loading: false, mutable: true });
+});
 it("a dirty list cannot be refreshed or replaced by an independent create dialog", async () => {
   const f = await fixture({ confirmDeparture: async () => "cancel" }); f.controller.setLevel("sam", "none");
   expect(await f.controller.load()).toBeNull(); expect(await f.controller.openDialog("create")).toBe(false);

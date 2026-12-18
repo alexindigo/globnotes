@@ -1,22 +1,22 @@
 # Accounts and vault access
 
 An account belongs to the globnotes instance. A vault gives each account its own
-access level. There is no instance-wide Admin in the app. This version serves
-one vault named `globnotes`; it does not create or adopt vaults.
+access level. There is no instance-wide Admin in the app. Your access to each
+vault is independent.
 
 ## First install
 
-Open globnotes to **Set up globnotes**. On that screen, choose your login name
-and password and set **Everybody else** to View (the default), Edit or No access.
-To add an authenticator, scan the QR code or enter the manual key in your app,
-then confirm a code. **Finish setup** creates your account, makes it Admin of
-the vault, and signs you in. Until setup is complete, keep the site reachable
-only by the person setting it up.
+Open **Set up globnotes**, choose a login name and password, and optionally add
+an authenticator. If an available `globnotes` is the sole vault and has no saved
+access list, setup also asks about **Everybody else**: View (the default), Edit
+or No access. **Finish setup** then makes your account Admin of that vault.
+In other cases, setup creates your account without changing vault access.
+Until setup is complete, keep the site reachable only by the person setting it up.
 
 To skip the setup screen, set both `GLOBNOTES__ACCOUNTS_FIRST_LOGIN` and
 `GLOBNOTES__ACCOUNTS_FIRST_PASSWORD` before the first start. This creates an
-account with no implicit vault grant. Stop globnotes and run `vault grant-admin`
-as described under [Offline commands](#offline-commands), then restart and sign in.
+account with no implicit vault grant. To grant Admin for an existing vault, use a
+server declaration or [run `vault grant-admin` offline](#offline-commands).
 See [First-account configuration](configuration.md#first-account-configuration).
 Neither setup path imports old credentials. See [MIGRATION.md](../MIGRATION.md)
 before pointing this version at an existing installation.
@@ -28,9 +28,9 @@ and password first. If you use an authenticator, enter its current code on the
 next screen. A rejected code does not clear your password; wait for a fresh code
 if the last one was already used.
 
-**Settings -> Your account** remains available even when you have No access to
-the vault. Change your own password or add, replace or remove an authenticator
-there. Use your current password and, if enabled, a fresh authenticator code.
+Open **Settings -> Your account** in a vault or **Account** on the instance
+landing. You can manage your credentials even without vault access. Use your
+current password and, if enabled, a fresh authenticator code.
 Confirm a code from the new authenticator before it takes effect. A saved change
 signs that account out on every device. Sign in again with the new credentials.
 If the reply is lost, sign in to check rather than resending the change.
@@ -41,6 +41,16 @@ different account in this tab, or changing the shared remembered sign-in from
 another tab, freezes the current page until you use **Reload** in the sticky
 notice. Unsaved drafts stay with their original account. See
 [Sign-in while editing](saving.md#sign-in-while-editing).
+
+## Create or adopt a vault
+
+Any unrestricted signed-in account can choose **Create vault** under
+**Settings -> Your account** or on **No vault access** at the instance root.
+This action does not require an Admin grant in another vault. Creation gives
+you Admin for the new vault, with **Everybody else** initially set to **None**
+unless you choose View or Edit. Adoption preserves compatible saved access
+settings; without a saved access list, it applies your chosen level.
+See [Create and adopt](vaults.md#create-and-adopt).
 
 ## Vault Access
 
@@ -58,6 +68,9 @@ this vault. It can be Edit, View or No access, never Admin. A named level
 replaces that fallback, even if it is lower. No access denies the account's
 signed-in requests; it does not make a public vault private to visitors.
 Removing a row restores the fallback for that account.
+Vault requests return the same `404` for unknown vaults, inaccessible vaults,
+and vaults whose access list cannot be verified. The root landing lists only
+active vaults that the signed-in caller can read.
 
 **Add existing account** uses an exact login name, not an account directory.
 Pick its access level; the person's credentials stay unchanged.
@@ -107,7 +120,7 @@ Use the same command prefix for these operations:
 | 1 | `account create --login NAME --password-stdin` | Create a temporary-password account without a vault grant |
 | 2 | `account reset-password --login NAME --password-stdin` | Set a temporary replacement password; keep the authenticator, if any |
 | 3 | `account disable-totp --login NAME` | Remove the authenticator; keep the password |
-| 4 | `vault grant-admin --vault globnotes --login NAME` | Grant an existing account Admin on the configured vault |
+| 4 | `vault grant-admin --vault VAULT --login NAME` | Grant an existing account Admin on the registered vault |
 
 Password commands read one line from stdin through end of input, never from an
 argument. Send temporary passwords privately. Resetting a password or disabling

@@ -56,9 +56,24 @@ export function createIdentityRouteGuard({ status, credentials, session = () => 
     if (current.setupRequired) return to.name === "setup" ? allow() : { name: "setup", query: { redirect: to.fullPath } };
     if (to.name === "setup") return { name: "home" };
     if (current.principal?.passwordChangeRequired) return { name: "account" };
+    if (to.name === "home" && current.principal?.kind === "account") return allow();
     if (to.name === "new" && current.capabilities.canRead && !canCreateNote(current)) return { name: "home" };
     return current.capabilities.canRead ? allow() : current.principal?.kind === "account" ? { name: "account" } : signIn(to);
   };
+}
+
+/** Stage the creation witness alongside the admission for the same route. */
+export async function navigateCreatedVault(router, path, { replace, force, vaultId, current }) {
+  if (!current()) return false;
+  const stop = router.beforeEach(to => {
+    if (to.fullPath !== path) return;
+    const allowed = () => current() && to.meta.vaultRoute?.target?.id === vaultId;
+    stageRouteCommitCheck(router, to, allowed);
+  });
+  try {
+    const failure = await router.push({ ...router.resolve(path), replace: Boolean(replace || force), force: Boolean(force) });
+    return navigationCommitted(failure) && router.currentRoute.value.fullPath === path;
+  } finally { stop(); }
 }
 
 const routes = [
@@ -118,14 +133,18 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
   const visited = new Map();
   const departure = createRouteSettlement(history, (to, from, position) => {
     const owner = vaults();
+    const href = prefix + to.fullPath;
+    const vaultRoute = owner?.locate(href);
     const previous = visited.get(position);
-    if (owner && previous?.href === to.fullPath && previous.id !== (owner.locate(prefix + to.fullPath).target?.id ?? null)) {
+    if (owner && previous?.href === to.fullPath && previous.id !== (vaultRoute.target?.id ?? null)) {
       // A pop into a known old-layout URL must not open a different vault.
       // Unlike the active entry this historical URL is not ours to rewrite.
       return () => false;
     }
-    const cross = owner?.isDeparture(prefix + to.fullPath) === true;
-    if (!cross && (to.fullPath === from.fullPath || !noteRouteHasWork(to))) return null;
+    // Preflight runs before the router guard admits and annotates the route.
+    const destination = vaultRoute ? { ...to, meta: { ...to.meta, vaultRoute } } : to;
+    const cross = owner?.isDeparture(href) === true;
+    if (!cross && (to.fullPath === from.fullPath || !noteRouteHasWork(destination))) return null;
     return () => settleRouteDeparture(cross);
   });
   const router = createRouter({ history: departure.history, routes: routeTable });

@@ -12,9 +12,14 @@ const localOrigin = "http://globnotes.invalid";
 const instancePages = new Set(["/_/login", "/_/setup", "/_/account"]);
 const empty = Object.freeze({ layout: null, vaults: Object.freeze([]), canCreateVault: false });
 
-export function logoVaultSuffix(vaultSnapshot) {
+export function logoVaultName(vaultSnapshot) {
   const name = vaultSnapshot?.selected?.name;
-  return vaultSnapshot?.layout?.mode === "named" && typeof name === "string" && name ? `/${name}` : "";
+  return vaultSnapshot?.layout?.mode === "named" && typeof name === "string" ? name : "";
+}
+
+export function logoVaultSuffix(vaultSnapshot) {
+  const name = logoVaultName(vaultSnapshot);
+  return name ? `/${name}` : "";
 }
 
 function readRegistry(value) {
@@ -52,7 +57,9 @@ export function resolveVaultRoute(href, prefix, registry) {
   if (location.kind === "app" && location.target.kind === "malformed") return { kind: "invalid" };
   const name = location.kind === "vault" ? location.name : location.target.name;
   const entry = name && registry.vaults.find(vault => vault.name === name);
-  if (!entry || entry.status !== "active" || !entry.capabilities.canRead) return { kind: "unavailable" };
+  if (!entry || entry.status !== "active" || !entry.capabilities.canRead) {
+    return { kind: registry.layout.mode === "root" && location.kind === "vault" && !location.path ? "picker" : "unavailable" };
+  }
   const target = captureVaultTarget({ ...entry, layout: registry.layout });
   const path = location.path;
   return { kind: location.kind === "vault" ? path ? "note" : "home" : "app", path, query, hash, target };
@@ -83,26 +90,42 @@ export function createVaultState({ prefix = readPathPrefix(),
     return result;
   }
   function refresh(options) {
-    if (disposed) return Promise.resolve(false);
-    const entry = latestRead = { credential: captureCredential() };
-    return track(async () => {
-      const current = () => owns(entry, () => latestRead);
-      if (!current()) return false;
-      const value = await io.getVaults(options);
-      if (!current()) return false;
+    if (disposed || options?.signal?.aborted) return Promise.resolve(false);
+    const entry = latestRead = { credential: captureCredential(), promise: null };
+    const live = () => !disposed && !options?.signal?.aborted && entry.credential();
+    async function joinLatestRead() {
+      if (!live()) return false;
+      // Only the newest read can publish. An older caller can use that
+      // result while its own credential and cancellation lifetime still hold.
+      return await latestRead.promise.catch(() => false) && live();
+    }
+    entry.promise = track(async () => {
+      if (entry !== latestRead) return joinLatestRead();
+      if (!live()) return false;
+      let value;
+      try {
+        value = await io.getVaults(options);
+      } catch (error) {
+        if (entry !== latestRead) return joinLatestRead();
+        if (!live()) return false;
+        throw error;
+      }
+      if (entry !== latestRead) return joinLatestRead();
+      if (!live()) return false;
       const next = readRegistry(value), previous = registry.value;
       // Successive reads under the same credential cannot move backwards.
       if (principal?.() && previous.layout && next.layout.revision < previous.layout.revision) return false;
       principal = entry.credential;
       registry.value = next;
-      return current();
+      return entry === latestRead ? live() : joinLatestRead();
     });
+    return entry.promise;
   }
   function visibleRegistry() { return !disposed && principal?.() ? registry.value : empty; }
   const locate = href => resolveVaultRoute(href, prefix, visibleRegistry());
   function latestTarget() {
     const read = visibleRegistry();
-    const id = selection?.target?.id;
+    const id = selected.value?.id;
     const member = read.vaults.find(entry => entry.id === id && entry.status === "active" && entry.capabilities.canRead);
     return member ? captureVaultTarget({ ...member, layout: read.layout }) : null;
   }

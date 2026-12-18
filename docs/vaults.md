@@ -1,12 +1,14 @@
-# Vault registry (preparatory)
+# Vaults
 
-The server still starts with the single-vault adapter. The preparatory
-registry stores stable, opaque vault IDs in `<instance metadata>/vaults.json`.
-It imports an existing `single-vault.json` using the notes and metadata paths
-that the current configuration would use for the single vault. Import finishes
-pending identity recovery first and keeps the exact ID and ACL. Reopening an
-imported vault also settles any pending identity recovery using its saved
-registration. A fresh instance without a binding has no automatic registration.
+One instance can serve zero, one, or many vaults. Declare existing folders in
+[configuration](configuration.md#vault-scopes-and-declarations), or create or
+adopt them in the app. A fresh instance without a declaration or existing
+binding starts with no vaults; it does not scan folders to find them.
+
+The registry stores stable, opaque vault IDs in `<instance metadata>/vaults.json`.
+It imports an existing v3 `single-vault.json` binding using the original vault's
+configured notes and metadata paths. Import first settles pending identity
+recovery and preserves the exact ID and access list.
 
 Two active vaults cannot share a physical notes directory. Inactive
 declarations retain their identity and metadata reservations. Nested notes
@@ -35,7 +37,9 @@ protected even when inactive or newly registered. A parent vault's grants can
 still cover notes inside a nested vault, while the nested vault's external
 grants cannot reach the rest of the parent. Metadata remains reserved.
 
-## Prepared browser context
+## Browser navigation
+
+Only browser document navigations (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`, or `Accept: text/html` when neither fetch header is present) receive the neutral SPA shell at vault roots; non-document requests to those roots return `404`.
 
 The visible vault list and server layout are separate from the accepted route.
 The browser can canonicalize a retained route under a new layout using its
@@ -43,15 +47,21 @@ known stable ID. Bound requests keep the original target, even when a root-layou
 save reaches the server after the layout changes. Instance token storage is
 unchanged and account requests do not select a vault.
 
+At the instance root, named layouts show links to active vaults you can read.
+The full vault picker and switcher are separate work. When you have no readable
+vault, the root shows **No vault access**, **Account**, and **Create vault**
+when your session can create one. Hidden vault names and counts do not appear.
+
 Back and Forward restore the outgoing entry before settling note or settings
 work. A rename can update that entry before a successful departure replays the
 original traversal. Cancel and an unresolved outcome do not replay it.
 
-## Prepared routing contract
+## Routing
 
 Exactly one active registration named `globnotes` gives root note URLs such
-as `P/soup`. All other layouts use named URLs such as `P/family/soup`, with
-`P/` reserved for the vault picker. `P` is the optional instance prefix, matched
+as `P/soup` (`root` layout). All other layouts use named URLs such as
+`P/family/soup` (`named` layout), with `P/family/` as that vault's home and
+`P/` as the instance landing. `P` is the optional instance prefix, matched
 by complete path segments. Hidden and unavailable registrations count toward
 layout. Internal note paths are still vault-relative. No redirect is inferred
 for an old root note link when the layout changes.
@@ -59,7 +69,7 @@ for an old root note link when the layout changes.
 App pages stay under `P/_/`, with the named target in `?vault=family` where
 needed. Known app pages return a neutral shell on refresh; unknown API or
 static URLs do not. Note shells and raw files use the target's read authority.
-Range retains the existing whole-file response. Prepared asset HEAD requests
+Range retains the existing whole-file response. Asset HEAD requests
 use the same admission and status as GET, with no body.
 
 Target APIs use `P/_/api/...`, never `P/family/_/api/...`. They require one
@@ -70,7 +80,7 @@ safe 503 when the vault cannot serve requests. A readable relocated ACL can
 establish this outcome even if the notes mount is missing.
 
 Sign-in, setup, the caller's own account, health and untargeted config/status
-are instance operations. The prepared `GET P/_/api/vaults` handler reports
+are instance operations. `GET P/_/api/vaults` reports
 `layout` (mode and revision), visible `vaults` (ID, name, status and caller
 capabilities), and `canCreateVault`. It rechecks visibility and availability
 when the body is read, not just at admission. There is no total registration
@@ -79,21 +89,19 @@ remain under `P/_/brand/` and `P/_/plugins/`; browser plugin modules still
 require View and an exact installed-code fingerprint (`v`) for the source
 enabled in the target vault.
 
-The list handler is not yet discovered in production. Account create-and-add
-and receipt review bind the selected vault ACL on the prepared path. See also
-[MCP](mcp.md#prepared-multi-vault-transport).
+Account create-and-add and receipt review bind the selected vault's access
+list. See also [MCP](mcp.md#multi-vault-transport).
 
-## Service bundles (preparatory)
+## Service bundles
 
 The registry's service owner opens at most one bundle per registered vault ID.
 The bundle borrows the registry ACL and the instance sessions. It owns vault
 settings, effects, note and file stores, the FTS index, the hub and its gate,
 metadata projection, note operations, plugin manager, actions, private data,
 auxiliary filesystem, endpoints, network approvals, the driver supervisor, and
-the index and external-fact subscriptions. The single-vault adapter still owns
-bootstrap, provisioning, and their identity transaction. Version, instance
-credentials, static app assets, and the
-[installed code catalog](plugin-api.md#shared-installed-code-preparatory)
+the index and external-fact subscriptions. Bootstrap, provisioning, their
+identity transaction, version, instance credentials, static app assets, and the
+[installed code catalog](plugin-api.md#shared-installed-code)
 remain instance-wide.
 
 1. `preflight` checks the folder, layout, metadata location, and ACL without
@@ -123,9 +131,15 @@ serving excludes dot paths. A plugin with a matching grant can read its vault's
 `.obsidian/` files through the auxiliary filesystem. The installed-code loader
 does not run `.obsidian/plugins` code.
 
-## Create and adopt (prepared, not yet served)
+## Create and adopt
 
-The prepared instance POST handler accepts exactly one of these shapes:
+Choose **Create vault** under **Settings -> Your account** or on the **No vault
+access** page. Enter a name and choose an **Everybody else** level (initially
+**None**). You receive Admin access. If the folder already exists, review
+**Adopt an existing folder** and explicitly confirm adoption or choose another
+name.
+
+`POST P/_/api/vaults` accepts exactly one of these shapes:
 
 | # | Action   | Additional fields                                          |
 | - | -------- | ---------------------------------------------------------- |
@@ -145,9 +159,10 @@ registry changes before confirmation, inspect again. The adopt request must use
 the same actor, operation ID, name and public level. Choose a new ID to try a
 different name. A declared or registered vault is not a claimable folder.
 Compatible v3 state keeps its stable ID, files and existing access settings; the
-adopter receives a named Admin grant. With no saved ACL, the selected public
-level is used. Recognized v2 state requires the future import tool; foreign or
-invalid state requires reconciliation. Neither operation resets it.
+adopter receives a named Admin grant. With no saved ACL, the requested level
+is used (the form starts **Everybody else** at **None**). Recognized v2 state
+requires the future import tool; foreign or invalid state requires
+reconciliation. Neither operation resets it.
 
 The instance's `vault-creation.json` records the actor, payload, exact target
 witnesses and completed creation effects. `status` does not resume work. An
@@ -169,9 +184,9 @@ safe reason. `pending` flags only observed effects. `available` confirms
 activation, not success of browser navigation. Registered results include
 `operationId`, `vaultId`, layout revision, canonical URL and effect flags. The
 actor may use `status` after a lost reply. Unknown IDs and another actor's IDs
-give the same 404. The current production command and endpoints are unchanged.
+give the same 404.
 
-The prepared browser controller keeps the form and original request in memory
+The browser keeps the form and original request in memory
 when a reply is lost. Reviewing the operation does not send another create or
 adopt; an explicit retry resends the original request. The controller resolves
 pending and dirty note/settings work before creating or adopting. After a
@@ -180,20 +195,18 @@ ID, and uses guarded navigation for the new vault if it is available. A vault
 that was registered but could not open, or that the browser could not navigate
 to, is not offered for creation again.
 
-The prepared create/adopt dialog shows the two name rules independently. A
+The create/adopt dialog shows the two name rules independently. A
 confirmed folder refusal can be dismissed or returned to the form; a lost
 reply keeps the submitted values locked while the user checks its status.
 If a registered vault is ready but the browser could not open it, **Open
-vault** retries navigation to the saved destination. The brand lockup can
-show a muted `/<vault name>` suffix for the selected vault in named layout.
-The dialog, menu entry, and suffix are not connected to production routing
-until Step 8. The full picker and switcher are separate work.
+vault** retries navigation to the saved destination. The full logo includes a
+muted `/<vault name>` suffix in named layouts.
 
 The separate instance identity transaction used by create-and-add binds the ACL
 of the persisted registry ID. Its journal and shared account publication must
 settle before admitting sessions. If its exact vault storage is missing, the
 startup error names the vault and folder to restore; the next start settles the
 recorded transaction. This exception does not affect ordinary unavailable vaults
-without a pending transaction. The prepared offline `vault grant-admin` lookup
+without a pending transaction. The offline `vault grant-admin` lookup
 uses that same registry and exclusive owner, without creating or adopting a
-target. Cutover is required to expose either prepared surface in production.
+target.

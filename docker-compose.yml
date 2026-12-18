@@ -7,13 +7,22 @@ services:
     ports:
       - "8080:8080"
     volumes:
-      # Create the notes directory explicitly before starting.
-      - ./notes:/data/globnotes
+      # Persist vaults added through Create vault on the host.
+      # Before docker compose up -d: mkdir -p vaults && sudo chown "$(id -u):$(id -g)" vaults
+      # Docker would otherwise create ./vaults as root:root, leaving /data unwritable by the app.
+      - ./vaults:/data
+      # Optionally mount and declare an existing globnotes vault at /:
+      # - ./notes:/data/globnotes
+      # For a second named vault at /family/, add its mount and declaration:
+      # - ./family:/data/family
       # Optional instance overlay, separate from the shipped defaults:
       # - ./globnotes.toml:/app/config/globnotes.toml:ro
       # Optional metadata relocation:
       # - ./metadata:/metadata
     environment:
+      # GLOBNOTES_GLOBNOTES_PATH: "/data/globnotes"
+      # GLOBNOTES_FAMILY_PATH: "/data/family"
+      # GLOBNOTES__VAULTS_BASEPATH: "/data"
       # GLOBNOTES__METADATA_PATH: "/metadata"
       # GLOBNOTES__SERVER_ALLOWEDHOSTS: "globnotes.home"
       TZ: "UTC"

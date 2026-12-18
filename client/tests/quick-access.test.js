@@ -71,5 +71,7 @@ describe("Home quick access", () => {
   it("trims submitted search text and ignores empty searches", () => {
     expect(homeSearchTarget(" \n ")).toBeNull();
     expect(homeSearchTarget("  a #tag  ")).toEqual({ name: "search", query: { [params.searchTerm]: "a #tag" } });
+    expect(homeSearchTarget("inbox", { name: "globnotes", layout: { mode: "named" } }))
+      .toEqual({ name: "search", query: { term: "inbox", vault: "globnotes" } });
   });
 });

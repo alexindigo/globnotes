@@ -5,7 +5,7 @@
          floats above without touching the anchor; quick access flows below
          the input in normal flow and never affects the position. -->
     <div class="absolute left-1/2 top-[calc(50%-var(--switcher-lift))] flex w-full max-w-[500px] -translate-x-1/2 flex-col items-center">
-      <Logo class="absolute inset-x-0 bottom-full mb-5 flex justify-center" />
+      <Logo :vault-name="logoVaultName(app?.vaults?.snapshot())" class="absolute inset-x-0 bottom-full mb-5 flex justify-center" />
       <!-- Empty vault: search and the quick switcher are meaningless with
            zero notes — the greeting takes the hero slot instead. -->
       <SwitcherInput
@@ -28,7 +28,7 @@
         </p>
         <RouterLink
           v-for="note in notes.slice(0, globalStore.config.quickAccessLimit)"
-          :to="notePath(note.path)"
+          :to="notePath(note.path, vaultTarget)"
           class="mb-1"
         >
           <CustomButton :label="note.path" />
@@ -58,7 +58,7 @@
           </p>
           <RouterLink
             v-if="canCreateNote(globalStore.config)"
-            :to="{ name: 'new' }"
+            :to="newTarget"
           >
             <CtaButton label="Create new note" />
           </RouterLink>
@@ -71,7 +71,7 @@
 <script setup>
 import { tabDots } from "../icons.js";
 import { useToast } from "primevue/usetoast";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { RouterLink, useRouter } from "vue-router";
 
 import { publish, TOPICS } from "../bus/index.js";
@@ -80,17 +80,22 @@ import CtaButton from "../components/CtaButton.vue";
 import LoadingIndicator from "../components/LoadingIndicator.vue";
 import Logo from "../components/Logo.vue";
 import { useGlobalStore } from "../globalStore.js";
-import { notePath } from "../notePath.js";
+import { notePath, vaultPageTarget } from "../notePath.js";
 import { canCreateNote } from "../noteCreation.js";
 import { createQuickAccess, homeSearchTarget } from "../quickAccess.js";
 import SwitcherInput from "../components/SwitcherInput.vue";
+import { IDENTITY_APPLICATION } from "../identityApplication.js";
+import { logoVaultName } from "../vaultState.js";
 
 const globalStore = useGlobalStore();
+const app = inject(IDENTITY_APPLICATION, null);
+const vaultTarget = computed(() => app?.vaults?.latestTarget());
+const newTarget = computed(() => vaultPageTarget({ name: "new" }, vaultTarget.value));
 const loadingIndicator = ref();
 const toast = useToast();
 const router = useRouter();
 const searchTerm = ref("");
-const quickAccess = createQuickAccess({ config: () => globalStore.config, toast });
+const quickAccess = createQuickAccess({ config: () => globalStore.config, getTarget: () => vaultTarget.value, toast });
 const state = computed(quickAccess.snapshot);
 const notes = computed(() => state.value.notes);
 const loaded = computed(() => state.value.loaded);
@@ -108,7 +113,7 @@ function openSwitcher(event) {
 }
 
 function submitSearch() {
-  const target = homeSearchTarget(searchTerm.value);
+  const target = homeSearchTarget(searchTerm.value, vaultTarget.value);
   if (target) router.push(target);
 }
 

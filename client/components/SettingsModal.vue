@@ -38,7 +38,8 @@
         />
       </div>
       <div class="flex min-h-0 flex-1 flex-col sm:flex-row">
-        <SettingsNav :groups="groupedPages" :attention-items="attentionItems" :on-select="selectPage" />
+        <SettingsNav :groups="groupedPages" :attention-items="attentionItems" :on-select="selectPage"
+          :can-create-vault="canCreateVault" :on-create-vault="requestCreateVault" />
         <div class="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6" data-settings-content :data-settings-current-page="currentPageId">
           <SettingsPage v-if="currentPage?.kind === 'unsupported'" :title="pluginPageHeader.title" :description="pluginPageHeader.description">
             <template #action><CustomButton size="settings" type="button" label="Manage in Plugins" variant="secondary" @click="managePlugin(currentPage.owner)" /></template>
@@ -148,9 +149,10 @@ import KeybindingsSettingsPage from "./KeybindingsSettingsPage.vue";
 import BrandingSettingsPage from "./BrandingSettingsPage.vue";
 import SyncSettingsPage from "./SyncSettingsPage.vue";
 
-const props = defineProps({ permissionController: Object, identityControllers: Object, writable: { type: Boolean, default: false } });
+const props = defineProps({ permissionController: Object, identityControllers: Object,
+  writable: { type: Boolean, default: false }, canCreateVault: { type: Boolean, default: false } });
 const isVisible = defineModel({ type: Boolean });
-defineEmits(["logout"]);
+const emit = defineEmits(["logout", "create-vault"]);
 const globalStore = useGlobalStore();
 const modal = ref(null);
 const session = createSettingsSession({
@@ -162,9 +164,11 @@ const session = createSettingsSession({
   isVisible: () => isVisible.value,
   setVisible: value => { isVisible.value = value; },
   focus: () => modal.value?.focus(),
+  canCreateVault: () => props.canCreateVault,
+  onCreateVault: () => emit("create-vault"),
 });
 const { core, permissions, pageState, inventory, drivers,
-  openSettings, selectPage, requestClose, reloadCurrentPage, decideDeparture,
+  openSettings, selectPage, requestClose, requestCreateVault, reloadCurrentPage, decideDeparture,
    togglePluginRow, toggleAutoEnable, discardInventoryChoice, managePlugin, toggleExpansion,
    discardPermission, resolveRisk,
   resetCoreBranding, parentPath, closePathChoice, browseField, loadPathChoices, selectPath,

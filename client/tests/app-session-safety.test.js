@@ -11,7 +11,7 @@ import { hasUnsavedWork } from "../sessionActions.js";
 import { dispatchAction } from "../keybindings/dispatcher.js";
 import { publish, subscribe, TOPICS } from "../bus/index.js";
 import { getStoredToken, storeToken } from "../tokenStorage.js";
-import { getConfig, getToken, updateNote, postIdentitySetup, putIdentityAccess, patchOwnAccount, getOwnAccount, postAccountTotpEnrolment, getIdentityAccess, getPluginHostCatalog, getPluginPermissions, getPluginPermissionRequests, decidePluginPermissionRequest, putPluginEnabled, getPluginSettings, putPluginSettings } from "../api.js";
+import { getConfig, getToken, updateNote, getSetupStatus, postIdentitySetup, putIdentityAccess, patchOwnAccount, getOwnAccount, postAccountTotpEnrolment, getIdentityAccess, getPluginHostCatalog, getPluginPermissions, getPluginPermissionRequests, decidePluginPermissionRequest, putPluginEnabled, getPluginSettings, putPluginSettings } from "../api.js";
 import { pluginCatalog, refreshPluginRuntimeCatalog } from "../pluginRuntime.js";
 import ConfirmModal from "../components/ConfirmModal.vue";
 import SettingsModal from "../components/SettingsModal.vue";
@@ -20,7 +20,7 @@ import { reauthenticationRequest } from "../reauthentication.js";
 import { accountProjection, fixtureRegistry, identityFixtureIO, instanceProjection, scopedDraftKey } from "./helpers/account-projection.js";
 import { boundedMilestone as bounded } from "./helpers/bounded-milestone.js";
 
-const state = vi.hoisted(() => ({ router: null, http: null, session: null, vaults: null }));
+const state = vi.hoisted(() => ({ router: null, http: null, session: null, vaults: null, registry: null }));
 vi.mock("../router.js", () => ({ bindIdentityRouteSession(session, vaults) {
   state.session = session;
   state.vaults = vaults;
@@ -42,8 +42,13 @@ vi.mock("../api.js", async importOriginal => {
   const api = await importOriginal();
   return {
   ...api,
-  createIdentityApi: options => state.http ? api.createIdentityApi(options) :
-    identityFixtureIO({ getConfig, getToken, getPluginHostCatalog, getNoteIndex: async () => [{ path: "NoteA" }] }),
+  createIdentityApi(options) {
+    if (state.http) return api.createIdentityApi(options);
+    const io = identityFixtureIO({ getConfig, getToken, getPluginHostCatalog, getNoteIndex: async () => [{ path: "NoteA" }] });
+    const getVaults = io.getVaults;
+    io.getVaults = () => state.registry ?? getVaults();
+    return io;
+  },
   getDrivers: vi.fn(async () => ({revision:0,instances:[],plugins:[]})),
   getConflicts: vi.fn(async () => ({ revision: 0, total: 0, conflicts: [] })),
   getConfig: vi.fn(), getToken: vi.fn(), getNote: vi.fn(async path => ({ path, content: "Seed\n" })),
@@ -55,7 +60,7 @@ vi.mock("../api.js", async importOriginal => {
   getPluginHostCatalog: vi.fn(async () => ({ plugins: [] })), getPluginSettings: vi.fn(),
   putPluginSettings: vi.fn(), putPluginPolicy: vi.fn(), putPluginEnabled: vi.fn(),
   getPluginPermissions: vi.fn(), putPluginPermissions: vi.fn(), getPluginPermissionRequests: vi.fn(async () => []), decidePluginPermissionRequest: vi.fn(),
-  invokePluginCommand: vi.fn(), postIdentitySetup: vi.fn(), postBrand: vi.fn(),
+   invokePluginCommand: vi.fn(), getSetupStatus: vi.fn(), postIdentitySetup: vi.fn(), postBrand: vi.fn(),
   getOwnAccount: vi.fn(), patchOwnAccount: vi.fn(), postAccountTotpEnrolment: vi.fn(),
   getIdentityAccess: vi.fn(), putIdentityAccess: vi.fn(),
   };
@@ -75,6 +80,7 @@ beforeEach(() => {
   sessionStorage.clear();
   document.body.innerHTML = "";
   window.history.replaceState(null, "", "/NoteA");
+  getSetupStatus.mockResolvedValue({ setupRequired: true, vaultTarget: true });
   getPluginHostCatalog.mockResolvedValue({ plugins: [] });
   getPluginPermissionRequests.mockResolvedValue([]);
   updateNote.mockResolvedValue({ path: "NoteA", content: "Seed\n" });
@@ -94,6 +100,7 @@ async function mountApp({ projection = accountProjection(), path = "/NoteA", web
     { path: "/", name: "home", component: { template: "<p>Home</p>" } },
     { path: "/_/login", name: "login", component: LogIn },
     { path: "/_/setup", name: "setup", component: Setup },
+    { path: "/_/account", name: "account", component: { template: "<p>Account</p>" } },
     { path: "/_/new", name: "new", component: NoteView },
     { path: "/_/search", name: "search", component: { template: "<p>Search</p>" } },
     { path: "/_/conflicts", name: "conflicts", component: { template: "<p>Conflicts</p>" } },
@@ -116,7 +123,7 @@ afterEach(async () => {
   wrapper?.unmount(); wrapper = null;
   if (app) (await app.dispose()).throwIfFailed();
   app = null;
-  state.http = null;
+  state.http = state.registry = null;
   vi.unstubAllGlobals();
 });
 const visibleButton = (text, scope = document) => [...scope.querySelectorAll("button")].find(button => button.textContent.trim() === text && button.style.display !== "none");
@@ -660,6 +667,7 @@ describe("real App permission prompt ownership", () => {
     await mountApp({ projection: unconfigured, path: "/_/setup", webHistory: true });
     const { view, catalog } = permissionFixture();
     expect(document.querySelector('#identity-setup-title')).not.toBeNull();
+    expect(document.querySelectorAll('input[name="identity-everybody"]')).toHaveLength(3);
     expect(document.querySelector('#permission-request-title')).toBeNull();
     expect(getPluginHostCatalog).not.toHaveBeenCalled();
     expect(getPluginPermissionRequests).not.toHaveBeenCalled();
@@ -677,6 +685,49 @@ describe("real App permission prompt ownership", () => {
     resolve(view); await flushPromises();
     expect(document.querySelector('#permission-request-title')).toBeNull();
     expect(decidePluginPermissionRequest).not.toHaveBeenCalled();
+  });
+
+  it("completes account-only setup at root without vault chrome or a quick-access read", async () => {
+    const unconfigured = accountProjection({ guest: true, level: "none", setupRequired: true });
+    getSetupStatus.mockResolvedValue({ setupRequired: true, vaultTarget: false });
+    state.registry = { layout: { mode: "named", revision: 1 }, vaults: [], canCreateVault: true };
+    await mountApp({ projection: unconfigured, path: "/_/setup?redirect=/Earlier", webHistory: true });
+    expect(document.querySelector(".identity-setup header p").textContent).toBe("Create your account.");
+    expect(document.querySelector(".setup-columns-single fieldset")).toBeTruthy();
+    expect(document.querySelector("input[name='identity-everybody']")).toBeNull();
+    expect(document.activeElement.id).toBe("setup-login");
+    postIdentitySetup.mockResolvedValue({ access_token: accountToken });
+    getConfig.mockImplementation(async () => getStoredToken() === accountToken ? accountProjection({ level: "none" }) : unconfigured);
+    await setInput("#setup-login", "alice"); await setInput("#setup-password", "setup-account-password");
+    visibleButton("Finish setup").click(); await flushPromises();
+    expect(postIdentitySetup.mock.calls).toEqual([[{ username: "alice", password: "setup-account-password", updateId: expect.any(String) }]]);
+    const landing = document.querySelector('[aria-labelledby="vault-landing-title"]');
+    expect([state.router.currentRoute.value.fullPath, landing.querySelector("h1").textContent,
+      landing.querySelector("p").textContent, landing.querySelector("a").getAttribute("href"),
+      document.querySelector("nav, sidebar-panel-stub, .content-column")]).toEqual([
+      "/", "No vault access", "You're signed in as alice. You can create a vault.", "/_/account", null,
+    ]);
+    expect(getPluginHostCatalog).not.toHaveBeenCalled();
+    visibleButton("Create vault", landing).click(); await flushPromises();
+    expect(document.querySelector('[data-modal-top="true"]').textContent).toContain("Create a vault");
+  });
+
+  it("renders only active readable links at named root and dispatches vault home instead of the note view", async () => {
+    const caps = { canRead: true, canEdit: true, canManageVault: false };
+    state.registry = { layout: { mode: "named", revision: 3 }, canCreateVault: true, vaults: [
+      { id: "fixture", name: "work", status: "active", capabilities: caps },
+      { id: "unavailable", name: "offline", status: "unavailable", capabilities: caps },
+      { id: "hidden", name: "private", status: "active", capabilities: { ...caps, canRead: false } },
+    ] };
+    await mountApp({ path: "/", webHistory: true });
+    const landing = document.querySelector('[aria-labelledby="vault-landing-title"]');
+    expect([...landing.querySelectorAll("a")].map(link => [link.textContent.trim(), link.getAttribute("href")])).toEqual([
+      ["work", "/work/"], ["Account", "/_/account"],
+    ]);
+    expect(getPluginHostCatalog).not.toHaveBeenCalled();
+    landing.querySelector('a[href="/work/"]').click(); await flushPromises();
+    expect([state.router.currentRoute.value.meta.vaultRoute.kind, document.querySelector('[aria-labelledby="vault-landing-title"]'),
+      document.querySelector(".content-column [data-vault-suffix]").textContent]).toEqual(["home", null, "/work"]);
   });
 
   it("a View guest only receives the reader plugin catalogue and cannot review or decide requests", async () => {

@@ -7,17 +7,14 @@
     class="relative flex w-full items-start justify-between bg-theme-background pt-4 align-top"
   >
     <div class="flex items-start">
-      <RouterLink :to="{ name: 'home' }" v-if="!hideLogo">
-        <Logo responsive></Logo>
+      <RouterLink :to="homeTarget" v-if="!hideLogo">
+        <Logo :vault-name="logoVaultName(app?.vaults?.snapshot())" responsive />
       </RouterLink>
     </div>
     <div class="flex grow items-center justify-end">
       <!-- All Notes (browse the whole tree) -->
       <RouterLink
-        :to="folderSearchTarget(undefined, {
-          [params.searchTerm]: '*',
-          [params.sortBy]: searchSortOptions.path,
-        })"
+        :to="allNotesTarget"
         title="All notes"
       >
         <CustomButton :iconPath="allNotesIcon" title="All notes" />
@@ -44,13 +41,14 @@ import CustomButton from "../components/CustomButton.vue";
 import Logo from "../components/Logo.vue";
 import { params, searchSortOptions } from "../constants.js";
 import { useGlobalStore } from "../globalStore.js";
-import { folderSearchTarget, newNoteTarget } from "../notePath.js";
+import { folderSearchTarget, newNoteTarget, vaultPageTarget } from "../notePath.js";
 import { canCreateNote } from "../noteCreation.js";
 import ConflictBadge from "../components/ConflictBadge.vue";
 import { CONFLICT_INBOX } from "../conflictInbox.js";
 import SyncStatus from "../components/SyncStatus.vue";
 import { SYNC_STATUS } from "../syncStatusController.js";
 import { IDENTITY_APPLICATION } from "../identityApplication.js";
+import { logoVaultName } from "../vaultState.js";
 
 const globalStore = useGlobalStore();
 const app = inject(IDENTITY_APPLICATION, null);
@@ -71,7 +69,13 @@ const allNotesIcon = computed(() =>
 );
 const route = useRoute();
 
-const newTarget = computed(() => newNoteTarget({ route }));
+const vaultTarget = computed(() => app?.vaults?.latestTarget());
+const homeTarget = computed(() => vaultPageTarget({ name: "home" }, vaultTarget.value));
+const newTarget = computed(() => newNoteTarget({ route }, vaultTarget.value));
+const allNotesTarget = computed(() => folderSearchTarget(undefined, {
+  [params.searchTerm]: "*",
+  [params.sortBy]: searchSortOptions.path,
+}, vaultTarget.value));
 
 defineProps({
   hideLogo: Boolean,

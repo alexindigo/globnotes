@@ -46,13 +46,13 @@ export function pathBreadcrumbs(folder) {
 }
 
 /** Pass query explicitly to retain the term and sort of a scoped search. */
-export function folderSearchTarget(folder, query = { [params.searchTerm]: "*" }) {
+export function folderSearchTarget(folder, query = { [params.searchTerm]: "*" }, target) {
   return vaultPageTarget({
     name: "search",
     query: folder === undefined
       ? { ...query }
       : { ...query, [params.folder]: folder },
-  });
+  }, target);
 }
 
 export function vaultPageTarget(to, target = boundTarget?.()) {
@@ -62,17 +62,17 @@ export function vaultPageTarget(to, target = boundTarget?.()) {
 }
 
 /** An explicit path creates a missing wikilink; otherwise use route context. */
-export function newNoteTarget(options = {}) {
-  if ("path" in options) return vaultPageTarget({ name: "new", query: { path: options.path } });
+export function newNoteTarget(options = {}, target) {
+  if ("path" in options) return vaultPageTarget({ name: "new", query: { path: options.path } }, target);
   const route = options.route;
   if (route?.name === "search" && route.query[params.folder]) {
-    return vaultPageTarget({ name: "new", query: { folder: route.query[params.folder] } });
+    return vaultPageTarget({ name: "new", query: { folder: route.query[params.folder] } }, target);
   }
   if (route?.name === "note" && route.params.path) {
     const folder = directoryFromPath(route.meta?.vaultRoute?.path ?? route.params.path);
-    return vaultPageTarget(folder ? { name: "new", query: { folder } } : { name: "new" });
+    return vaultPageTarget(folder ? { name: "new", query: { folder } } : { name: "new" }, target);
   }
-  return vaultPageTarget({ name: "new" });
+  return vaultPageTarget({ name: "new" }, target);
 }
 
 /** Encoded JSON for a raw URL query; the router decodes the URL on receipt. */

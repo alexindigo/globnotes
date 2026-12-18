@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { createWebHistory } from "vue-router";
 import { createClientRouter } from "../router.js";
 import { createVaultState } from "../vaultState.js";
+import { decideNavigation, noteResourceIdentity } from "../noteNavigationGate.js";
 import { createNoteUrlSync } from "../noteUrlSync.js";
 import { registerSessionParticipant } from "../sessionActions.js";
 import { boundedMilestone } from "./helpers/bounded-milestone.js";
@@ -40,6 +41,28 @@ function nextRoute(router, predicate) {
   });
   return promise;
 }
+
+it("keeps a dirty named-vault editor on fragment-only navigation through departure preflight", async () => {
+  const { vaults, router, close } = await fixture();
+  const decisions = [];
+  const editor = { vaultId: "B", resourceIdentity: noteResourceIdentity("Same", {}),
+    editMode: true, editorMode: "markdown", dirty: true, queue: { status: "idle", canDiscard: true } };
+  const unregister = registerSessionParticipant("note", {
+    needsRouteSettlement(to) {
+      const action = decideNavigation(editor, to);
+      decisions.push(action);
+      return action.type !== "sync-editor";
+    },
+    hasUnsavedChanges: () => true,
+    requestDecision: () => "cancel",
+  });
+  try {
+    expect(await router.replace("/b/Same#source:L1")).toBeUndefined();
+    expect([router.currentRoute.value.fullPath, vaults.snapshot().selected.id, decisions]).toEqual([
+      "/b/Same#source:L1", "B", [{ type: "sync-editor", mode: "markdown", line: { from: 1, to: 1 } }],
+    ]);
+  } finally { unregister(); await close(); }
+});
 
 it("cancels Back with the draft and outgoing target retained, then accepts Back and Forward", async () => {
   const { vaults, router, events, close } = await fixture();

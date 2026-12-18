@@ -50,6 +50,37 @@ async function open(id, writable = true) {
 }
 
 describe("actual retained Settings entry and inline pages", () => {
+  it("offers Create vault to a non-admin account only when the app allows it", async () => {
+    useGlobalStore().config = accountProjection({ level: "view" });
+    await open("core:appearance", false);
+    const selector = '[data-settings-action="create-vault"]';
+    expect(document.querySelector(selector)).toBeNull();
+    await wrapper.setProps({ canCreateVault: true });
+    const action = document.querySelector(selector);
+    expect([action.textContent.trim(), action.parentElement.querySelector("h3").textContent]).toEqual(["Create vault", "Your account"]);
+    await wrapper.setProps({ canCreateVault: false });
+    expect(document.querySelector(selector)).toBeNull();
+  });
+
+  it("keeps the Settings draft on cancel and opens creation only after Settings closes", async () => {
+    await open("core:branding");
+    await wrapper.setProps({ canCreateVault: true });
+    const selector = '[data-settings-action="create-vault"]';
+    await wrapper.get("#brand-name").setValue("unsaved branding");
+    document.querySelector(selector).click(); await flushPromises();
+    expect(document.querySelector('[data-modal-top="true"]').textContent).toContain("before creating a vault");
+    expect(wrapper.emitted("create-vault")).toBeUndefined();
+    button("Keep editing", document.querySelector('[data-modal-top="true"]')).click(); await flushPromises();
+    expect(document.querySelector("#brand-name").value).toBe("unsaved branding");
+    expect(wrapper.emitted("create-vault")).toBeUndefined();
+    document.querySelector(selector).click();
+    document.querySelector(selector).click();
+    await flushPromises();
+    button("Discard", document.querySelector('[data-modal-top="true"]')).click(); await flushPromises();
+    expect([wrapper.emitted("update:modelValue"), wrapper.emitted("create-vault"),
+      document.querySelector("#settings-modal-title"), postBrand.mock.calls]).toEqual([[[false]], [[]], null, []]);
+  });
+
   it('keeps declarative save feedback in the page-owned status slot', async () => {
     await open('plugin:a:p');
     let acknowledge;

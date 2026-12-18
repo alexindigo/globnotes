@@ -2,8 +2,14 @@
 
 ## Unreleased
 
-- Run zero, one, or many vaults through the same server registry, with
-  account-only setup, explicit vault requests, and create or adopt endpoints.
+- Run zero, one, or many vaults through the same registry. Account-only setup
+  lands at the instance root, which lists accessible active vaults or shows
+  **No vault access**.
+- Create a vault or adopt an existing folder from **Settings -> Your account**
+  or the instance landing. Creation settles unsaved work before it sends a
+  request, and a committed registration retains its destination if opening fails.
+- Keep sole-`globnotes` URLs at `/`. Named vaults use `/<name>/`, show the name
+  in the logo, and take `?vault=<name>` for vault-scoped REST and MCP calls.
 - Block plugin filesystem grants from entering other registered vaults while
   preserving access to external backup folders and the owning vault's tree.
 - Keep vault and instance metadata out of sync, recursive watches, plugin
@@ -16,22 +22,16 @@
 - Refuse descendant symlinks in vault reads and writes, while allowing a
   symlinked vault root and bind mounts. Exclude dot-paths and the app's `_`
   directory from notes and search; ordinary dotfiles stay tracked for sync.
-- Prepare stable vault registrations and validate that vault folders and
+- Keep stable vault registrations and validate that vault folders and
   metadata roots can safely share an instance.
-- Prepare independently owned vault services and background work while keeping
-  single-vault routing.
+- Run vault services and background work independently for each vault.
 - Use one filesystem reader for tracked vault paths. Browser change notices
   no longer report a deletion when a rename target cannot be inspected.
-- Prepare shared installed plugin code and per-vault consent, without adding a
-  downloader or changing single-vault plugin discovery.
-- Prepare explicit vault targeting and shared HTTP, browser, and MCP URLs
-  without changing single-vault production routing.
-- Prepare durable vault creation and explicit folder adoption, including
-  actor-bound status and recovery against the selected vault's access list.
-- Prepare vault-bound browser navigation, requests, drafts, and plugin readers.
+- Share installed plugin code across the instance; keep consent per vault and
+  code fingerprint. There is no downloader.
+- Bind browser navigation, requests, drafts, and plugin readers to the selected
+  vault. Track creation and adoption outcomes under the initiating account.
 - Keep Back and Forward on their original entries when leaving a note saves a rename.
-- Prepare the vault creation and adoption dialog and the muted `/<vault name>`
-  brand suffix. Both are ready for the Step 8 routing cutover.
 
 ## v3.0.1 (2026-12-03)
 
