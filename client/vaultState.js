@@ -11,6 +11,11 @@ const localOrigin = "http://globnotes.invalid";
 const instancePages = new Set(["/_/login", "/_/setup", "/_/account"]);
 const empty = Object.freeze({ layout: null, vaults: Object.freeze([]), canCreateVault: false });
 
+export function logoVaultSuffix(vaultSnapshot) {
+  const name = vaultSnapshot?.selected?.name;
+  return vaultSnapshot?.layout?.mode === "named" && typeof name === "string" && name ? `/${name}` : "";
+}
+
 function readRegistry(value) {
   const { layout, vaults, canCreateVault } = value ?? {};
   if (!["root", "named"].includes(layout?.mode) || !Number.isSafeInteger(layout.revision) || layout.revision < 0 ||

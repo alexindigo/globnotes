@@ -5,7 +5,8 @@ import { createIdentityApi } from "../api.js";
 import { appRelativePath } from "../notePath.js";
 import { createClientRouter } from "../router.js";
 import { registerSessionParticipant } from "../sessionActions.js";
-import { createVaultCreationState } from "../vaultCreationState.js";
+import { isVaultName } from "../../shared/vault_urls.ts";
+import { createVaultCreationState, vaultCreationPresentation, vaultNameRules } from "../vaultCreationState.js";
 import { createVaultState } from "../vaultState.js";
 import { boundedMilestone } from "./helpers/bounded-milestone.js";
 
@@ -23,6 +24,127 @@ const registered = { operationId: firstId, status: "available", vaultId: "new", 
   effects: { directory: true, acl: true, registered: true, available: true } };
 const pending = { operationId: firstId, status: "pending", layoutRevision: 1,
   effects: { directory: true, acl: false, registered: false, available: false } };
+
+it.each([
+  ["", "idle", "idle", false],
+  ["house_projects", "ok", "ok", true],
+  ["House", "broken", "broken", false],
+  ["9vault", "broken", "ok", false],
+  ["house-projects", "ok", "broken", false],
+  ["_", "broken", "ok", false],
+  [" house", "broken", "broken", false],
+  ["house\n", "ok", "broken", false],
+])("gives separate live rule results for %j", (name, startsLowercase, allowedChars, valid) => {
+  expect(vaultNameRules(name)).toEqual({ startsLowercase, allowedChars });
+  expect(isVaultName(name)).toBe(valid);
+});
+
+const present = fields => vaultCreationPresentation({
+  phase: "form", busy: null, name: "house_projects", nameValid: true,
+  everybodyElse: "none", canLeave: true, ...fields,
+});
+
+it("presents the form choices, rules and admin note using their approved labels", () => {
+  expect(present({ name: "", nameValid: false })).toMatchObject({
+    title: "Create a vault", showForm: true, locked: false, nameInvalid: false, formError: null,
+    everybodyElseOptions: [{ value: "none", label: "None" }, { value: "view", label: "View" }, { value: "edit", label: "Edit" }],
+    everybodyElseLabel: "None", everybodyElseHelp: "Visitors and accounts without their own access setting.",
+    adminNote: "You'll be an Admin of this vault.",
+    ruleLines: [
+      { text: "Start with a lowercase letter.", status: "idle" },
+      { text: "Use only lowercase letters, digits, and underscores.", status: "idle" },
+    ],
+  });
+  expect(present({ name: "house-projects", nameValid: false })).toMatchObject({
+    nameInvalid: true, rules: { startsLowercase: "ok", allowedChars: "broken" },
+  });
+  expect(present({ issue: "request_refused" }).formError).toBe("The server refused the request. Check the vault details and try again.");
+});
+
+it.each([["none", "None"], ["view", "View"], ["edit", "Edit"]])(
+  "presents the inspected folder and the submitted %s fallback access without exposing a path",
+  (everybodyElse, label) => {
+    const result = present({
+      phase: "adoption", adoption: { name: "house_projects", everybodyElse, confirmation: "/private/folder" },
+      canChooseAnotherName: true, canAdopt: true,
+    });
+    expect(result).toMatchObject({
+      title: "Adopt an existing folder", locked: false, returnToNameOnClose: true, chooseAnotherName: true, adopt: true,
+      messages: [
+        "A folder named house_projects already exists on the server.",
+        "Adopting uses that folder as your vault. Its files and compatible vault settings stay in place. You'll be an Admin.",
+        `Existing access settings stay in place. If there aren't any, Everybody else starts at ${label}.`,
+      ],
+    });
+    expect(JSON.stringify(result)).not.toContain("/private/folder");
+  },
+);
+
+it.each([
+  ["import_required", "Folder needs an import", "This folder contains vault data from an earlier version. It needs to be imported before you can use it here. No files were changed."],
+  ["reconciliation_required", "Folder needs attention", "This folder's vault data needs attention before it can be adopted."],
+  ["not_a_directory", "Folder needs attention", "The server can't use the existing item as a vault folder."],
+  ["conflict", "Vault creation status", "The server couldn't use this name for the vault."],
+  ["adoption_conflict", "Vault creation status", "The folder is no longer available for this adoption request."],
+])("presents a safe dismissible refusal for %s", (issue, title, message) => {
+  const result = present({ phase: "uncertain", issue, canChooseAnotherName: true, canReview: true });
+  expect(result).toMatchObject({ title, locked: false, messages: [message], chooseAnotherName: true, isRefusal: true });
+  expect(result.review).toBeUndefined();
+});
+
+it.each([
+  ["outcome_unknown", "The connection was lost before we could confirm whether the vault was created."],
+  ["status_unavailable", "The server couldn't confirm the vault creation status. Check again to see whether it was created."],
+  ["status_not_found", "The server couldn't find the request yet. That doesn't confirm whether the vault was created."],
+  ["operation_pending", "The vault creation request is still pending."],
+  ["import_required", "The connection was lost before we could confirm whether the vault was created."],
+  ["/private/server/error", "The connection was lost before we could confirm whether the vault was created."],
+])("presents an unsettled request for %s without offering to abandon it", (issue, message) => {
+  const result = present({ phase: "uncertain", issue, canLeave: false, canReview: true, canRetry: true });
+  expect(result).toMatchObject({
+    title: "Vault creation status", locked: true, messages: [message], showSummary: true,
+    afterSummary: "Retrying won't create a second vault.", review: true, retry: true, isRefusal: false,
+  });
+  expect(result.chooseAnotherName).toBeUndefined();
+  expect(JSON.stringify(result)).not.toContain("/private/server/error");
+});
+
+it.each([
+  ["create", "Creating vault..."],
+  ["adopt", "Adopting folder..."],
+  ["status", "Checking status..."],
+  ["open", "Opening vault..."],
+])("presents the pending %s action as locked", (busy, pending) => {
+  expect(present({ busy })).toMatchObject({ title: "Create a vault", locked: true, pending, showSummary: true });
+});
+
+it.each([
+  ["storage_unavailable", "The server can't access the vault's storage."],
+  ["open_failed", "The server couldn't open the vault."],
+  ["activation_failed", "The server couldn't start the vault's services."],
+  ["services_not_active", "The vault's services aren't running."],
+  ["/private/server/error", "The vault's services aren't running."],
+])("presents a safe unavailable reason for %s", (reason, message) => {
+  const result = present({ phase: "created_unavailable", receipt: { reason, canonicalUrl: "/private/server/error" } });
+  expect(result).toMatchObject({
+    title: "Vault created", locked: false, done: true,
+    messages: [`house_projects isn't available yet. ${message}`, "Ask the person running this server to check its storage."],
+  });
+  expect(JSON.stringify(result)).not.toContain("/private/server/error");
+});
+
+it("presents user-safe states for opening, a browser handoff and an opened vault", () => {
+  expect(present({ phase: "created", busy: "create", canLeave: false })).toMatchObject({
+    title: "Vault created", locked: true, opening: "Opening house_projects...",
+  });
+  expect(present({ phase: "created_navigation_failed", canOpenCreated: true })).toMatchObject({
+    title: "Vault created", locked: false, openCreated: true, done: true,
+    messages: ["house_projects is ready, but this tab couldn't open it."],
+  });
+  expect(present({ phase: "opened" })).toMatchObject({
+    title: "Vault created", locked: false, done: true, messages: ["house_projects is open."],
+  });
+});
 
 async function fixture({ old = false, allowed = true, ...overrides } = {}) {
   const events = [];
@@ -199,6 +321,60 @@ it.each([
   } finally { await f.close(); }
 });
 
+it.each([
+  ["Vault requires explicit v2 import.", "import_required", false],
+  ["Vault state requires reconciliation before adoption.", "reconciliation_required", false],
+  ["Vault destination is not an ordinary directory.", "not_a_directory", false],
+  ["Vault creation conflicts with the current operation or folder.", "conflict", false],
+  ["Vault creation conflicts with the current operation or folder.", "adoption_conflict", true],
+])("lets the user choose another name after a confirmed refusal: %s (%s)", async (detail, issue, duringAdoption) => {
+  const f = await fixture();
+  try {
+    f.form.setName("family");
+    f.form.setEverybodyElse("edit");
+    if (duringAdoption) {
+      f.send.mockRejectedValueOnce(refused(409, adoption("first-consent")));
+      await f.form.submit();
+    }
+    f.send.mockRejectedValueOnce(refused(409, { detail }));
+    if (duringAdoption) await f.form.adopt(f.form.snapshot().adoption);
+    else await f.form.submit();
+
+    expect(f.form.snapshot()).toMatchObject({
+      phase: "uncertain", issue, canLeave: true, canChooseAnotherName: true, canReview: true,
+    });
+    expect(f.form.hasWork()).toBe(false);
+    expect(f.form.chooseAnotherName()).toBe(true);
+    expect(f.form.snapshot()).toMatchObject({
+      name: "family", everybodyElse: "edit", phase: "form", issue: null, adoption: null,
+      receipt: null, operationId: null, canSubmit: true,
+    });
+    expect(f.send.mock.calls).toEqual(duringAdoption
+      ? [[create("family", "edit")], [{ ...create("family", "edit"), action: "adopt", confirmation: "first-consent" }]]
+      : [[create("family", "edit")]]);
+  } finally { await f.close(); }
+});
+
+it("keeps a previously lost request locked even when retry receives a blocked refusal", async () => {
+  const f = await fixture();
+  try {
+    f.form.setName("family");
+    f.send.mockRejectedValueOnce(new Error("reply lost")).mockRejectedValueOnce(
+      refused(409, { detail: "Vault requires explicit v2 import." }),
+    );
+    await f.form.submit();
+    await f.form.retry();
+    expect(f.form.snapshot()).toMatchObject({
+      phase: "uncertain", issue: "import_required", canLeave: false, canChooseAnotherName: false,
+      canReview: true, canRetry: true, operationId: firstId,
+    });
+    expect(f.form.chooseAnotherName()).toBe(false);
+    expect(f.form.hasWork()).toBe(true);
+    expect(f.send.mock.calls).toEqual([[create("family")], [create("family")]]);
+    expect(f.send.mock.calls[1][0]).toBe(f.send.mock.calls[0][0]);
+  } finally { await f.close(); }
+});
+
 it("reviews a lost committed create without replay, editing its pending form, or inventing a second ID", async () => {
   const f = await fixture();
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
@@ -331,6 +507,31 @@ it.each(["refresh_failed", "navigation_failed"])("keeps a committed receipt and 
       issue === "refresh_failed" ? "/p/family/Same?keep=1#view" : "/p/globnotes/family/Same?keep=1#view", "old",
     ]);
   } finally { stop(); await f.close(); }
+});
+
+it("opens a committed vault after a browser handoff failure without sending another request", async () => {
+  const f = await fixture();
+  const stop = f.router.beforeResolve(to => to.fullPath !== "/family/");
+  try {
+    expect(f.form.openCreated()).toBe(false);
+    f.form.setName("family");
+    f.send.mockImplementationOnce(() => { f.publish(); return { data: registered }; });
+    expect(await f.form.submit()).toBe(false);
+    expect(f.form.snapshot()).toMatchObject({ phase: "created_navigation_failed", canOpenCreated: true, receipt: registered });
+    expect(f.getVaults).toHaveBeenCalledTimes(2);
+    stop();
+
+    const opening = f.form.openCreated();
+    expect(f.form.snapshot()).toMatchObject({ busy: "open", canLeave: false, canOpenCreated: false });
+    expect(f.form.openCreated()).toBe(false);
+    expect(await opening).toBe(true);
+    expect(f.form.snapshot()).toMatchObject({ phase: "opened", canOpenCreated: false, receipt: registered });
+    expect(f.getVaults.mock.calls).toEqual([[{ departureSettled: true }], [undefined], [undefined]]);
+    expect(f.events).toEqual([
+      ["post", "vaults", create("family"), undefined], ["push", "/p/family/", "new"], ["push", "/p/family/", "new"],
+    ]);
+    expect([f.captureRoute().href, f.vaults.snapshot().selected.id]).toEqual(["/p/family/", "new"]);
+  } finally { await f.close(); }
 });
 
 it("does not reinterpret the returned URL as authority to open a different stable vault ID", async () => {

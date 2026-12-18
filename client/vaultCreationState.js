@@ -3,9 +3,117 @@ import { createUuid } from "../shared/uuid.ts";
 import { isVaultName, vaultUrls } from "../shared/vault_urls.ts";
 import { settleRouteDeparture } from "./sessionActions.js";
 
-const everybodyElseChoices = Object.freeze(["none", "view", "edit"]);
+const everybodyElseOptions = Object.freeze([
+  Object.freeze({ value: "none", label: "None" }),
+  Object.freeze({ value: "view", label: "View" }),
+  Object.freeze({ value: "edit", label: "Edit" }),
+]);
+const everybodyElseChoices = Object.freeze(everybodyElseOptions.map(({ value }) => value));
 const unavailableReasons = ["storage_unavailable", "open_failed", "activation_failed", "services_not_active"];
 const blank = Object.freeze({ name: "", everybodyElse: "none", phase: "form", issue: null, adoption: null, receipt: null });
+
+const blockedMessages = new Map([
+  ["import_required", ["Folder needs an import", "This folder contains vault data from an earlier version. It needs to be imported before you can use it here. No files were changed."]],
+  ["reconciliation_required", ["Folder needs attention", "This folder's vault data needs attention before it can be adopted."]],
+  ["not_a_directory", ["Folder needs attention", "The server can't use the existing item as a vault folder."]],
+  ["conflict", ["Vault creation status", "The server couldn't use this name for the vault."]],
+  ["adoption_conflict", ["Vault creation status", "The folder is no longer available for this adoption request."]],
+]);
+const connectionLost = "The connection was lost before we could confirm whether the vault was created.";
+const uncertainMessages = new Map([
+  ["outcome_unknown", connectionLost],
+  ["status_unavailable", "The server couldn't confirm the vault creation status. Check again to see whether it was created."],
+  ["status_not_found", "The server couldn't find the request yet. That doesn't confirm whether the vault was created."],
+  ["operation_pending", "The vault creation request is still pending."],
+]);
+const unavailableMessages = new Map([
+  ["storage_unavailable", "The server can't access the vault's storage."],
+  ["open_failed", "The server couldn't open the vault."],
+  ["activation_failed", "The server couldn't start the vault's services."],
+  ["services_not_active", "The vault's services aren't running."],
+]);
+const pendingMessages = new Map([
+  ["create", "Creating vault..."],
+  ["adopt", "Adopting folder..."],
+  ["status", "Checking status..."],
+  ["open", "Opening vault..."],
+]);
+
+export function vaultNameRules(name) {
+  if (name === "") return { startsLowercase: "idle", allowedChars: "idle" };
+  return {
+    startsLowercase: /^[a-z]/.test(name) ? "ok" : "broken",
+    allowedChars: /^[a-z0-9_]+$/.test(name) ? "ok" : "broken",
+  };
+}
+
+function everybodyElseLabel(value) {
+  return everybodyElseOptions.find(option => option.value === value)?.label;
+}
+
+export function vaultCreationPresentation(state) {
+  const { phase, name, adoption, receipt, issue, busy, canLeave } = state;
+  const rules = vaultNameRules(name);
+  const presentation = {
+    title: "Create a vault",
+    locked: Boolean(busy) || !canLeave,
+    everybodyElseOptions,
+    everybodyElseLabel: everybodyElseLabel(state.everybodyElse),
+    everybodyElseHelp: "Visitors and accounts without their own access setting.",
+    adminNote: "You'll be an Admin of this vault.",
+    rules,
+    ruleLines: [
+      { text: "Start with a lowercase letter.", status: rules.startsLowercase },
+      { text: "Use only lowercase letters, digits, and underscores.", status: rules.allowedChars },
+    ],
+    nameInvalid: name !== "" && !state.nameValid,
+    pending: pendingMessages.get(busy),
+    returnToNameOnClose: phase === "adoption",
+    isRefusal: false,
+    messages: [],
+  };
+
+  if (phase === "created") {
+    return { ...presentation, title: "Vault created", opening: `Opening ${name}...` };
+  }
+  if (busy) {
+    return { ...presentation, showSummary: true };
+  }
+  switch (phase) {
+    case "form":
+      return { ...presentation, showForm: true,
+        formError: issue === "request_refused" ? "The server refused the request. Check the vault details and try again." : null };
+    case "adoption":
+      return { ...presentation, title: "Adopt an existing folder", messages: [
+        `A folder named ${adoption.name} already exists on the server.`,
+        "Adopting uses that folder as your vault. Its files and compatible vault settings stay in place. You'll be an Admin.",
+        `Existing access settings stay in place. If there aren't any, Everybody else starts at ${everybodyElseLabel(adoption.everybodyElse)}.`,
+      ], chooseAnotherName: state.canChooseAnotherName, adopt: state.canAdopt };
+    case "uncertain": {
+      const blocked = blockedMessages.get(issue);
+      if (blocked && canLeave) {
+        const [title, message] = blocked;
+        return { ...presentation, title, messages: [message], chooseAnotherName: state.canChooseAnotherName, isRefusal: true };
+      }
+      return { ...presentation, title: "Vault creation status",
+        messages: [uncertainMessages.get(issue) ?? connectionLost],
+        afterSummary: state.canRetry ? "Retrying won't create a second vault." : null,
+        showSummary: true, review: state.canReview, retry: state.canRetry, inspectAgain: state.canInspectAgain };
+    }
+    case "created_unavailable":
+      return { ...presentation, title: "Vault created", done: true, messages: [
+        `${name} isn't available yet. ${unavailableMessages.get(receipt?.reason) ?? unavailableMessages.get("services_not_active")}`,
+        "Ask the person running this server to check its storage.",
+      ] };
+    case "created_navigation_failed":
+      return { ...presentation, title: "Vault created", done: true, openCreated: state.canOpenCreated,
+        messages: [`${name} is ready, but this tab couldn't open it.`] };
+    case "opened":
+      return { ...presentation, title: "Vault created", done: true, messages: [`${name} is open.`] };
+    default:
+      return presentation;
+  }
+}
 
 function conflictIssue(detail, action) {
   switch (detail) {
@@ -60,12 +168,16 @@ export function createVaultCreationState({ postVault, vaults, captureCredential,
     const canCreateVault = current && vaults.snapshot().canCreateVault === true, idle = !task;
     const editable = canCreateVault && idle && state.phase === "form";
     const canReview = canCreateVault && idle && state.phase === "uncertain";
+    const confirmedBlocked = state.phase === "uncertain" && !transportUncertain && blockedMessages.has(state.issue);
+    const canChooseAnotherName = canCreateVault && idle && (state.phase === "adoption" || confirmedBlocked);
+    const canOpenCreated = canCreateVault && idle && state.phase === "created_navigation_failed" &&
+      Boolean(state.receipt?.vaultId && state.receipt?.canonicalUrl);
     return Object.freeze({ ...state, operationId: current ? createPayload?.operationId ?? null : null,
       everybodyElseChoices, canCreateVault, nameValid: isVaultName(state.name), editable,
       canSubmit: editable && isVaultName(state.name), canAdopt: canCreateVault && idle && state.phase === "adoption",
-      canReview, canRetry: canReview && transportUncertain && exact !== null && !adoptionRefused,
+      canChooseAnotherName, canOpenCreated, canReview, canRetry: canReview && transportUncertain && exact !== null && !adoptionRefused,
       canInspectAgain: canReview && adoptionRefused && state.issue === "status_not_found",
-      busy: current ? task?.action ?? null : null, canLeave: !current || idle && state.phase !== "uncertain" });
+      busy: current ? task?.action ?? null : null, canLeave: !current || idle && (state.phase !== "uncertain" || confirmedBlocked) });
   }
 
   function publish() {
@@ -92,6 +204,16 @@ export function createVaultCreationState({ postVault, vaults, captureCredential,
     if (!live() || task || !ticket || ticket !== view.adoption) return false;
     confirmation = exact = null;
     update({ phase: "form", adoption: null, issue: null });
+    return true;
+  }
+
+  function chooseAnotherName(ticket) {
+    const state = snapshot();
+    if (state.phase === "adoption") return dismissAdoption(ticket);
+    if (!state.canChooseAnotherName) return false;
+    confirmation = exact = createPayload = null;
+    adoptionRefused = false;
+    update({ phase: "form", adoption: null, issue: null, receipt: null });
     return true;
   }
 
@@ -234,7 +356,7 @@ export function createVaultCreationState({ postVault, vaults, captureCredential,
       if (!snapshot().canAdopt || ticket !== view.adoption) return false;
       return mutate(Object.freeze({ ...createPayload, action: "adopt", confirmation }));
     },
-    chooseAnotherName: dismissAdoption,
+    chooseAnotherName,
     cancel: dismissAdoption,
     review() {
       if (!snapshot().canReview) return false;
@@ -247,6 +369,10 @@ export function createVaultCreationState({ postVault, vaults, captureCredential,
     // can start with the original create intent again. Never mint a new ID or
     // imply this is read-only if the destination has since become empty.
     inspectAgain() { return snapshot().canInspectAgain ? mutate(createPayload) : false; },
+    openCreated() {
+      if (!snapshot().canOpenCreated) return false;
+      return run("open", current => allowed() && followReceipt(view.receipt, view.name, captureRoute(), current));
+    },
     hasWork: () => !snapshot().canLeave,
     async settle() { await task?.pending; return snapshot().canLeave; },
     dispose() {

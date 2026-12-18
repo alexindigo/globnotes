@@ -1,38 +1,29 @@
 <template>
-  <div class="flex items-center">
-    <!-- Full lockup slot. Two independent pieces: image (custom → tinted
-         glob icon → bundled square) and wordmark (rendered whenever a
-         brand name exists). The bundled logo.svg squeezes its wordmark
-         internally; the CSS wordmark here never does — transform-based
-         squeezes (scaleX) shrink glyphs but not the layout box, which
-         breaks centering of the lockup. -->
+  <div class="flex min-w-0 items-center">
     <span
       :class="{ 'hidden sm:flex': props.responsive }"
-      class="flex max-w-full items-center gap-2.5"
+      class="flex max-w-full min-w-0 items-center"
     >
-      <!-- image slot: custom upload → tinted glob icon → bundled square -->
       <img
         v-if="customLogo"
         :src="brandUrl(customLogo)"
         class="h-[46px] flex-shrink-0"
+        :class="{ 'mr-2.5': brandName }"
         alt=""
       />
-      <span v-else-if="brandName" class="flex-shrink-0" v-html="iconSvgTinted"></span>
+      <span v-else-if="brandName" class="mr-2.5 flex-shrink-0" v-html="iconSvgTinted"></span>
       <span v-else class="flex-shrink-0" v-html="logoSvgTinted"></span>
-      <!-- wordmark slot: rendered whenever a brand name is set (upload or not);
-           slate #9CAFBF like the bundled wordmark -->
       <span
         v-if="brandName"
-        class="inline-block font-normal"
-        :style="{
-          fontFamily: 'Poppins, sans-serif',
-          fontSize: '38px',
-          lineHeight: '46px',
-          color: '#9CAFBF',
-          maxWidth: '100%',
-        }"
-        >{{ brandName }}</span
-      >
+        class="inline-block min-w-0 truncate font-normal"
+        :style="{ fontFamily: 'Poppins, sans-serif', fontSize: '38px', lineHeight: '46px', color: '#9CAFBF', maxWidth: '100%' }"
+      >{{ brandName }}</span>
+      <span
+        v-if="vaultSuffix"
+        data-vault-suffix
+        class="inline-block min-w-0 truncate font-normal text-theme-text-very-muted"
+        :style="{ fontFamily: 'Poppins, sans-serif', fontSize: '38px', lineHeight: '46px' }"
+      >{{ vaultSuffix }}</span>
     </span>
     <!-- Icon only slot (small screens): custom icon.svg → bundled SVG -->
     <span v-if="props.responsive" class="sm:hidden">
@@ -55,6 +46,7 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  vaultName: { type: String, default: "" },
 });
 
 const globalStore = useGlobalStore();
@@ -69,6 +61,7 @@ const customIcon = computed(() =>
   brandFiles.value.find((f) => f.startsWith("icon.")),
 );
 const brandName = computed(() => brand.value.name ?? "");
+const vaultSuffix = computed(() => (props.vaultName ? `/${props.vaultName}` : ""));
 
 // No custom logo: keep the bundled lockup but recolor its brand-blue
 // square (#38BDF8) to the brand accent when one is set.

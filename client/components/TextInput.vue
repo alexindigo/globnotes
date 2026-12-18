@@ -1,6 +1,6 @@
 <template>
-  <div v-if="reveal" class="password-field dark:bg-theme-background-elevated focus-within:ring-1 focus-within:ring-theme-brand">
-    <input :type="visible ? 'text' : type" :value="model" class="text-input password-input min-w-0 w-full" :disabled="disabled" @input="model = $event.target.value" v-bind="$attrs" ref="input" />
+  <div v-if="reveal" class="password-field dark:bg-theme-background-elevated focus-within:ring-1 focus-within:ring-theme-brand" :class="{ '!border-theme-danger': invalid }">
+    <input :type="visible ? 'text' : type" :value="model" class="text-input password-input min-w-0 w-full" :disabled="disabled" @input="model = $event.target.value" v-bind="$attrs" :aria-invalid="invalid ? true : $attrs['aria-invalid']" ref="input" />
     <button type="button" class="focus-ring password-eye" :disabled="disabled" :aria-label="visible ? 'Hide password' : 'Show password'" :aria-controls="$attrs.id" :aria-pressed="visible" @click="visible = !visible"><Icon :icon="visible ? tabEye : tabEyeOff" width="18" height="18" /></button>
   </div>
   <input
@@ -16,11 +16,13 @@
       'bg-theme-background text-sm text-theme-text-muted': variant === 'plain-muted',
       'rounded-md border border-theme-border bg-theme-background px-4 py-3 text-theme-text': variant === 'search',
       'rounded border border-theme-border bg-theme-background px-2 py-[3px] text-[0.8rem] text-theme-text focus:border-theme-brand': variant === 'compact',
+      '!border-theme-danger': invalid,
     }"
     :value="model"
     :disabled="disabled"
     @input="model = $event.target.value"
     v-bind="$attrs"
+    :aria-invalid="invalid ? true : $attrs['aria-invalid']"
     ref="input"
   />
 </template>
@@ -37,6 +39,7 @@ defineProps({
   type: { type: String, default: "text" },
   reveal: { type: Boolean, default: false },
   disabled: Boolean,
+  invalid: { type: Boolean, default: false },
   variant: { type: String, default: 'field', validator: value => ['field','settings','plain','plain-muted','search','compact'].includes(value) },
 });
 const model = defineModel();

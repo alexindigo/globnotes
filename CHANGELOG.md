@@ -28,7 +28,8 @@
   actor-bound status and recovery against the selected vault's access list.
 - Prepare vault-bound browser navigation, requests, drafts, and plugin readers.
 - Keep Back and Forward on their original entries when leaving a note saves a rename.
-- Prepare the vault creation and adoption controller without adding a screen or menu entry.
+- Prepare the vault creation and adoption dialog and the muted `/<vault name>`
+  brand suffix. Both are ready for the Step 8 routing cutover.
 
 ## v3.0.1 (2026-12-03)
 

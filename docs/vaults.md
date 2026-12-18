@@ -178,8 +178,16 @@ pending and dirty note/settings work before creating or adopting. After a
 confirmed registration it refreshes the layout, retains the old route by vault
 ID, and uses guarded navigation for the new vault if it is available. A vault
 that was registered but could not open, or that the browser could not navigate
-to, is not offered for creation again. The form and menu are not installed;
-the full picker and switcher are separate work.
+to, is not offered for creation again.
+
+The prepared create/adopt dialog shows the two name rules independently. A
+confirmed folder refusal can be dismissed or returned to the form; a lost
+reply keeps the submitted values locked while the user checks its status.
+If a registered vault is ready but the browser could not open it, **Open
+vault** retries navigation to the saved destination. The brand lockup can
+show a muted `/<vault name>` suffix for the selected vault in named layout.
+The dialog, menu entry, and suffix are not connected to production routing
+until Step 8. The full picker and switcher are separate work.
 
 The separate instance identity transaction used by create-and-add binds the ACL
 of the persisted registry ID. Its journal and shared account publication must
