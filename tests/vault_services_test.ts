@@ -23,6 +23,7 @@ import {
   directoryNames,
   directoryTreeFiles,
 } from "./helpers/directory_names.ts";
+import { driverDeclaration, minimalDriver } from "./helpers/driver_fixture.ts";
 import { fixtureGate } from "./helpers/fixture_coordination.ts";
 import { identityFixture, VAULT_A, VAULT_B } from "./helpers/identity.ts";
 import { vaultServicesFixture } from "./helpers/vault_services.ts";
@@ -201,6 +202,89 @@ Deno.test("closing a returned vault bundle releases it from the service registry
 
     await bundle.close();
     assertStrictEquals(await services.open(a.id), reopened);
+  }));
+
+Deno.test("registry shutdown drains driver startup before retiring its installed sources", () =>
+  identityFixture(async (root, scope) => {
+    const { registry, services, instancePath } = vaultServicesFixture(
+      root,
+      scope,
+    );
+    Deno.mkdirSync(`${root}/alpha`);
+    const plugin = "shutdown-driver";
+    const dir = `${instancePath}/plugins/${plugin}`;
+    Deno.mkdirSync(dir, { recursive: true });
+    Deno.writeTextFileSync(
+      `${dir}/manifest.json`,
+      JSON.stringify({
+        id: plugin,
+        driver: { ...driverDeclaration, secrets: [] },
+        capabilities: { network: false, imports: false },
+      }),
+    );
+    Deno.writeTextFileSync(`${dir}/driver.js`, minimalDriver);
+    registry.register(a, createUuid(), 0);
+    const bundle = await services.open(a.id);
+    assert(bundle);
+    const peer = bundle.drivers.peers.create(plugin, "Shutdown fixture");
+    bundle.drivers.peers.update(peer.id, peer.revision, {
+      ...peer,
+      enabled: true,
+    });
+
+    const entered = fixtureGate(scope),
+      release = fixtureGate(scope),
+      retired = fixtureGate(scope);
+    const network = bundle.plugins.network;
+    const policy = network.policy.bind(network);
+    const trace: string[] = [];
+    let initialPolicy = true;
+    network.policy = async function holdDriverPolicy(id) {
+      if (id !== plugin) return await policy(id);
+      if (initialPolicy) {
+        initialPolicy = false;
+        // The first read records the permission source while admission is open.
+        return await policy(id);
+      }
+      trace.push("starting");
+      entered.resolve();
+      await release.promise;
+      const observed = await policy(id);
+      trace.push("source read");
+      return observed;
+    };
+    bundle.lifecycle.onPolicyChange(() => retired.resolve());
+    try {
+      await services.activate(a.id);
+      await bounded(entered.promise, "driver startup reached its policy read");
+      assertEquals(
+        bundle.drivers.statusSnapshot().map((
+          { peer, status },
+        ) => [peer, status]),
+        [[peer.id, "starting"]],
+      );
+      const closing = services.close();
+      await bounded(retired.promise, "vault admission retired");
+      assertStrictEquals(services.close(), closing);
+      assertEquals(services.activeBundle(a.id), undefined);
+      assertEquals(bundle.hub.store.db.isOpen, true);
+      assertThrows(services.pluginCatalog.snapshot, Error, "Owner is retired");
+      release.resolve();
+      await bounded(
+        closing,
+        "registry joined driver startup and closed cleanly",
+      );
+      assertEquals(trace, ["starting", "source read"]);
+      assertEquals(bundle.hub.store.db.isOpen, false);
+      assertThrows(
+        () => services.pluginCatalog.reader.installed.current(plugin),
+        Error,
+        "Owner is retired",
+      );
+    } finally {
+      release.resolve();
+      network.policy = policy;
+    }
   }));
 
 Deno.test("a close racing with open keeps a failed release in registry custody", async () => {

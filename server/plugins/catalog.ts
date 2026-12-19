@@ -218,8 +218,11 @@ export function openPluginCatalog(options: {
   producers?: ReadonlyMap<string, PluginSourceProducer>;
   bundledRoot?: string;
 }) {
-  const lifetime = createOperationLease("live", [() => undefined], [
+  const readLifetime = createOperationLease("live", [() => undefined], [
     options.lifetime,
+  ]);
+  const admission = createOperationLease("live", [() => undefined], [
+    readLifetime.lease,
   ]);
   const root = physicalStateRoot(options.instancePath);
   if (physicalStateRoot(options.sessions.accounts.root) !== root) {
@@ -252,15 +255,14 @@ export function openPluginCatalog(options: {
   if (saved.binding.target !== filename) throw new StoredConfigConflict();
   let state = decode(saved.raw);
   let unavailable: PublicationOutcome | undefined;
-  let closed = false;
   let closing: Promise<void> | undefined;
   const preparation = new AbortController();
   const pending = new Set<Promise<unknown>>();
   let queue: Promise<unknown> = Promise.resolve();
   const observers = new Set<SourceObserver>();
 
-  function assertCatalog(): void {
-    lifetime.lease.assertCurrent();
+  function assertCatalog(lease = readLifetime.lease): void {
+    lease.assertCurrent();
     if (unavailable) throw new PublicationRecoveryRequired(unavailable);
     publication.assertUnchanged(saved);
   }
@@ -433,7 +435,7 @@ export function openPluginCatalog(options: {
   const reader: PluginCatalogReader = Object.freeze({
     installed,
     subscribe(observer: SourceObserver) {
-      assertCatalog();
+      assertCatalog(admission.lease);
       observers.add(observer);
       return () => void observers.delete(observer);
     },
@@ -447,7 +449,7 @@ export function openPluginCatalog(options: {
     code: ReturnType<typeof stageCode>,
   ): PublicationOutcome {
     const guard = () => {
-      assertCatalog();
+      assertCatalog(admission.lease);
       const installed = inventory.current(id);
       assertMayInstallOrUpdate(owner, sourceId, policy);
       if (installed !== before) throw new StoredConfigConflict();
@@ -493,7 +495,7 @@ export function openPluginCatalog(options: {
         }
         // Either scan can run past the session expiry; guard ends with admission.
         guard();
-      }], [lifetime.lease, owner.lease]);
+      }], [admission.lease, owner.lease]);
       delivered = undefined;
       const outcome = publication.prepare(next, saved, operation.lease)
         .publish();
@@ -539,15 +541,15 @@ export function openPluginCatalog(options: {
     sourceId: string,
   ) {
     assertMayInstallOrUpdate(owner, sourceId, policy);
-    assertCatalog();
+    assertCatalog(admission.lease);
     pluginId(id);
     const before = inventory.current(id), prepare = producers.get(sourceId)!;
     const task = Promise.resolve().then(async () => {
       assertMayInstallOrUpdate(owner, sourceId, policy);
-      assertCatalog();
+      assertCatalog(admission.lease);
       const stage = await prepare(id, preparation.signal);
       assertMayInstallOrUpdate(owner, sourceId, policy);
-      assertCatalog();
+      assertCatalog(admission.lease);
       const code = stageCode(id, stage);
       const next = queue.catch(() => undefined).then(() =>
         commit(owner, id, sourceId, before, code)
@@ -561,13 +563,17 @@ export function openPluginCatalog(options: {
   }
 
   function close(consumersClosed?: Promise<void>): Promise<void> {
-    if (closed) return closing!;
-    closed = true;
-    lifetime.retire();
+    if (closing) return closing;
+    admission.retire();
     observers.clear();
+    // Pending vault work still needs installed sources for policy reads and
+    // ownership checks while its workers and stores drain.
+    const readersDrained = Promise.resolve(consumersClosed).finally(
+      readLifetime.retire,
+    );
     closing = Promise.allSettled([
       Promise.allSettled([...pending]),
-      consumersClosed,
+      readersDrained,
     ]).then(([, consumers]) => {
       // A failed drain leaves the root claimed, including its old code bytes.
       if (consumers.status === "rejected") throw consumers.reason;
@@ -582,14 +588,14 @@ export function openPluginCatalog(options: {
     if (saved.raw !== null) publication.confirmDurable(saved);
     reclaimSupersededGenerations();
   } catch (error) {
-    lifetime.retire();
+    readLifetime.retire();
     owners.delete(root);
     throw error;
   }
   return Object.freeze({
     reader,
     snapshot() {
-      assertCatalog();
+      assertCatalog(admission.lease);
       return state;
     },
     installOrUpdate,
