@@ -10,7 +10,7 @@
 //   $prose — the empty-state "+ Add property" affordance for notes
 //            without frontmatter (creates the block at position 0).
 //
-// Editing re-serializes through the shared YAML subset and dispatches a
+// Editing patches the shared YAML source document and dispatches a
 // node markup update — the ordinary doc-changed listener marks the note
 // dirty; source mode keeps raw YAML; toggles re-parse both ways.
 
@@ -19,8 +19,8 @@ import { Plugin } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import { frontmatterSchema } from "@globnotes/frontmatter-node";
 import {
-  parseFrontmatter,
-  serializeFrontmatter,
+  parseFrontmatterDocument,
+  serializeFrontmatterDocument,
 } from "@globnotes/frontmatter";
 
 const LIST_KEYS = new Set(["tags", "aliases"]);
@@ -66,21 +66,84 @@ function el(tag, className, text) {
   return node;
 }
 
+/** One node view owns all of its menu lifetimes and request tickets. */
+export function createTagRequestOwner(readTags) {
+  let sequence = 0;
+  let disposed = false;
+  const menus = new Set();
+
+  function createMenu(onClose) {
+    let retired = disposed;
+    let ticket = null;
+
+    function close() {
+      ticket = null;
+      onClose();
+    }
+
+    async function request(deliver) {
+      if (disposed || retired) return;
+      close();
+      const admitted = ++sequence;
+      ticket = admitted;
+      let tags;
+      try {
+        tags = await readTags();
+      } catch {
+        tags = [];
+      }
+      if (!disposed && !retired && ticket === admitted) deliver(tags);
+    }
+
+    function dispose() {
+      retired = true;
+      close();
+      menus.delete(menu);
+    }
+
+    const menu = { request, close, dispose };
+    if (!retired) menus.add(menu);
+    return menu;
+  }
+
+  function retireMenus() {
+    for (const menu of menus) menu.dispose();
+  }
+
+  function dispose() {
+    disposed = true;
+    retireMenus();
+  }
+
+  return { createMenu, retireMenus, dispose };
+}
+
 /** The interactive panel nodeView. */
 function propertiesView(initialNode, view, getPos, readTags) {
   const dom = el("div", "properties-panel");
-  let entries = parseFrontmatter(initialNode.attrs.value);
+  const tagRequests = createTagRequestOwner(readTags);
+  let sourceDocument = parseFrontmatterDocument(initialNode.attrs.value);
   let lastDispatched = initialNode.attrs.value;
-  let destroyed = false;
 
-  function dispatch() {
-    const value = serializeFrontmatter(entries);
-    lastDispatched = value;
+  function canReuseRows(previous, next) {
+    return previous.length === next.length && previous.every((entry, index) =>
+      entry.key === next[index].key &&
+      (entry.value.kind === "raw" || entry.value.kind === next[index].value.kind)
+    );
+  }
+
+  function dispatch(document = sourceDocument) {
     const pos = typeof getPos === "function" ? getPos() : getPos?.pos;
-    if (pos == null) return;
+    if (pos == null) return false;
+    const value = serializeFrontmatterDocument(document);
+    sourceDocument = parseFrontmatterDocument(value);
+    const reuseRows = canReuseRows(document.entries, sourceDocument.entries);
+    lastDispatched = value;
     view.dispatch(
       view.state.tr.setNodeMarkup(pos, undefined, { value }),
     );
+    if (!reuseRows) render();
+    return reuseRows;
   }
 
   function keyRow(entry, keyInput) {
@@ -92,12 +155,12 @@ function propertiesView(initialNode, view, getPos, readTags) {
     return row;
   }
 
-  function keyInputFor(entry) {
+  function keyInputFor(readEntry) {
     const input = el("input", "properties-key-input");
     input.type = "text";
-    input.value = entry.key;
     input.setAttribute("aria-label", "property name");
     input.addEventListener("input", () => {
+      const entry = readEntry();
       const newKey = input.value.trim();
       if (!newKey || newKey === entry.key) return;
       entry.key = newKey;
@@ -106,30 +169,55 @@ function propertiesView(initialNode, view, getPos, readTags) {
     return input;
   }
 
-  function scalarEditor(entry) {
+  function scalarEditor(readEntry) {
+    const entry = readEntry();
     const input = el("input", "properties-value-input");
     input.type = "text";
     input.value = entry.value.text;
     input.placeholder = entry.key;
     input.addEventListener("input", () => {
-      entry.value = { kind: "scalar", text: input.value };
+      readEntry().value = { kind: "scalar", text: input.value };
       dispatch();
     });
     return input;
   }
 
-  function rawEditor(entry) {
+  function rawEditor(readEntry) {
     const area = el("textarea", "properties-value-input properties-value-raw");
-    area.value = entry.value.text;
+    area.value = readEntry().value.text;
     area.rows = Math.min(4, area.value.split("\n").length);
-    area.addEventListener("input", () => {
-      entry.value = { kind: "raw", text: area.value };
-      dispatch();
-    });
+    let draftBase = sourceDocument;
+    let lastRawDispatch = sourceDocument;
+
+    function updateDraft() {
+      if (sourceDocument !== lastRawDispatch) draftBase = sourceDocument;
+      // Each keystroke replaces the whole draft, including any trailing trivia
+      // which has already become independent in the latest parsed document.
+      readEntry(draftBase).value = { kind: "raw", text: area.value };
+      dispatch(draftBase);
+      lastRawDispatch = sourceDocument;
+    }
+
+    function finishDraft() {
+      const entry = readEntry();
+      const segment = sourceDocument.segments.find((segment) =>
+        segment.kind === "entry" && segment.entry === entry
+      );
+      if (!segment) return;
+      const { afterKey, ending } = segment;
+      area.value = afterKey.slice(
+        afterKey.indexOf(":") + 1,
+        afterKey.length - ending.length,
+      );
+      draftBase = lastRawDispatch = sourceDocument;
+    }
+
+    area.addEventListener("input", updateDraft);
+    area.addEventListener("blur", finishDraft);
     return area;
   }
 
-  function chipAdder(entry, chipsWrap) {
+  function chipAdder(readEntry, chipsWrap) {
     const wrap = el("span", "properties-chip-adder");
     const input = el("input", "properties-chip-input");
     input.type = "text";
@@ -137,12 +225,18 @@ function propertiesView(initialNode, view, getPos, readTags) {
     const menu = el("div", "properties-menu");
     menu.hidden = true;
 
-    let items = [];
-    async function openMenu() {
-      const tags = await readTags();
-      if (destroyed || !wrap.isConnected) return;
-      const existing = new Set(entry.value.items.map((i) => i.toLowerCase()));
-      items = tags.filter((t) => !existing.has(t.toLowerCase()));
+    function hideMenu() {
+      menu.hidden = true;
+      menu.replaceChildren();
+    }
+    const requests = tagRequests.createMenu(hideMenu);
+
+    function renderSuggestions(tags) {
+      if (!wrap.isConnected) return;
+      const existing = new Set(readEntry().value.items.map((i) =>
+        i.toLowerCase()
+      ));
+      const items = tags.filter((t) => !existing.has(t.toLowerCase()));
       if (!items.length) {
         menu.hidden = true;
         return;
@@ -160,14 +254,22 @@ function propertiesView(initialNode, view, getPos, readTags) {
       menu.hidden = false;
     }
 
+    function openMenu() {
+      return requests.request(renderSuggestions);
+    }
+
+    function renderChips() {
+      requests.close();
+      chipsWrap.replaceChildren(...readEntry().value.items.map(chipFor), wrap);
+    }
+
     function addItem(text) {
       const value = text.trim();
       if (!value) return;
-      entry.value.items.push(value);
+      readEntry().value.items.push(value);
       input.value = "";
-      menu.hidden = true;
-      dispatch();
-      chipsWrap.replaceChildren(...entry.value.items.map(chipFor), wrap);
+      requests.close();
+      if (dispatch()) renderChips();
     }
 
     function chipFor(text) {
@@ -177,12 +279,9 @@ function propertiesView(initialNode, view, getPos, readTags) {
       remove.type = "button";
       remove.setAttribute("aria-label", `remove ${text}`);
       remove.addEventListener("click", () => {
-        entry.value.items = entry.value.items.filter((i) => i !== text);
-        dispatch();
-        chipsWrap.replaceChildren(
-          ...entry.value.items.map(chipFor),
-          wrap,
-        );
+        const { value } = readEntry();
+        value.items = value.items.filter((i) => i !== text);
+        if (dispatch()) renderChips();
       });
       chip.appendChild(remove);
       return chip;
@@ -190,7 +289,9 @@ function propertiesView(initialNode, view, getPos, readTags) {
 
     input.addEventListener("focus", openMenu);
     input.addEventListener("input", openMenu);
+    input.addEventListener("blur", requests.close);
     input.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") requests.close();
       if (e.key === "Enter") {
         e.preventDefault();
         addItem(input.value);
@@ -202,44 +303,54 @@ function propertiesView(initialNode, view, getPos, readTags) {
     // for this subtree is what detached the input in the first place.
     wrap.appendChild(input);
     wrap.appendChild(menu);
-    return wrap;
+    return { wrap, dispose: requests.dispose };
   }
 
-  function listEditor(entry) {
+  function listEditor(readEntry) {
     const chipsWrap = el("span", "properties-value properties-chips");
-    const renderChips = () => {
+    let adder;
+    function renderChips() {
+      adder?.dispose();
       chipsWrap.replaceChildren(
-        ...entry.value.items.map((item) => {
+        ...readEntry().value.items.map((item) => {
           const chip = el("span", "properties-chip");
           chip.appendChild(el("span", undefined, item));
           const remove = el("button", "properties-chip-remove", "×");
           remove.type = "button";
           remove.setAttribute("aria-label", `remove ${item}`);
           remove.addEventListener("click", () => {
-            entry.value.items = entry.value.items.filter((i) => i !== item);
-            dispatch();
-            renderChips();
+            const { value } = readEntry();
+            value.items = value.items.filter((i) => i !== item);
+            if (dispatch()) renderChips();
           });
           chip.appendChild(remove);
           return chip;
         }),
       );
-      chipsWrap.appendChild(chipAdder(entry, chipsWrap));
-    };
+      adder = chipAdder(readEntry, chipsWrap);
+      chipsWrap.appendChild(adder.wrap);
+    }
     renderChips();
     return chipsWrap;
   }
 
-  function valueEditorFor(entry) {
-    if (entry.value.kind === "list") return listEditor(entry);
-    if (entry.value.kind === "raw") return rawEditor(entry);
-    return scalarEditor(entry);
+  function valueEditorFor(readEntry) {
+    const { value } = readEntry();
+    if (value.kind === "list") return listEditor(readEntry);
+    if (value.kind === "raw") return rawEditor(readEntry);
+    return scalarEditor(readEntry);
   }
 
   function addMenu() {
     const wrap = el("div", "properties-add-wrap");
     const button = el("button", "properties-add", "+ Add property");
     button.type = "button";
+    wrap.appendChild(button);
+    if (!sourceDocument.canAddProperty) {
+      button.disabled = true;
+      wrap.appendChild(el("div", undefined, "Use source mode to add properties."));
+      return wrap;
+    }
     const menu = el("div", "properties-menu");
     menu.hidden = true;
 
@@ -250,9 +361,8 @@ function propertiesView(initialNode, view, getPos, readTags) {
           ? { kind: "list", items: [] }
           : { kind: "scalar", text: "" },
       };
-      entries.push(entry);
-      dispatch();
-      render();
+      sourceDocument.entries.push(entry);
+      if (dispatch()) render();
     }
 
     for (const key of KNOWN_KEYS) {
@@ -286,16 +396,20 @@ function propertiesView(initialNode, view, getPos, readTags) {
       if (!menu.hidden) custom.focus();
     });
 
-    wrap.appendChild(button);
     wrap.appendChild(menu);
     return wrap;
   }
 
   function render() {
+    tagRequests.retireMenus();
     dom.replaceChildren();
-    for (const entry of entries) {
-      const row = keyRow(entry, keyInputFor(entry));
-      row.appendChild(valueEditorFor(entry));
+    for (const [index, entry] of sourceDocument.entries.entries()) {
+      // A local edit refreshes the source spans without replacing live inputs.
+      function readEntry(document = sourceDocument) {
+        return document.entries[index];
+      }
+      const row = keyRow(entry, keyInputFor(readEntry));
+      row.appendChild(valueEditorFor(readEntry));
       dom.appendChild(row);
     }
     dom.appendChild(addMenu());
@@ -305,14 +419,14 @@ function propertiesView(initialNode, view, getPos, readTags) {
 
   return {
     dom,
-    destroy() { destroyed = true; },
+    destroy() { tagRequests.dispose(); },
     stopEvent: () => true,
     ignoreMutation: () => true,
     update(node) {
       if (node.type.name !== "frontmatter") return false;
       if (node.attrs.value === lastDispatched) return true;
       // External change (undo, mode transfer, setMarkdown): re-parse.
-      entries = parseFrontmatter(node.attrs.value);
+      sourceDocument = parseFrontmatterDocument(node.attrs.value);
       lastDispatched = node.attrs.value;
       render();
       return true;

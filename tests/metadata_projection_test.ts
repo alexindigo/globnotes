@@ -154,6 +154,102 @@ Deno.test("metadata query: eligibility before filters/counts, segment prefix, eq
   }
 });
 
+Deno.test("metadata query: finds a string tag beside YAML items the editor cannot decode", async () => {
+  const f = await hubOperationsFixture();
+  let projection: MetadataProjection | undefined;
+  try {
+    Deno.writeTextFileSync(
+      `${f.vault}/project.md`,
+      "---\ntags: [2024, project]\n---\n",
+    );
+    Deno.writeTextFileSync(
+      `${f.vault}/escaped.md`,
+      '---\ntags: ["a\\x41", "a\\nb", project]\n---\n',
+    );
+    Deno.writeTextFileSync(`${f.vault}/other.md`, "---\ntags: [2024]\n---\n");
+    f.hub.scanNow();
+    projection = new MetadataProjection(f.hub);
+    await caught(projection);
+    const q = metadataQuery({ property: { key: "tags", equals: "project" } });
+    const page = queryMetadata(projection, q, () => true);
+    assertEquals(page.total, 2);
+    assertEquals(page.rows.map((row) => row.path), [
+      "escaped.md",
+      "project.md",
+    ]);
+    const escaped = metadataQuery({
+      property: { key: "tags", equals: "a\\nb" },
+    });
+    const escapedPage = queryMetadata(projection, escaped, () => true);
+    assertEquals(escapedPage.total, 1);
+    assertEquals(escapedPage.rows.map((row) => row.path), ["escaped.md"]);
+  } finally {
+    try {
+      projection?.stop();
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+Deno.test("metadata query: saved property filters keep the read projection for source-only YAML", async () => {
+  const f = await hubOperationsFixture();
+  let projection: MetadataProjection | undefined;
+  try {
+    for (
+      const [name, yaml] of [
+        ["nested", "tags: [[legacy], project]"],
+        ["ambiguous", 'tags: ["a\\u0041", aA, project]'],
+        ["bare-item", "tags:\n -\n - project"],
+        ["commented-list", "tags: # chips\n  - one\n  - two\n  - three"],
+        ["scalar", 'title: "a\\nb"'],
+        ["block-list", 'aliases:\n- "a\\nb"'],
+        ["tagged", "!!map\nstatus: live"],
+        ["anchored", "&root\nstatus: live"],
+        ["flow-root", "{status: live}"],
+        ["anchored-flow", "&root {status: live}"],
+        ["tagged-flow-value", '{status: !!str "} live"}'],
+      ]
+    ) Deno.writeTextFileSync(`${f.vault}/${name}.md`, `---\n${yaml}\n---\n`);
+    f.hub.scanNow();
+    projection = new MetadataProjection(f.hub);
+    await caught(projection);
+    for (
+      const [key, equals, paths] of [
+        ["tags", "project", ["ambiguous.md", "bare-item.md", "nested.md"]],
+        ["tags", "a\\u0041", ["ambiguous.md"]],
+        ["tags", "aA", ["ambiguous.md"]],
+        ["tags", "", ["bare-item.md"]],
+        ["tags", "three", ["commented-list.md"]],
+        ["title", "a\\nb", ["scalar.md"]],
+        ["aliases", "a\\nb", ["block-list.md"]],
+        ["title", "a\nb", []],
+        ["aliases", "a\nb", []],
+        ["status", "live", ["anchored.md", "tagged.md"]],
+        ["{status", "live}", []],
+        ["&root {status", "live}", []],
+        ["{status", '!!str "} live"}', []],
+      ] as const
+    ) {
+      const page = queryMetadata(
+        projection,
+        metadataQuery({ property: { key, equals } }),
+        () => true,
+      );
+      assertEquals([page.total, page.rows.map((row) => row.path)], [
+        paths.length,
+        [...paths],
+      ]);
+    }
+  } finally {
+    try {
+      projection?.stop();
+    } finally {
+      await f.close();
+    }
+  }
+});
+
 Deno.test("metadata projection: pruned-log recovery rebuilds and snapshot pages have no partially ready publication", async () => {
   const f = await hubOperationsFixture({}, { changeLimit: 3 });
   const scheduler = new LivenessClock(), clock = new ObservedClock(scheduler);
