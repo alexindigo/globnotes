@@ -10,7 +10,7 @@
 //   $prose — the empty-state "+ Add property" affordance for notes
 //            without frontmatter (creates the block at position 0).
 //
-// Editing re-serializes through the shared YAML subset and dispatches a
+// Editing patches the shared YAML source document and dispatches a
 // node markup update — the ordinary doc-changed listener marks the note
 // dirty; source mode keeps raw YAML; toggles re-parse both ways.
 
@@ -19,8 +19,8 @@ import { Plugin } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import { frontmatterSchema } from "@globnotes/frontmatter-node";
 import {
-  parseFrontmatter,
-  serializeFrontmatter,
+  parseFrontmatterDocument,
+  serializeFrontmatterDocument,
 } from "@globnotes/frontmatter";
 
 const LIST_KEYS = new Set(["tags", "aliases"]);
@@ -66,15 +66,67 @@ function el(tag, className, text) {
   return node;
 }
 
+/** One node view owns all of its menu lifetimes and request tickets. */
+export function createTagRequestOwner(readTags) {
+  let sequence = 0;
+  let disposed = false;
+  const menus = new Set();
+
+  function createMenu(onClose) {
+    let retired = disposed;
+    let ticket = null;
+
+    function close() {
+      ticket = null;
+      onClose();
+    }
+
+    async function request(deliver) {
+      if (disposed || retired) return;
+      close();
+      const admitted = ++sequence;
+      ticket = admitted;
+      let tags;
+      try {
+        tags = await readTags();
+      } catch {
+        tags = [];
+      }
+      if (!disposed && !retired && ticket === admitted) deliver(tags);
+    }
+
+    function dispose() {
+      retired = true;
+      close();
+      menus.delete(menu);
+    }
+
+    const menu = { request, close, dispose };
+    if (!retired) menus.add(menu);
+    return menu;
+  }
+
+  function retireMenus() {
+    for (const menu of menus) menu.dispose();
+  }
+
+  function dispose() {
+    disposed = true;
+    retireMenus();
+  }
+
+  return { createMenu, retireMenus, dispose };
+}
+
 /** The interactive panel nodeView. */
 function propertiesView(initialNode, view, getPos, readTags) {
   const dom = el("div", "properties-panel");
-  let entries = parseFrontmatter(initialNode.attrs.value);
+  const tagRequests = createTagRequestOwner(readTags);
+  let sourceDocument = parseFrontmatterDocument(initialNode.attrs.value);
   let lastDispatched = initialNode.attrs.value;
-  let destroyed = false;
 
   function dispatch() {
-    const value = serializeFrontmatter(entries);
+    const value = serializeFrontmatterDocument(sourceDocument);
     lastDispatched = value;
     const pos = typeof getPos === "function" ? getPos() : getPos?.pos;
     if (pos == null) return;
@@ -137,12 +189,16 @@ function propertiesView(initialNode, view, getPos, readTags) {
     const menu = el("div", "properties-menu");
     menu.hidden = true;
 
-    let items = [];
-    async function openMenu() {
-      const tags = await readTags();
-      if (destroyed || !wrap.isConnected) return;
+    function hideMenu() {
+      menu.hidden = true;
+      menu.replaceChildren();
+    }
+    const requests = tagRequests.createMenu(hideMenu);
+
+    function renderSuggestions(tags) {
+      if (!wrap.isConnected) return;
       const existing = new Set(entry.value.items.map((i) => i.toLowerCase()));
-      items = tags.filter((t) => !existing.has(t.toLowerCase()));
+      const items = tags.filter((t) => !existing.has(t.toLowerCase()));
       if (!items.length) {
         menu.hidden = true;
         return;
@@ -160,14 +216,23 @@ function propertiesView(initialNode, view, getPos, readTags) {
       menu.hidden = false;
     }
 
+    function openMenu() {
+      return requests.request(renderSuggestions);
+    }
+
+    function renderChips() {
+      requests.close();
+      chipsWrap.replaceChildren(...entry.value.items.map(chipFor), wrap);
+    }
+
     function addItem(text) {
       const value = text.trim();
       if (!value) return;
       entry.value.items.push(value);
       input.value = "";
-      menu.hidden = true;
+      requests.close();
       dispatch();
-      chipsWrap.replaceChildren(...entry.value.items.map(chipFor), wrap);
+      renderChips();
     }
 
     function chipFor(text) {
@@ -179,10 +244,7 @@ function propertiesView(initialNode, view, getPos, readTags) {
       remove.addEventListener("click", () => {
         entry.value.items = entry.value.items.filter((i) => i !== text);
         dispatch();
-        chipsWrap.replaceChildren(
-          ...entry.value.items.map(chipFor),
-          wrap,
-        );
+        renderChips();
       });
       chip.appendChild(remove);
       return chip;
@@ -190,7 +252,9 @@ function propertiesView(initialNode, view, getPos, readTags) {
 
     input.addEventListener("focus", openMenu);
     input.addEventListener("input", openMenu);
+    input.addEventListener("blur", requests.close);
     input.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") requests.close();
       if (e.key === "Enter") {
         e.preventDefault();
         addItem(input.value);
@@ -202,12 +266,14 @@ function propertiesView(initialNode, view, getPos, readTags) {
     // for this subtree is what detached the input in the first place.
     wrap.appendChild(input);
     wrap.appendChild(menu);
-    return wrap;
+    return { wrap, dispose: requests.dispose };
   }
 
   function listEditor(entry) {
     const chipsWrap = el("span", "properties-value properties-chips");
-    const renderChips = () => {
+    let adder;
+    function renderChips() {
+      adder?.dispose();
       chipsWrap.replaceChildren(
         ...entry.value.items.map((item) => {
           const chip = el("span", "properties-chip");
@@ -224,8 +290,9 @@ function propertiesView(initialNode, view, getPos, readTags) {
           return chip;
         }),
       );
-      chipsWrap.appendChild(chipAdder(entry, chipsWrap));
-    };
+      adder = chipAdder(entry, chipsWrap);
+      chipsWrap.appendChild(adder.wrap);
+    }
     renderChips();
     return chipsWrap;
   }
@@ -240,6 +307,12 @@ function propertiesView(initialNode, view, getPos, readTags) {
     const wrap = el("div", "properties-add-wrap");
     const button = el("button", "properties-add", "+ Add property");
     button.type = "button";
+    wrap.appendChild(button);
+    if (!sourceDocument.canAddProperty) {
+      button.disabled = true;
+      wrap.appendChild(el("div", undefined, "Use source mode to add properties."));
+      return wrap;
+    }
     const menu = el("div", "properties-menu");
     menu.hidden = true;
 
@@ -250,7 +323,7 @@ function propertiesView(initialNode, view, getPos, readTags) {
           ? { kind: "list", items: [] }
           : { kind: "scalar", text: "" },
       };
-      entries.push(entry);
+      sourceDocument.entries.push(entry);
       dispatch();
       render();
     }
@@ -286,14 +359,14 @@ function propertiesView(initialNode, view, getPos, readTags) {
       if (!menu.hidden) custom.focus();
     });
 
-    wrap.appendChild(button);
     wrap.appendChild(menu);
     return wrap;
   }
 
   function render() {
+    tagRequests.retireMenus();
     dom.replaceChildren();
-    for (const entry of entries) {
+    for (const entry of sourceDocument.entries) {
       const row = keyRow(entry, keyInputFor(entry));
       row.appendChild(valueEditorFor(entry));
       dom.appendChild(row);
@@ -305,14 +378,14 @@ function propertiesView(initialNode, view, getPos, readTags) {
 
   return {
     dom,
-    destroy() { destroyed = true; },
+    destroy() { tagRequests.dispose(); },
     stopEvent: () => true,
     ignoreMutation: () => true,
     update(node) {
       if (node.type.name !== "frontmatter") return false;
       if (node.attrs.value === lastDispatched) return true;
       // External change (undo, mode transfer, setMarkdown): re-parse.
-      entries = parseFrontmatter(node.attrs.value);
+      sourceDocument = parseFrontmatterDocument(node.attrs.value);
       lastDispatched = node.attrs.value;
       render();
       return true;
