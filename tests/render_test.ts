@@ -22,7 +22,7 @@ import { Fts5Indexer } from "../server/search/fts5.ts";
 import { bootServer } from "./helpers/boot.ts";
 import { fixtureAdmin } from "./helpers/fixture_http.ts";
 import { testEnvironment } from "./helpers/environment.ts";
-import { vaultUrls } from "../shared/vault_urls.ts";
+import { vaultLayout, vaultUrls } from "../shared/vault_urls.ts";
 
 function setupState(vault: string, plugins: PluginManager | null): void {
   const env = testEnvironment({
@@ -65,7 +65,10 @@ Deno.test("render: default markdown-it output (no plugins)", async () => {
 
     // Front matter box.
     const fm = await renderMarkdown("---\ntitle: Doc\n---\nbody");
-    assertStringIncludes(fm, `<div class="front-matter">`);
+    assertStringIncludes(
+      fm,
+      `<div data-source-line="0" data-line="L1" class="front-matter">`,
+    );
     assertStringIncludes(fm, "title: Doc");
     assertStringIncludes(fm, '<p data-source-line="3" data-line="L4">body</p>');
 
@@ -73,6 +76,22 @@ Deno.test("render: default markdown-it output (no plugins)", async () => {
     assertStringIncludes(
       await renderMarkdown("<span>x</span> https://example.com"),
       '<span>x</span> <a href="https://example.com">',
+    );
+  } finally {
+    await Deno.remove(vault, { recursive: true });
+  }
+});
+
+Deno.test("render: recursive default blocks have unique source starts", async () => {
+  const vault = await Deno.makeTempDir();
+  try {
+    setupState(vault, null);
+    assertEquals(
+      await renderMarkdown("- first\n- second\n  - nested\n\n> quote\n"),
+      '<ul data-source-line="0" data-line="L1"><li><p>first</p>\n</li>\n' +
+        '<li data-source-line="1" data-line="L2"><p>second</p>\n' +
+        '<ul data-source-line="2" data-line="L3"><li><p>nested</p>\n</li>\n</ul>\n</li>\n</ul>\n' +
+        '<blockquote data-source-line="4" data-line="L5"><p>quote</p>\n</blockquote>\n',
     );
   } finally {
     await Deno.remove(vault, { recursive: true });
@@ -111,6 +130,117 @@ Deno.test("render: default plugins", async (t) => {
         const html = await renderMarkdown("a ==b== c");
         assertStringIncludes(html, "a <mark>b</mark> c");
       });
+
+      await t.step("mark respects native link labels", async () => {
+        for (
+          const [source, inner] of [
+            [
+              "[==label](Note) outside==",
+              '<a href="Note">==label</a> outside==',
+            ],
+            ["[==inside==](Note)", '<a href="Note"><mark>inside</mark></a>'],
+            ["==[whole](Note)==", '<mark><a href="Note">whole</a></mark>'],
+            [
+              "[==[literal] and \\] inside==](Note)",
+              '<a href="Note"><mark>[literal] and ] inside</mark></a>',
+            ],
+          ]
+        ) {
+          assertEquals(
+            await renderMarkdown(source),
+            `<p data-source-line="0" data-line="L1">${inner}</p>\n`,
+            source,
+          );
+        }
+      });
+
+      await t.step("mark linkifies URLs within its body", async () => {
+        for (
+          const [source, inner] of [
+            [
+              "==https://example.com/path==",
+              '<mark><a href="https://example.com/path">https://example.com/path</a></mark>',
+            ],
+            [
+              "==visit https://example.com/a?x=1==",
+              '<mark>visit <a href="https://example.com/a?x=1">https://example.com/a?x=1</a></mark>',
+            ],
+          ]
+        ) {
+          assertEquals(
+            await renderMarkdown(source),
+            `<p data-source-line="0" data-line="L1">${inner}</p>\n`,
+            source,
+          );
+        }
+      });
+
+      await t.step(
+        "paired spans preserve complete formatted bodies and syntax controls",
+        async () => {
+          const cases = [
+            [
+              "before %%*hidden* and [link](target)\nnext%% after",
+              "before  after",
+            ],
+            [
+              "==**bold** and *soft* and ~~gone~~==",
+              "<mark><strong>bold</strong> and <em>soft</em> and <s>gone</s></mark>",
+            ],
+            ["==[label](target)==", '<mark><a href="target">label</a></mark>'],
+            ["[==label==](target)", '<a href="target"><mark>label</mark></a>'],
+            [
+              '==`==` and <i title="==">html</i>==',
+              '<mark><code>==</code> and <i title="==">html</i></mark>',
+            ],
+            [
+              "==[label](target/==)==",
+              '<mark><a href="target/==">label</a></mark>',
+            ],
+            ["==a %%hidden%% b==", "<mark>a  b</mark>"],
+            ["%%==hidden==%%", ""],
+            ["%%%% and ====", " and ===="],
+            ["==one\ntwo==", "==one\ntwo=="],
+            ["==`one\ntwo`==", "==<code>one two</code>=="],
+            ["==[one\ntwo](target)==", '==<a href="target">one\ntwo</a>=='],
+            ["before %%*unfinished*", "before %%<em>unfinished</em>"],
+            ["before ==*unfinished*", "before ==<em>unfinished</em>"],
+            ["\\%%hidden%%", "%%hidden%%"],
+            ["\\==visible==", "==visible=="],
+            ["`%%code%% ==code==`", "<code>%%code%% ==code==</code>"],
+          ];
+          for (const [source, inner] of cases) {
+            assertEquals(
+              await renderMarkdown(source),
+              `<p data-source-line="0" data-line="L1">${inner}</p>\n`,
+              source,
+            );
+          }
+          assertEquals(
+            await renderMarkdown("```\n%%code%% ==code==\n```"),
+            '<pre data-source-line="0" data-line="L1"><code>%%code%% ==code==\n</code></pre>\n',
+          );
+        },
+      );
+
+      await t.step(
+        "simultaneous requests have independent paired declarations",
+        async () => {
+          const source = "%%*comment*%% ==**mark**==";
+          assertEquals(
+            await Promise.all([
+              renderMarkdown(source),
+              renderMarkdown(source, {
+                disabled: ["globnotes-comments", "globnotes-mark"],
+              }),
+            ]),
+            [
+              '<p data-source-line="0" data-line="L1"> <mark><strong>mark</strong></mark></p>\n',
+              '<p data-source-line="0" data-line="L1">%%<em>comment</em>%% ==<strong>mark</strong>==</p>\n',
+            ],
+          );
+        },
+      );
 
       await t.step("callout", async () => {
         const html = await renderMarkdown("> [!warning] Careful\n> body");
@@ -151,9 +281,58 @@ Deno.test("render: default plugins", async (t) => {
 
       await t.step("mermaid", async () => {
         const html = await renderMarkdown("```mermaid\ngraph TD; A-->B;\n```");
-        assertStringIncludes(html, '<pre class="mermaid">');
+        assertStringIncludes(
+          html,
+          '<pre data-source-line="0" data-line="L1" class="mermaid">',
+        );
         assertStringIncludes(html, "A--&gt;B");
       });
+
+      await t.step(
+        "source identity survives shipped Properties, list, callout and Mermaid workers",
+        async () => {
+          const source = [
+            "---",
+            "title: Doc",
+            "---",
+            "",
+            "- first",
+            "- second",
+            "",
+            "> [!note] Careful",
+            "> body",
+            "",
+            "```mermaid",
+            "graph TD; A-->B;",
+            "```",
+          ].join("\n");
+          const expected =
+            '<div data-source-line="0" data-line="L1" class="properties-panel">' +
+            '<div class="properties-row" data-key="title">' +
+            '<svg class="properties-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+            '<path d="M6 4h8a4 4 0 0 1 0 8h-8zM6 12h9a4 4 0 0 1 0 8h-9z"/></svg>' +
+            '<span class="properties-key">title</span><span class="properties-value properties-value-text">Doc</span></div></div>\n' +
+            '<ul data-source-line="4" data-line="L5"><li><p>first</p>\n</li>\n' +
+            '<li data-source-line="5" data-line="L6"><p>second</p>\n</li>\n</ul>\n' +
+            '<blockquote data-source-line="7" data-line="L8" class="callout callout-note"><p>Careful\nbody</p>\n</blockquote>\n' +
+            '<pre data-source-line="10" data-line="L11" class="mermaid">graph TD; A--&gt;B;\n</pre>\n';
+          for (const lineNumbers of [false, true]) {
+            const html = await renderMarkdown(source, { lineNumbers });
+            assertEquals(html, expected);
+            assertEquals(
+              [...html.matchAll(/data-source-line="(\d+)" data-line="(L\d+)"/g)]
+                .map((match) => [match[1], match[2]]),
+              [
+                ["0", "L1"],
+                ["4", "L5"],
+                ["5", "L6"],
+                ["7", "L8"],
+                ["10", "L11"],
+              ],
+            );
+          }
+        },
+      );
 
       await t.step("wikilinks", async () => {
         const { state } = await import("../server/state.ts");
@@ -274,6 +453,39 @@ Deno.test("render: default plugins", async (t) => {
   }
 });
 
+Deno.test("render: links inside highlights follow the requested named vault", async () => {
+  const vault = await Deno.makeTempDir();
+  try {
+    const manager = createPluginManager(vault, undefined, 1);
+    setupState(vault, manager);
+    try {
+      const { state } = await import("../server/state.ts");
+      state.notes.create({ path: "folder/Note", content: "x" });
+      const layout = vaultLayout([{ name: "globnotes" }, { name: "work" }], 1);
+      const html = await renderMarkdown(
+        "==highlighted [link](Note) and [[folder/Note|wiki]]==",
+        {
+          vault: {
+            plugins: manager,
+            urls: vaultUrls("", layout, "work"),
+            path: "folder/Page",
+          },
+        },
+      );
+      assertEquals(
+        html,
+        '<p data-source-line="0" data-line="L1"><mark>highlighted ' +
+          '<a href="/work/folder/Note">link</a> and ' +
+          '<a href="/work/folder/Note">wiki</a></mark></p>\n',
+      );
+    } finally {
+      manager.stop();
+    }
+  } finally {
+    await Deno.remove(vault, { recursive: true });
+  }
+});
+
 Deno.test("render: vault plugin dispatch + plugins.json", async (t) => {
   const vault = await Deno.makeTempDir();
   const pluginDir = path.join(vault, ".globnotes", "plugins", "jsonbox");
@@ -297,7 +509,10 @@ Deno.test("render: vault plugin dispatch + plugins.json", async (t) => {
     try {
       await t.step("vault plugin renders its selector", async () => {
         const html = await renderMarkdown('```json\n{"a":1}\n```');
-        assertStringIncludes(html, '<div class="jsonbox">');
+        assertStringIncludes(
+          html,
+          '<div data-source-line="0" data-line="L1" class="jsonbox">',
+        );
       });
 
       await t.step("plugins.json disabled drops the plugin", async () => {

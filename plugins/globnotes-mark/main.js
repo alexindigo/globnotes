@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-// ==highlight== -> <mark>highlight</mark> (parity with the old client's
-// ToastUI text rule in baseOptions.js). Emits raw HTML; markdown-it is
-// configured with html: true so it passes through.
+// The host owns the complete span; rendered children retain inline formatting.
 
 export function getSelectors() {
-  return [{ node: "text", params: { has: "==" } }];
+  return [{
+    node: "inline_span",
+    language: "==",
+    span: { open: "==", close: "==", multiline: false, allowEmpty: false },
+  }];
 }
 
 export function parseNode(node) {
-  // Only complete ==x== segments (single line, non-empty) become marks.
-  const out = node.content.replace(/==([^=\n]+)==/g, "<mark>$1</mark>");
-  if (out === node.content) return null;
-  return { node: { content: out } };
+  return { parts: ["<mark>" + node.childrenHtml + "</mark>"] };
 }
 
 export function onSync() {}

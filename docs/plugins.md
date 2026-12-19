@@ -110,6 +110,44 @@ Plugins declare; the host pipeline evaluates. First match per node wins.
 { node: "inline" }                                  // type only
 ```
 
+### Paired inline spans
+
+Declare complete inline syntax instead of matching pieces of text tokens:
+
+```js
+export function getSelectors() {
+  return [{
+    node: "inline_span",
+    language: "==",
+    span: { open: "==", close: "==", multiline: false, allowEmpty: false },
+  }];
+}
+
+export function parseNode(node) {
+  return { parts: ["<mark>" + node.childrenHtml + "</mark>"] };
+}
+```
+
+`language` supplies the span's `info` identity. Delimiters must be nonempty
+strings, and both flags must be booleans. The opening character must be a
+markdown-it text terminator (for example `%` or `=`); malformed declarations
+are diagnosed and ignored. Declarations are collected in plugin order for each
+render, so disabled or unavailable plugins introduce no syntax rules.
+
+The host finds a complete span inside one inline Markdown block, preserving
+escapes, code spans, HTML tags and link destinations. `multiline` allows soft
+line breaks within that block, not spans across separate paragraphs. A
+single-line span refuses newlines even inside a skipped code span or link.
+Native Markdown syntax takes precedence. Unmatched delimiters remain literal.
+
+The descriptor has `type: "inline_span"`, raw inner `content`, subtree `text`,
+and rendered `childrenHtml`. Ordinary inline plugins still receive eligible
+inner tokens. Return `{ parts: [] }` to hide a span, as Comments does. Mark
+wraps the rendered children without re-parsing HTML or losing emphasis/links.
+Abstaining or retired owners leave escaped delimiters around rendered children.
+Normalizers continue downstream only. Default rendering of transformed inline
+content preserves literal span delimiters; it never starts another dispatch pass.
+
 ### The `ctx` back-channel
 
 Async RPC to the host (values are structured-cloned):

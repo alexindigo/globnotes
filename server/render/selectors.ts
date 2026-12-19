@@ -18,13 +18,49 @@ export interface SelectorSpec {
   /** markdown-it token type ("fence", "blockquote", "inline", "text", …).
    * Omitted = any node. */
   node?: string;
-  /** Fence info string, case-insensitive ("mermaid", "js", …). */
+  /** Fence info or inline span identity, case-insensitive. */
   language?: string;
+  span?: InlineSpanSpec;
   params?: {
     has?: string;
     hasAny?: string[];
     eq?: string;
   };
+}
+
+export interface InlineSpanSpec {
+  open: string;
+  close: string;
+  multiline: boolean;
+  allowEmpty: boolean;
+}
+
+export interface InlineSpanDeclaration extends InlineSpanSpec {
+  info: string;
+}
+
+/** Exact text terminators from the locked markdown-it 14.3.0 text rule. */
+export function isInlineTerminator(char: string): boolean {
+  return char.length === 1 && "\n!#$%&*+-:<=>@[\\]^_`{}~".includes(char);
+}
+
+/** Invalid declarations are inert, including during selector dispatch. */
+export function inlineSpanDeclaration(
+  spec: unknown,
+): InlineSpanDeclaration | null {
+  if (typeof spec !== "object" || spec === null) return null;
+  const s = spec as SelectorSpec;
+  const span = s.span;
+  const info = typeof s.language === "string" ? s.language.trim() : "";
+  if (
+    s.node !== "inline_span" || !info ||
+    typeof span !== "object" || span === null ||
+    typeof span.open !== "string" || !span.open ||
+    !isInlineTerminator(span.open[0]) ||
+    typeof span.close !== "string" || !span.close ||
+    typeof span.multiline !== "boolean" || typeof span.allowEmpty !== "boolean"
+  ) return null;
+  return { ...span, info };
 }
 
 export interface SelectableNode {
@@ -36,10 +72,12 @@ export interface SelectableNode {
 export function matches(spec: unknown, node: SelectableNode): boolean {
   if (typeof spec !== "object" || spec === null) return false;
   const s = spec as SelectorSpec;
+  if (s.span !== undefined && !inlineSpanDeclaration(s)) return false;
   if (s.node !== undefined && s.node !== node.type) return false;
   if (
     s.language !== undefined &&
-    s.language.toLowerCase() !== node.info.trim().toLowerCase()
+    (typeof s.language !== "string" ||
+      s.language.trim().toLowerCase() !== node.info.trim().toLowerCase())
   ) {
     return false;
   }

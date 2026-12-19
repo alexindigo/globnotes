@@ -93,6 +93,7 @@ export function createMarkdown(): MarkdownIt {
         const token = state.push("front_matter", "", 0);
         token.content = content;
         token.markup = "---";
+        token.map = [0, line + 1];
         state.line = line + 1;
         return true;
       }

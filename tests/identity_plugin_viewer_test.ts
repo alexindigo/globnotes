@@ -393,7 +393,11 @@ Deno.test("identity viewer: render POST skips whitespace-padded plugin IDs", () 
               Promise.resolve("```probe\noriginal\n```\n"),
           },
         } as unknown as PathfinderRequest)).text();
-      assert((await render("")).includes("<b>rendered by probe</b>"));
+      assert(
+        /<b(?=\s)[^>]*\sdata-source-line="0"[^>]*>rendered by probe<\/b>/.test(
+          await render(""),
+        ),
+      );
       const disabled = await render("disabled=alpha,%20probe%20,%20");
       assertEquals([
         disabled.includes("rendered by probe"),

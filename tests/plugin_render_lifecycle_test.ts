@@ -3,6 +3,7 @@ import { fixturePage, preparePluginFixture } from "./helpers/plugin_fixture.ts";
 import { openFixtureIdentity } from "./helpers/identity_fixture.ts";
 import { signIn } from "./helpers/session_delivery.ts";
 import { publicScenario } from "./helpers/fixture_scenarios.ts";
+import { fixtureGate, fixtureTest } from "./helpers/fixture_coordination.ts";
 
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import type { PathfinderRequest } from "@pathfinder/pathfinder";
@@ -12,6 +13,7 @@ import { PluginHost, type RpcAuthority } from "../server/plugins/host.ts";
 import { PluginDataStore } from "../server/plugins/data.ts";
 import { renderMarkdown } from "../server/render/pipeline.ts";
 import { state } from "../server/state.ts";
+import { vaultLayout, vaultUrls } from "../shared/vault_urls.ts";
 import { GlobalConfig } from "./helpers/config.ts";
 import {
   bounded as livenessBounded,
@@ -226,7 +228,10 @@ Deno.test("startup liveness: demanded render leases await both initialized repli
     gate.holdHeartbeat = false;
     gate.releaseHeartbeat(1);
     await livenessBounded(starting, "ready manager render lease");
-    assertEquals(await b.render(), "<b>REAL-SYNC-CONSUMER</b>");
+    assertEquals(
+      await b.render(),
+      '<b data-source-line="0" data-line="L1">REAL-SYNC-CONSUMER</b>',
+    );
     const host = b.manager.hosts.get("probe")!;
     const nonces = await Promise.all([
       host.call("parseNode", [{ identity: true }]),
@@ -329,7 +334,10 @@ async function failedRenderReload() {
     );
     assertEquals(b.manager.hosts.get("unrelated"), unrelated);
     assertEquals(unrelated.generations, generations);
-    assertEquals(await b.render("other"), "<b>UNRELATED</b>");
+    assertEquals(
+      await b.render("other"),
+      '<b data-source-line="0" data-line="L1">UNRELATED</b>',
+    );
   } finally {
     globalThis.Worker = NativeWorker;
     await b.close();
@@ -445,7 +453,10 @@ Deno.test("review repairs: R03 held same-code recovery binds fresh settings sour
     assertEquals(recovered.settingsRevision, 1);
     assertEquals(recovered.message, "fresh recovered source");
     assertEquals(b.manager.hosts.get("unrelated"), unrelated);
-    assertEquals(await b.render("other"), "<b>UNRELATED</b>");
+    assertEquals(
+      await b.render("other"),
+      '<b data-source-line="0" data-line="L1">UNRELATED</b>',
+    );
     console.log(
       JSON.stringify({
         crashedGeneration,
@@ -515,7 +526,10 @@ Deno.test("review repairs: R03 late failed-pool admission cannot construct over 
       },
     });
     await b.enable("probe", true);
-    assertEquals(await b.render(), "<b>EXPLICIT-B</b>");
+    assertEquals(
+      await b.render(),
+      '<b data-source-line="0" data-line="L1">EXPLICIT-B</b>',
+    );
     const replacement = b.manager.hosts.get("probe")!,
       generations = [...replacement.generations];
     const beforeRelease = constructions;
@@ -526,7 +540,10 @@ Deno.test("review repairs: R03 late failed-pool admission cannot construct over 
     assertEquals(constructions, beforeRelease);
     assertEquals(b.manager.hosts.get("probe"), replacement);
     assertEquals(replacement.generations, generations);
-    assertEquals(await b.render(), "<b>EXPLICIT-B</b>");
+    assertEquals(
+      await b.render(),
+      '<b data-source-line="0" data-line="L1">EXPLICIT-B</b>',
+    );
     console.log(JSON.stringify({
       lateASettled: true,
       actualConstructedBReplicas: beforeRelease,
@@ -597,7 +614,10 @@ for (const ending of ["ready", "retired"] as const) {
       );
       if (ending === "ready") {
         assert(b.manager.hosts.get("probe")!.available);
-        assertEquals(await b.render(), "<b>ACTUAL-READY</b>");
+        assertEquals(
+          await b.render(),
+          '<b data-source-line="0" data-line="L1">ACTUAL-READY</b>',
+        );
       } else {assertEquals(
           b.manager.readyRenderOwners().some((owner) =>
             owner.pluginId === "probe"
@@ -642,7 +662,10 @@ Deno.test("render owner: actual enabled endpoint retires A and re-enable consume
     await b.runtime.reconcile();
     await ready(b.runtime, "probe");
     await ready(b.runtime, "unrelated");
-    assertEquals(await b.render(), "<b>ORIGINAL-A</b>");
+    assertEquals(
+      await b.render(),
+      '<b data-source-line="0" data-line="L1">ORIGINAL-A</b>',
+    );
     const old = b.manager.hosts.get("probe")!,
       unrelated = b.manager.hosts.get("unrelated")!;
     const oldGeneration = old.generation,
@@ -694,7 +717,10 @@ Deno.test("render owner: actual enabled endpoint retires A and re-enable consume
       !disabledHtml.includes("ORIGINAL-A"),
       "Disabled render owner still contributes",
     );
-    assertEquals(replacementHtml, "<b>REPLACEMENT-B</b>");
+    assertEquals(
+      replacementHtml,
+      '<b data-source-line="0" data-line="L1">REPLACEMENT-B</b>',
+    );
     assert(replacement !== old && replacement.generation !== oldGeneration);
     assert(
       newNonces.every((value) =>
@@ -739,14 +765,17 @@ Deno.test("render owner: completed startup caching preserves lazy demand and unc
     await b.manager.syncAll();
     assertEquals(
       await b.render(),
-      "<b>ORIGINAL-A</b>",
+      '<b data-source-line="0" data-line="L1">ORIGINAL-A</b>',
       "ordinary sync/render must not hot reload changed bytes",
     );
     assertEquals(b.manager.hosts.get("probe")!.generation, generation);
     await b.enable("probe", false);
     await b.enable("probe", true);
     const result = await b.render();
-    assertEquals(result, "<b>REPLACEMENT-B</b>");
+    assertEquals(
+      result,
+      '<b data-source-line="0" data-line="L1">REPLACEMENT-B</b>',
+    );
     const replacement = b.manager.hosts.get("probe")!;
     await Promise.all([b.render(), b.render(), b.manager.ensureStarted()]);
     assertEquals(b.manager.hosts.get("probe"), replacement);
@@ -754,6 +783,180 @@ Deno.test("render owner: completed startup caching preserves lazy demand and unc
     await b.close();
   }
 });
+
+Deno.test("source lines: actual worker parts and normalized descriptors retain final block identity", async () => {
+  const b = await fixtureBundle();
+  try {
+    await b.fixture.install("source-lines", {}, {
+      "main.js": `
+        export function getSelectors() { return [{node:'fence'}, {node:'blockquote'}]; }
+        export function parseNode(node) {
+          if (node.type === 'blockquote') {
+            if (node.childrenHtml.startsWith('<pre')) return {parts:[node.childrenHtml]};
+            if (node.text.startsWith('normalize')) return {node:{tag:'section',attrs:[['class','normalized']]}};
+            return {parts:[' \\n<!-- <fake> -->', '<X-Box title=\"> <wrong>\">', node.childrenHtml, '</X-Box><aside>tail</aside>']};
+          }
+          if (node.info === 'text-parts') return {parts:['plain ', '&lt;text&gt;']};
+          if (node.info === 'empty-parts') return {parts:[]};
+          if (node.info === 'trivia-parts') return {parts:[' \\n<!-- <fake> -->']};
+          if (node.info === 'normalize-fence') return {node:{info:'identity-unknown',content:'<changed>\\n'}};
+          if (node.info === 'normalize-text') return {node:{type:'plain',content:'<changed>'}};
+          return null;
+        }
+      `,
+    });
+    const cases = [
+      [
+        "\n\n```text-parts\nbody\n```",
+        '<span data-source-line="2" data-line="L3">plain &lt;text&gt;</span>',
+      ],
+      ["\n\n```empty-parts\nbody\n```", ""],
+      ["\n\n```trivia-parts\nbody\n```", " \n<!-- <fake> -->"],
+      [
+        "\n\n```normalize-fence\nbody\n```",
+        '<pre data-source-line="2" data-line="L3"><code class="language-identity-unknown">&lt;changed&gt;\n</code></pre>\n',
+      ],
+      [
+        "\n\n```normalize-text\nbody\n```",
+        '<span data-source-line="2" data-line="L3">&lt;changed&gt;\n</span>',
+      ],
+      [
+        ">\n> ```\n> unwrap\n> ```",
+        '<div data-source-line="0" data-line="L1"><pre data-source-line="1" data-line="L2"><code>unwrap\n</code></pre>\n</div>',
+      ],
+      [
+        "> first\n>\n> second",
+        ' \n<!-- <fake> --><X-Box data-source-line="0" data-line="L1" title="> <wrong>"><p>first</p>\n<p data-source-line="2" data-line="L3">second</p>\n</X-Box><aside>tail</aside>',
+      ],
+      [
+        "> normalize\n>\n> second",
+        '<section data-source-line="0" data-line="L1" class="normalized"><p>normalize</p>\n<p data-source-line="2" data-line="L3">second</p>\n</section>\n',
+      ],
+      [
+        "- first\n- second\n\n  ```text-parts\n  body\n  ```",
+        '<ul data-source-line="0" data-line="L1"><li><p>first</p>\n</li>\n<li data-source-line="1" data-line="L2"><p>second</p>\n<span data-source-line="3" data-line="L4">plain &lt;text&gt;</span></li>\n</ul>\n',
+      ],
+    ];
+    for (const [source, expected] of cases) {
+      assertEquals(await renderMarkdown(source), expected, source);
+    }
+    assertEquals(
+      await renderMarkdown("```empty-parts\nbody\n```\n\nafter"),
+      '<p data-source-line="4" data-line="L5">after</p>\n',
+    );
+  } finally {
+    await b.close();
+  }
+});
+
+Deno.test("inline spans: actual worker abstention, inner dispatch and normalizer literal fallback", async () => {
+  const b = await fixtureBundle();
+  try {
+    await b.fixture.install("paired-probe", {}, {
+      "main.js": `
+        export function getSelectors() {
+          return [
+            {node:'inline_span',language:'==',span:{open:'==',close:'==',multiline:false,allowEmpty:false}},
+            {node:'inline',params:{eq:'normalize-inline'}},
+            {node:'text',params:{hasAny:['normalize-child','ordinary']}}
+          ];
+        }
+        export function parseNode(node) {
+          if (node.content === 'normalize-inline' || node.content === 'normalize-child') {
+            return {node:{content:'==*introduced*=='}};
+          }
+          if (node.type === 'inline_span' && node.content === 'normalize-span') {
+            if (node.links?.noteRoot !== '/work/') throw new Error('missing named vault context');
+            return {node:{content:'[generated](Note)'}};
+          }
+          if (node.type === 'inline_span' && node.content === '*introduced*') return {parts:['<b>REENTERED</b>']};
+          if (node.type === 'text' && node.content === 'ordinary') return {parts:['<b>inner</b>']};
+          return null;
+        }
+      `,
+    });
+    for (
+      const [source, inner] of [
+        ["==*visible*==", "==<em>visible</em>=="],
+        ["==ordinary==", "==<b>inner</b>=="],
+        ["normalize-inline", "==<em>introduced</em>=="],
+        ["normalize-child", "==<em>introduced</em>=="],
+      ]
+    ) {
+      assertEquals(
+        await renderMarkdown(source),
+        `<p data-source-line="0" data-line="L1">${inner}</p>\n`,
+        source,
+      );
+    }
+    const layout = vaultLayout([{ name: "globnotes" }, { name: "work" }], 1);
+    assertEquals(
+      await renderMarkdown("==normalize-span==", {
+        vault: {
+          plugins: b.manager,
+          urls: vaultUrls("", layout, "work"),
+          path: "folder/Page",
+        },
+      }),
+      '<p data-source-line="0" data-line="L1">==<a href="/work/folder/Note">generated</a>==</p>\n',
+    );
+  } finally {
+    await b.close();
+  }
+});
+
+for (const variant of ["selectors", "parts", "descriptor"] as const) {
+  fixtureTest(
+    `inline spans: retired actual worker ${variant} retains literal formatted body`,
+    async (scope) => {
+      const b = await fixtureBundle();
+      const delivered = fixtureGate(scope);
+      const release = fixtureGate(scope);
+      let rendering: Promise<string> | undefined;
+      try {
+        await b.fixture.install("paired-probe", {}, {
+          "main.js": `
+          export function getSelectors() { return [{node:'inline_span',language:'==',span:{open:'==',close:'==',multiline:false,allowEmpty:false}}]; }
+          export function parseNode(node) { return ${
+            variant === "descriptor"
+              ? "{node:{content:'STALE'}}"
+              : "{parts:['<mark>'+node.childrenHtml+'</mark>']}"
+          }; }
+        `,
+        });
+        await b.manager.ensureStarted();
+        const host = b.manager.hosts.get("paired-probe")!;
+        const actual = host.call.bind(host);
+        host.call = async (name, args, options) => {
+          const value = await actual(name, args, options);
+          if (
+            name === (variant === "selectors" ? "getSelectors" : "parseNode")
+          ) {
+            delivered.resolve();
+            await release.promise;
+          }
+          return value;
+        };
+        rendering = renderMarkdown("==*visible*==");
+        await workMilestone(
+          rendering,
+          delivered.promise,
+          "paired span worker reply",
+        );
+        await b.enable("paired-probe", false);
+        release.resolve();
+        assertEquals(
+          await rendering,
+          '<p data-source-line="0" data-line="L1">==<em>visible</em>==</p>\n',
+        );
+      } finally {
+        release.resolve();
+        await b.close();
+        await rendering?.catch(() => undefined);
+      }
+    },
+  );
+}
 
 for (const variant of ["selectors", "parts", "descriptor"] as const) {
   Deno.test(`render owner: retired awaited ${variant} result cannot contribute`, async () => {
@@ -839,14 +1042,20 @@ Deno.test("render owner: late A policy resolution cannot publish over disable-re
     await b.enable("probe", false);
     await Deno.writeTextFile(`${dir}/main.js`, renderCode("REPLACEMENT-B"));
     await b.enable("probe", true);
-    assertEquals(await b.render(), "<b>REPLACEMENT-B</b>");
+    assertEquals(
+      await b.render(),
+      '<b data-source-line="0" data-line="L1">REPLACEMENT-B</b>',
+    );
     const replacement = b.manager.hosts.get("probe")!,
       generation = replacement.generation;
     release.resolve();
     await pending;
     assertEquals(b.manager.hosts.get("probe"), replacement);
     assertEquals(b.manager.hosts.get("probe")!.generation, generation);
-    assertEquals(await b.render(), "<b>REPLACEMENT-B</b>");
+    assertEquals(
+      await b.render(),
+      '<b data-source-line="0" data-line="L1">REPLACEMENT-B</b>',
+    );
     assertEquals(
       (await b.manager.catalog()).plugins.find((plugin) =>
         plugin.id === "probe"
@@ -939,7 +1148,10 @@ Deno.test("render owner: real initial sync and service activation A retire befor
     await pending;
     assertEquals(b.manager.hosts.get("probe"), replacement);
     assertEquals(b.runtime.status("probe")!.generation, serviceGeneration);
-    assertEquals(await b.render(), "<b>REPLACEMENT-B</b>");
+    assertEquals(
+      await b.render(),
+      '<b data-source-line="0" data-line="L1">REPLACEMENT-B</b>',
+    );
     assertEquals(
       (await b.runtime.invokeCommand("probe", "identity", {}) as {
         label: string;
@@ -1090,7 +1302,10 @@ Deno.test("render owner: real import failure detaches its candidate and explicit
     );
     await Deno.writeTextFile(`${dir}/main.js`, renderCode("REPLACEMENT-B"));
     await b.enable("probe", true);
-    assertEquals(await b.render(), "<b>REPLACEMENT-B</b>");
+    assertEquals(
+      await b.render(),
+      '<b data-source-line="0" data-line="L1">REPLACEMENT-B</b>',
+    );
     assertEquals(b.manager.hosts.get("probe")!.generations.length, 2);
   } finally {
     await b.close();
@@ -1229,7 +1444,10 @@ Deno.test("render owner: permission-only replacement retains source requests and
     await Deno.writeTextFile(`${dir}/service.js`, service("REPLACEMENT-B"));
     await b.enable("probe", true);
     await ready(b.runtime, "probe");
-    assertEquals(await b.render(), "<b>REPLACEMENT-B</b>");
+    assertEquals(
+      await b.render(),
+      '<b data-source-line="0" data-line="L1">REPLACEMENT-B</b>',
+    );
     const replacement = await b.manager.network.view("probe"),
       stored = await b.manager.network.store.read("probe");
     assert(
@@ -1323,7 +1541,10 @@ Deno.test("render owner: late actual failed A disposal cannot alter ready B stat
     await Deno.writeTextFile(`${dir}/service.js`, serviceCode("REPLACEMENT-B"));
     const enabling = b.enable("probe", true);
     await ready(b.runtime, "probe");
-    assertEquals(await b.render(), "<b>REPLACEMENT-B</b>");
+    assertEquals(
+      await b.render(),
+      '<b data-source-line="0" data-line="L1">REPLACEMENT-B</b>',
+    );
     const replacement = b.manager.hosts.get("probe")!,
       generation = b.runtime.status("probe")!.generation;
     assertEquals(failures, ["actual old disposer failure"]);

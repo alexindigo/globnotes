@@ -16,7 +16,9 @@
  */
 
 import type MarkdownIt from "markdown-it";
+import type { vaultUrls } from "../../shared/vault_urls.ts";
 import type { PluginHost } from "../plugins/host.ts";
+import type { PluginManager } from "../plugins/manager.ts";
 import { logger } from "../logger.ts";
 import { state } from "../state.ts";
 import type { ViewerAuthority } from "../auth/authority.ts";
@@ -26,9 +28,13 @@ import {
   fenceHtml,
   slugifyHeading,
 } from "./markdown.ts";
-import { matches, type SelectorSpec } from "./selectors.ts";
-import type { vaultUrls } from "../../shared/vault_urls.ts";
-import type { PluginManager } from "../plugins/manager.ts";
+import {
+  inlineSpanDeclaration,
+  matches,
+  type SelectorSpec,
+} from "./selectors.ts";
+import { installInlineSpans } from "./inline_spans.ts";
+import { sourceLineOwners, tagSourceLine } from "./source_lines.ts";
 
 type Token = ReturnType<MarkdownIt["parse"]>[number];
 
@@ -52,8 +58,6 @@ type LinkResolution = {
   rewrite(url: string): string;
   links: NonNullable<RenderNode["links"]>;
 };
-
-const md = createMarkdown();
 
 interface LoadedPlugin {
   host: PluginHost;
@@ -85,7 +89,19 @@ async function loadPlugins(
         | null;
       if (!current()) continue;
       if (Array.isArray(specs) && specs.length > 0) {
-        out.push({ host, selectors: specs, current, viewer });
+        const selectors = specs.filter((spec) => {
+          if (
+            spec && typeof spec === "object" && spec.span !== undefined &&
+            !inlineSpanDeclaration(spec)
+          ) {
+            logger.error(
+              `plugin '${host.manifest.id}' declared an invalid inline span; skipping selector`,
+            );
+            return false;
+          }
+          return true;
+        });
+        out.push({ host, selectors, current, viewer });
       }
     } catch (e) {
       logger.error(
@@ -158,7 +174,7 @@ async function dispatch(
 }
 
 /** Default render of a single inline child (markdown-it default rules). */
-function defaultInlineChild(child: Token): string {
+function defaultInlineChild(child: Token, md: MarkdownIt): string {
   const rule = (md.renderer.rules as Record<string, unknown>)[child.type];
   if (typeof rule === "function") {
     return (rule as (...a: unknown[]) => string)(
@@ -175,6 +191,7 @@ function defaultInlineChild(child: Token): string {
 async function renderInlineChild(
   child: Token,
   plugins: LoadedPlugin[],
+  md: MarkdownIt,
   resolution?: LinkResolution,
 ): Promise<string> {
   if (resolution) rewriteDestination(child, resolution);
@@ -192,9 +209,9 @@ async function renderInlineChild(
   if (html !== null) return html;
   if (current !== node) {
     // Transformed descriptor: re-render its content as inline markdown.
-    return renderGeneratedInline(current.content, resolution);
+    return renderGeneratedInline(current.content, md, resolution);
   }
-  return defaultInlineChild(child);
+  return defaultInlineChild(child, md);
 }
 
 function rewriteDestination(token: Token, { rewrite }: LinkResolution): void {
@@ -208,7 +225,11 @@ function rewriteDestination(token: Token, { rewrite }: LinkResolution): void {
   if (value) token.attrSet(attribute, rewrite(value));
 }
 
-function renderGeneratedInline(source: string, resolution?: LinkResolution) {
+function renderGeneratedInline(
+  source: string,
+  md: MarkdownIt,
+  resolution?: LinkResolution,
+): string {
   if (!resolution) return md.renderInline(source);
   const tokens = md.parseInline(source, {});
   for (const { children } of tokens) {
@@ -217,9 +238,61 @@ function renderGeneratedInline(source: string, resolution?: LinkResolution) {
   return md.renderer.render(tokens, md.options, {});
 }
 
+/** Group only paired span tokens; ordinary inline tokens retain their existing
+ * dispatch, including the tokens nested inside a span. */
+async function renderInlineChildren(
+  children: Token[],
+  plugins: LoadedPlugin[],
+  md: MarkdownIt,
+  resolution?: LinkResolution,
+): Promise<string> {
+  let out = "";
+  for (let i = 0; i < children.length; i++) {
+    const open = children[i];
+    if (open.type !== "inline_span_open") {
+      out += await renderInlineChild(open, plugins, md, resolution);
+      continue;
+    }
+    let depth = 1;
+    let end = i + 1;
+    for (; end < children.length; end++) {
+      if (children[end].type === "inline_span_open") depth++;
+      if (children[end].type === "inline_span_close" && --depth === 0) break;
+    }
+    const inner = children.slice(i + 1, end);
+    const childrenHtml = await renderInlineChildren(
+      inner,
+      plugins,
+      md,
+      resolution,
+    );
+    const node: RenderNode = {
+      type: "inline_span",
+      tag: "",
+      info: open.info,
+      content: open.content,
+      text: plainText(inner),
+      childrenHtml,
+      attrs: (open.attrs as [string, string][] | null) ?? [],
+      ...(resolution && { links: resolution.links }),
+    };
+    const { html, node: current } = await dispatch(node, plugins);
+    if (html !== null) out += html;
+    else {
+      const body = current !== node && current.content !== node.content
+        ? renderGeneratedInline(current.content, md, resolution)
+        : current.childrenHtml;
+      out += escapeHtml(open.markup) + body + escapeHtml(children[end].markup);
+    }
+    i = end;
+  }
+  return out;
+}
+
 async function renderInlineToken(
   t: Token,
   plugins: LoadedPlugin[],
+  md: MarkdownIt,
   resolution?: LinkResolution,
 ): Promise<string> {
   const children = t.children ?? [];
@@ -236,18 +309,18 @@ async function renderInlineToken(
   const { html, node: current } = await dispatch(node, plugins);
   if (html !== null) return html;
   if (current !== node) {
-    return renderGeneratedInline(current.content, resolution);
+    return renderGeneratedInline(current.content, md, resolution);
   }
-  let out = "";
-  for (const child of children) {
-    out += await renderInlineChild(child, plugins, resolution);
-  }
-  return out;
+  return await renderInlineChildren(children, plugins, md, resolution);
 }
 
 /** Default render for a block leaf token (fence, hr, html_block, …).
  * Fences honour the per-render lineNumbers flag. */
-function defaultLeafHtml(t: Token, lineNumbers = false): string {
+function defaultLeafHtml(
+  t: Token,
+  md: MarkdownIt,
+  lineNumbers = false,
+): string {
   if (t.type === "fence") {
     return fenceHtml(t.info, t.content, lineNumbers);
   }
@@ -267,21 +340,13 @@ function defaultLeafHtml(t: Token, lineNumbers = false): string {
 async function renderBlock(
   tokens: Token[],
   plugins: LoadedPlugin[],
-  lineNumbers = false,
-  lineIdentity?: Map<number, number>,
+  md: MarkdownIt,
+  lineNumbers: boolean,
+  lineOwners: Map<Token, number>,
   resolution?: LinkResolution,
 ): Promise<string> {
   let html = "";
   let i = 0;
-  const tagLine = (startLine: number | undefined, html: string): string => {
-    if (!lineIdentity || startLine === undefined) return html;
-    const line = lineIdentity.get(startLine);
-    if (line === undefined) return html;
-    return html.replace(
-      /^<([a-z0-9]+)/,
-      `<$1 data-source-line="${startLine}" data-line="L${line}"`,
-    );
-  };
   while (i < tokens.length) {
     const t = tokens[i];
     if (t.nesting === 1) {
@@ -301,8 +366,9 @@ async function renderBlock(
       const childrenHtml = await renderBlock(
         inner,
         plugins,
+        md,
         lineNumbers,
-        undefined,
+        lineOwners,
         resolution,
       );
       const type = t.type.replace(/_open$/, "");
@@ -325,19 +391,13 @@ async function renderBlock(
         node,
         plugins,
       );
-      if (pluginHtml !== null) {
-        html += pluginHtml;
-      } else {
-        html += tagLine(
-          t.map?.[0],
-          `<${current.tag}${attrsToHtml(current.attrs)}>` +
-            current.childrenHtml +
-            `</${current.tag}>\n`,
-        );
-      }
+      const output = pluginHtml ??
+        `<${current.tag}${attrsToHtml(current.attrs)}>` +
+          current.childrenHtml + `</${current.tag}>\n`;
+      html += tagSourceLine(output, lineOwners.get(t));
       i = j + 1;
     } else if (t.type === "inline") {
-      html += await renderInlineToken(t, plugins, resolution);
+      html += await renderInlineToken(t, plugins, md, resolution);
       i++;
     } else {
       // Leaf: dispatch, then default-render (transformed fences re-render).
@@ -354,15 +414,17 @@ async function renderBlock(
         node,
         plugins,
       );
+      let output: string;
       if (pluginHtml !== null) {
-        html += pluginHtml;
+        output = pluginHtml;
       } else if (current !== node && current.type === "fence") {
-        html += fenceHtml(current.info, current.content, lineNumbers);
+        output = fenceHtml(current.info, current.content, lineNumbers);
       } else if (current !== node) {
-        html += escapeHtml(current.content) + "\n";
+        output = escapeHtml(current.content) + "\n";
       } else {
-        html += tagLine(t.map?.[0], defaultLeafHtml(t, lineNumbers));
+        output = defaultLeafHtml(t, md, lineNumbers);
       }
+      html += tagSourceLine(output, lineOwners.get(t));
       i++;
     }
   }
@@ -390,6 +452,14 @@ export async function renderMarkdown(
     opts.viewer,
     opts.vault ? opts.vault.plugins : state.plugins,
   );
+  const md = createMarkdown();
+  const spans = plugins.filter((plugin) => plugin.current()).flatMap((plugin) =>
+    plugin.selectors.flatMap((selector) => {
+      const declaration = inlineSpanDeclaration(selector);
+      return declaration ? [declaration] : [];
+    })
+  );
+  installInlineSpans(md, spans);
   const tokens = md.parse(source, {});
   const vault = opts.vault;
   const resolution = vault && {
@@ -399,22 +469,9 @@ export async function renderMarkdown(
   return await renderBlock(
     tokens,
     plugins,
+    md,
     opts.lineNumbers ?? false,
-    lineIdentity(source),
+    sourceLineOwners(tokens),
     resolution,
   );
-}
-
-/** Map rendered line → source line: the markdown-it token stream carries
- * each token's `map` ([startLine, endLine)); the first block token that
- * STARTS at a source line claims it. View-mode line links tag rendered
- * lines with these identities so #view:L links highlight the right
- * rendered element. */
-function lineIdentity(source: string): Map<number, number> {
-  const tokens = md.parse(source, {});
-  const map = new Map<number, number>();
-  for (const t of tokens) {
-    if (t.map && !map.has(t.map[0])) map.set(t.map[0], t.map[0] + 1);
-  }
-  return map;
 }
