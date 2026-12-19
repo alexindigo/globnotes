@@ -71,6 +71,89 @@ it("an authority revision refreshes Access in place while retaining the mounted 
   } finally { next.resolve(accessView("alice")); }
 });
 it.each([
+  ["already loaded", "1:0", "2:0", 2, false],
+  ["older view", "1:0", "2:0", 1, true],
+  ["changed epoch", "2:0", "2:1", 2, true],
+  ["non-standard previous revision", "1:0:extra", "2:0", 2, true],
+  ["non-standard next revision", "1:0", "2:0:extra", 2, true],
+  ["null previous revision", null, "2:0", 2, true],
+  ["null next revision", "1:0", null, 2, true],
+])("reloads Access only when needed after an authority refresh (%s)", async (_, previous, next, loadedRevision, reload) => {
+  const f = fixture(), { access } = f.controllers;
+  const updatedView = { ...accessView("alice"), revision: 2 };
+  f.config.value = configFor("alice", previous);
+  f.access.read.mockResolvedValue(updatedView).mockResolvedValueOnce({ ...updatedView, revision: loadedRevision });
+  await access.load();
+  expect(access.state.view.revision).toBe(loadedRevision);
+
+  f.config.value = configFor("alice", next);
+  expect(access.state.loading).toBe(reload);
+  expect(await access.settle()).toBe(true);
+  const read = [{ token: "alice-token" }];
+  expect(f.access.read.mock.calls).toEqual(reload ? [read, read] : [read]);
+  expect(access.state.view.revision).toBe(2);
+});
+it("retries Access on a revision-only update after an epoch reload fails", async () => {
+  const f = fixture(), { access } = f.controllers;
+  f.config.value = configFor("alice", "2:0");
+  const oldView = { ...accessView("alice"), revision: 3 };
+  const newView = { ...oldView, named: [{ id: "alice", login: "alice-renamed" }] };
+  f.access.read.mockResolvedValueOnce(oldView)
+    .mockRejectedValueOnce(Error("Access read failed")).mockResolvedValueOnce(newView);
+  await access.load();
+  const retainedView = access.state.view;
+
+  f.config.value = configFor("alice", "2:1");
+  expect(await access.settle()).toBe(true);
+  expect(access.state.view).toBe(retainedView);
+  expect(access.state.error).toBe("Access read failed");
+  expect(access.state.loading).toBe(false);
+
+  f.config.value = configFor("alice", "3:1");
+  expect(await access.settle()).toBe(true);
+  const read = [{ token: "alice-token" }];
+  expect(f.access.read.mock.calls).toEqual([read, read, read]);
+  expect(access.state.view.named).toEqual(newView.named);
+  expect(access.state.error).toBe("");
+});
+it("retries Access when a failed read retained a view matching the next authority revision", async () => {
+  const f = fixture(), { access } = f.controllers;
+  f.config.value = configFor("alice", "1:0");
+  const oldView = { ...accessView("alice"), revision: 3 };
+  const newView = { ...oldView, named: [{ id: "alice", login: "alice-renamed" }] };
+  f.access.read.mockResolvedValueOnce(oldView)
+    .mockRejectedValueOnce(Error("Access read failed")).mockResolvedValueOnce(newView);
+  await access.load();
+  const retainedView = access.state.view;
+
+  f.config.value = configFor("alice", "2:0");
+  expect(await access.settle()).toBe(true);
+  expect(access.state.view).toBe(retainedView);
+  expect([access.loadedEpoch, access.state.view.revision, access.state.loading, access.state.error])
+    .toEqual(["0", 3, false, "Access read failed"]);
+
+  f.config.value = configFor("alice", "3:0");
+  expect(await access.settle()).toBe(true);
+  const read = [{ token: "alice-token" }];
+  expect(f.access.read.mock.calls).toEqual([read, read, read]);
+  expect(access.state.view.named).toEqual(newView.named);
+  expect(access.state.error).toBe("");
+});
+it("reloads Access when a matching view still has a load in flight", async () => {
+  const f = fixture(), { access } = f.controllers;
+  f.config.value = configFor("alice", "1:0");
+  f.access.read.mockResolvedValue({ ...accessView("alice"), revision: 2 });
+  await access.load();
+
+  const inFlight = access.load();
+  expect([access.state.view.revision, access.state.loading]).toEqual([2, true]);
+  f.config.value = configFor("alice", "2:0");
+  await inFlight;
+  expect(await access.settle()).toBe(true);
+  expect(f.access.read).toHaveBeenCalledTimes(3);
+  expect([access.state.view.revision, access.state.loading]).toEqual([2, false]);
+});
+it.each([
   ["accountId", "bob"], ["sessionGeneration", "new-session"], ["vaultId", "other"], ["token", "renewed-token"],
 ])("a change to %s replaces and retires both settings controllers", async (field, value) => {
   const f = fixture(), { account, access } = f.controllers;

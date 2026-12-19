@@ -37,6 +37,11 @@ export function createIdentityAccountPage(options) {
     sessionKey: retainedScope(session, session.snapshot().accountId, null) });
 }
 
+function parseAuthorityRevision(revision) {
+  const match = typeof revision === "string" && /^(0|[1-9]\d*):(0|[1-9]\d*)$/.exec(revision);
+  return match ? { aclRevision: Number(match[1]), epoch: match[2] } : null;
+}
+
 /** Prepared Settings composition. No production session or route is installed.
  * Excluding the submitter from a departure decision must not end its custody. */
 export function createIdentitySettingsControllers({ session, config = session.snapshot, navigate,
@@ -69,6 +74,7 @@ export function createIdentitySettingsControllers({ session, config = session.sn
       token: () => session.isDisposed?.() ? null : session.tokens.getStoredToken(), sessionKey: retainedScope(session, id, vault),
       canManage: () => session.key() != null && config().accountId === id && config().vaultId === vault && config().capabilities?.canManageVault === true,
       currentAccount: () => ({ id, login: config().principal?.login }),
+      currentEpoch: () => parseAuthorityRevision(authorityRevision())?.epoch ?? null,
       canNotifyCreation: () => id != null && config().accountId === id && config().vaultId === vault && currentCredential(),
       beforeCommit: async () => {
         const settlement = await before("access");
@@ -106,6 +112,10 @@ export function createIdentitySettingsControllers({ session, config = session.sn
     } else if (revision !== activeRevision) {
       activeRevision = revision;
       const { access } = active.value;
+      const next = parseAuthorityRevision(revision);
+      // The Access read can observe the ACL update before the authority stream does.
+      if (next && access.loadedEpoch === next.epoch &&
+        access.state.view?.revision === next.aclRevision && !access.state.loading && !access.state.error) return;
       if (shouldReload(access)) void access.load();
     }
   }

@@ -17,7 +17,7 @@ const snapshot = values => Object.freeze({ everybody: values.everybody, grants: 
  * live Admin permission, original wire completion and receipt reads are distinct. */
 export function createIdentityAccessSettingsState({ read = getIdentityAccess, write = putIdentityAccess,
   readStatus = getIdentityAccessOutcome, createAccount = postIdentityAccount, readCreation = getIdentityAccountOutcome,
-  token = getStoredToken, sessionKey = token, currentAccount = () => null, canManage = () => false,
+  token = getStoredToken, sessionKey = token, currentAccount = () => null, canManage = () => false, currentEpoch = () => null,
   completed = () => {}, notify = () => {}, canNotifyCreation, beforeCommit = async () => true,
   confirmDeparture = async () => "cancel", timeoutMs = 5000,
 } = {}) {
@@ -28,7 +28,7 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
   const aclAction = shallowRef(null), submission = shallowRef(null), aclReview = shallowRef(null), creation = shallowRef(null);
   const revoked = ref(false), disposed = ref(false);
   const wireCompletions = new Set();
-  let ticket = 0, confirmation = null, readCompletion = null, closing = null;
+  let ticket = 0, confirmation = null, readCompletion = null, closing = null, loadedEpoch = null;
   const changes = reactive(new Map());
   const everyone = Symbol("Everybody else");
   const levelAt = (view, id) => id === everyone ? view?.everybody : view?.grants[id];
@@ -129,6 +129,7 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
           }
           fields.status = conflicts.length ? `Updated by someone else: ${conflicts.join(", ")}.` : "";
         } else changes.clear();
+        loadedEpoch = value.epoch;
         fields.view = value.view;
         fields.error = "";
         // Only the fresh, server-authorized ACL can reopen a self-demoted form.
@@ -174,8 +175,10 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
   }
   async function load({ retain = false } = {}, owner) {
     if (!canLoad() || pending.value && aclAction.value !== owner || provisioning.value && creation.value !== owner || !retain && (dirty.value || unknown.value || provisioningUnknown.value)) return null;
+    // Keep the admitted read's epoch even if authority changes before delivery.
+    const epoch = currentEpoch();
     const own = ++ticket, work = start(live, "read", {}); fields.loading = true;
-    const wire = work.promise.then(handle => live.deliver(work.operation, "view", { operation: work.operation, ticket: own, view: handle.value, retain }))
+    const wire = work.promise.then(handle => live.deliver(work.operation, "view", { operation: work.operation, ticket: own, view: handle.value, epoch, retain }))
       .finally(() => live.release(work.operation));
     readCompletion = wire.catch(() => {});
     try { return await observe(wire) ? fields.view : null; }
@@ -412,6 +415,7 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
     finally { attempt.checking = false; releaseReview(work); }
   }
   return { state, get presentation() { return presentation.value; }, load: options => load(options), requestCommit, confirmChange, review, discard, resolveDeparture, setLevel, setEverybody, remove, setField, openDialog, submitDialog, reviewCreation,
+    get loadedEpoch() { return fields.view ? loadedEpoch : null; },
     retainedWork: () => dirty.value || pending.value || !!submission.value || fields.needsReview || !!creation.value || !!fields.confirmation || !!fields.dialog,
     cancelConfirmation() { if (!busy.value) { confirmation = null; fields.confirmation = null; } },
     cancelDialog() { if (!busy.value && !creation.value) { fields.dialog = null; fields.temporaryPassword = ""; } },
