@@ -161,17 +161,15 @@ export function captureVaultTarget({ id, name, layout }) {
 /** One reader per mounted editor; no module-scope vault data. The legacy
  * transport keeps its cookie-only read until the coordinated cutover. */
 export function createEditorPluginReaders({ vault, current, request = fetch, prefix = pathPrefix }) {
-  let tags;
   const live = () => current() && (!vault || vault.current());
   async function readTags() {
     if (!live()) return [];
-    tags ??= Promise.resolve().then(async () => {
+    const result = await Promise.resolve().then(async () => {
       if (!live()) return [];
       if (vault) return await vault.read("tags");
       const response = await request(`${prefix}/_/api/tags`);
       return response.ok ? await response.json() : [];
     }).catch(() => []);
-    const result = await tags;
     return live() && Array.isArray(result) ? result.slice() : [];
   }
   return Object.freeze({ readTags });
