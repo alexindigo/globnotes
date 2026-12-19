@@ -1,23 +1,114 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { isNavigationFailure, NavigationFailureType } from "vue-router";
-import router from "../router.js";
+import { createMemoryHistory, isNavigationFailure, NavigationFailureType } from "vue-router";
+import router, { createClientRouter } from "../router.js";
 import { stageRouteCommitCheck } from "../routeCommitChecks.js";
 import { TOPICS, publish } from "../bus/index.js";
 import { setDocTitleBase } from "../title.js";
 import { boundedMilestone as bounded } from "./helpers/bounded-milestone.js";
+import { handleAnchorClick } from "../anchorClicks.js";
+import { normalizeNoteRoute } from "../notePath.js";
+import { createVaultState } from "../vaultState.js";
 
 vi.mock("vue-router", async importOriginal => {
   const api = await importOriginal();
   return { ...api, createWebHistory: api.createMemoryHistory };
 });
-vi.mock("../api.js", () => ({ getConfig: async () => ({ principal: { kind: "guest" }, capabilities: { canRead: true } }) }));
+vi.mock("../api.js", async importOriginal => ({
+  ...await importOriginal(),
+  getConfig: async () => ({ principal: { kind: "guest" }, capabilities: { canRead: true } }),
+}));
 vi.mock("../bus/index.js", async importOriginal => ({ ...await importOriginal(), publish: vi.fn() }));
 vi.mock("../title.js", () => ({ setDocTitleBase: vi.fn() }));
+vi.mock("../pathPrefix.js", async importOriginal => ({ ...await importOriginal(), readPathPrefix: () => "/notes" }));
 vi.mock("../views/Home.vue", () => ({ default: {} }));
 vi.mock("../views/Note.vue", () => ({ default: {} }));
 vi.mock("../views/SearchResults.vue", () => ({ default: {} }));
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it.each(["#source:L2-4", "#view:L3", "#edit"])("real click and installed router apply the history base once for %s", async hash => {
+  const path = "/work/A%252F%3F%23";
+  const query = "?x=%2F&x=two";
+  await router.push(path + query);
+  vi.stubGlobal("location", { href: `http://globnotes.home/notes${path}${query}` });
+  const link = document.createElement("a");
+  link.setAttribute("href", hash);
+  const event = { target: link, preventDefault: vi.fn() };
+  await handleAnchorClick(event);
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(router.currentRoute.value.fullPath).toBe(path + query + hash);
+  expect(router.resolve(router.currentRoute.value.fullPath).href).toBe(`/notes${path}${query}${hash}`);
+});
+
+it.each(["https://globnotes.home", "http://globnotes.home:8081", "http://elsewhere.home"])("real router ignores a matching path on another origin: %s", async origin => {
+  await router.push("/A?x=1");
+  vi.stubGlobal("location", { href: "http://globnotes.home/notes/A?x=1" });
+  const link = document.createElement("a");
+  link.href = `${origin}/notes/A?x=1#source`;
+  const event = { target: link, preventDefault: vi.fn() };
+  await handleAnchorClick(event);
+  expect(event.preventDefault).not.toHaveBeenCalled();
+  expect(router.currentRoute.value.fullPath).toBe("/A?x=1");
+});
+
+it("normalizes an encoded md suffix without decoding pathname separators", async () => {
+  await router.push("/a%2Fb%2E%6D%64?keep=1#source:L2");
+  expect(router.currentRoute.value.fullPath).toBe("/a%2Fb?keep=1#source:L2");
+});
+
+it("leaves other routes and canonical note paths alone", () => {
+  expect(normalizeNoteRoute({ name: "search", path: "/_/search.md" })).toBeUndefined();
+  expect(normalizeNoteRoute({ name: "note", path: "/Already" })).toBeUndefined();
+  expect(normalizeNoteRoute({ name: "note", path: "/Already.MD" })).toBeUndefined();
+});
+
+it.each(["#source:L2-4", "#view:L3", "#edit", "#heading"])("installed md guard retains encoded identity, query and %s", async hash => {
+  await router.push("/");
+  await router.push(`/folder/a%2Fb%252F%3F%23.md?x=%2F&x=two${hash}`);
+  const route = router.currentRoute.value;
+  expect([route.path, route.params.path, route.query, route.hash]).toEqual([
+    "/folder/a%2Fb%252F%3F%23", "folder/a/b%2F?#", { x: ["/", "two"] }, hash,
+  ]);
+});
+
+it.each([
+  ["root", "globnotes", ""],
+  ["named", "work", "/work"],
+])("multi-vault md redirect keeps encoded paths and fragment intent in the %s layout", async (mode, name, vaultRoot) => {
+  const prefix = "/notes";
+  const capabilities = { canRead: true, canEdit: true, canManageVault: false };
+  const vaults = createVaultState({
+    prefix,
+    captureCredential: () => () => true,
+    io: {
+      getVaults: () => ({
+        layout: { mode, revision: 1 },
+        vaults: [{ id: "vault-id", name, status: "active", capabilities }],
+        canCreateVault: false,
+      }),
+      bindVault: target => ({ getConfig: () => ({ vaultId: target.id, capabilities }) }),
+    },
+  });
+  const publishFact = vi.fn();
+  const history = createMemoryHistory(prefix);
+  const vaultRouter = createClientRouter({ history, prefix, vaults: () => vaults, publishFact });
+  const path = `${vaultRoot}/Route%25%3F%23`;
+  const suffix = "?option=one&option=two#source:L3";
+  try {
+    expect(await vaultRouter.push(`${path}.md${suffix}`)).toBeUndefined();
+    const route = vaultRouter.currentRoute.value;
+    expect([route.path, route.fullPath, route.href, route.query, route.hash, route.meta.vaultRoute.path]).toEqual([
+      path, path + suffix, prefix + path + suffix, { option: ["one", "two"] }, "#source:L3", "Route%?#",
+    ]);
+    expect(publishFact).toHaveBeenCalledExactlyOnceWith(TOPICS.NOTE_OPEN, { path: "Route%?#", vaultId: "vault-id" });
+  } finally {
+    history.destroy();
+    await vaults.dispose();
+  }
+});
 
 it.each([
   ["/Other", TOPICS.NOTE_OPEN, { path: "Other" }],

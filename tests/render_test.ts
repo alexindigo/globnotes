@@ -22,6 +22,7 @@ import { Fts5Indexer } from "../server/search/fts5.ts";
 import { bootServer } from "./helpers/boot.ts";
 import { fixtureAdmin } from "./helpers/fixture_http.ts";
 import { testEnvironment } from "./helpers/environment.ts";
+import { vaultUrls } from "../shared/vault_urls.ts";
 
 function setupState(vault: string, plugins: PluginManager | null): void {
   const env = testEnvironment({
@@ -172,6 +173,43 @@ Deno.test("render: default plugins", async (t) => {
           '<a href="/missing%20note" class="unresolved">',
         );
         assert(!html.includes('href="/rendering/math" class="unresolved"'));
+      });
+
+      for (const mode of ["root", "named"] as const) {
+        await t.step(`same-note wikilinks in ${mode} layout`, async () => {
+          const urls = vaultUrls(
+            "/notes",
+            { mode, revision: 0 },
+            mode === "root" ? "globnotes" : "work",
+          );
+          const html = await renderMarkdown(
+            "# Section\n\n[[#Section]] and [[#Section|Here]]",
+            { vault: { plugins: manager, urls, path: "Doc" } },
+          );
+          assertEquals(
+            html,
+            '<h1 data-source-line="0" data-line="L1" id="section">Section</h1>\n' +
+              '<p data-source-line="2" data-line="L3">' +
+              '<a href="#section" data-heading-link="">#Section</a> and ' +
+              '<a href="#section" data-heading-link="">Here</a></p>\n',
+          );
+        });
+      }
+
+      await t.step("escaped HTML in same-note aliases", async () => {
+        const html = await renderMarkdown("[[#Section|&lt;Section&gt;]]");
+        assertStringIncludes(
+          html,
+          '<a href="#section" data-heading-link="">&lt;Section&gt;</a>',
+        );
+      });
+
+      await t.step("mode names marked as headings", async () => {
+        const html = await renderMarkdown("[[#Source]]");
+        assertStringIncludes(
+          html,
+          '<a href="#source" data-heading-link="">#Source</a>',
+        );
       });
 
       await t.step("wikilink basename resolution", async () => {

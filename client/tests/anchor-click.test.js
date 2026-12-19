@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../router.js", () => ({ default: { push: vi.fn() } }));
 
 import { classifyAnchorClick, handleAnchorClick } from "../anchorClicks.js";
+import { renderWithPlugins } from "../noteRendering.js";
 import router from "../router.js";
 
 const NOTE = "http://localhost:8080/anchors";
@@ -40,6 +41,14 @@ describe("classifyAnchorClick", () => {
     );
   });
 
+  it.each([
+    "https://localhost:8080/anchors#source",
+    "http://localhost:8081/anchors#section-one",
+    "http://other.home:8080/anchors#edit",
+  ])("leaves a matching path on another origin to the browser: %s", href => {
+    expect(classifyAnchorClick(href, NOTE)).toBe("cross-page");
+  });
+
   it("path prefix deployments: same note under the prefix → same-page", () => {
     const prefixed = "http://localhost:8080/mom/anchors";
     expect(classifyAnchorClick("#section-one", prefixed)).toBe(
@@ -57,6 +66,7 @@ describe("shared rendered-markdown click handling", () => {
   });
   afterEach(() => {
     document.body.innerHTML = "";
+    document.querySelectorAll('meta[name="globnotes-prefix"]').forEach(node => node.remove());
     vi.unstubAllGlobals();
   });
 
@@ -94,6 +104,21 @@ describe("shared rendered-markdown click handling", () => {
     expect(router.push).not.toHaveBeenCalled();
   });
 
+  it.each(["Source", "Edit", "View"])("scrolls to the sanitized #%s heading without routing", async (heading) => {
+    const id = heading.toLowerCase();
+    document.body.innerHTML = await renderWithPlugins(
+      () => `<a href="#${id}" data-heading-link="">#${heading}</a><h2 id="${id}">${heading}</h2>`,
+      { getPlugins: () => [] },
+    );
+    const target = document.getElementById(id);
+    target.scrollIntoView = vi.fn();
+    const event = { target: document.querySelector("a"), preventDefault: vi.fn() };
+    await handleAnchorClick(event);
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    expect(target.scrollIntoView).toHaveBeenCalledOnce();
+    expect(router.push).not.toHaveBeenCalled();
+  });
+
   it("falls back to escaped named anchors", async () => {
     const target = document.createElement("a");
     target.name = 'section"one';
@@ -113,11 +138,21 @@ describe("shared rendered-markdown click handling", () => {
     expect(router.push).not.toHaveBeenCalled();
   });
 
-  it.each(["#source", "#edit", "#view:L5"])("routes app fragment %s with prefix and query intact", async hash => {
-    vi.stubGlobal("location", { href: "http://globnotes.home/mom/anchors?option=1" });
+  it.each([
+    ["/Doc", "#source"],
+    ["/Doc", "#source:L3"],
+    ["/work/Doc", "#edit"],
+    ["/work/Doc", "#view"],
+    ["/notes/Doc", "#view:L5"],
+  ])("passes note route %s and fragment %s without the deployment prefix", async (route, hash) => {
+    vi.stubGlobal("location", { href: `http://globnotes.home/notes${route}?option=1` });
+    const meta = document.createElement("meta");
+    meta.name = "globnotes-prefix";
+    meta.content = "/notes";
+    document.head.appendChild(meta);
     const event = click(hash);
     await handleAnchorClick(event);
     expect(event.preventDefault).toHaveBeenCalledOnce();
-    expect(router.push).toHaveBeenCalledExactlyOnceWith(`/mom/anchors?option=1${hash}`);
+    expect(router.push).toHaveBeenCalledExactlyOnceWith(`${route}?option=1${hash}`);
   });
 });

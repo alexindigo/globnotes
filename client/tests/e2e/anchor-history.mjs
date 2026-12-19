@@ -7,6 +7,7 @@ import { nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs"
 import { connect, launchBrowser, stopBrowser } from "./cdp.mjs";
 import { assert } from "./test-outcomes.mjs";
 import { finalizeNativeCase } from "./native-case-finalization.mjs";
+import { exerciseRouteRepresentations } from "../helpers/native-route-representations.mjs";
 
 const CDP_PORT = Number(process.env.CDP_PORT || 9460);
 const vault = await Deno.makeTempDir({ prefix: "anchor-vault-" });
@@ -169,3 +170,4 @@ try {
   await finalizeNativeCase({ error: failure, cleanup: [() => stopBrowser(browser), () => server.close()] });
   console.log("Retained anchor fixture", vault);
 }
+await exerciseRouteRepresentations();

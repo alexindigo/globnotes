@@ -1,16 +1,16 @@
 import * as constants from "./constants.js";
 
 import { createRouter, createWebHistory } from "vue-router";
+import { vaultUrls } from "../shared/vault_urls.ts";
 
 import { getConfig } from "./api.js";
 import { activeTokenStorage } from "./tokenStorage.js";
-import { appRelativePath, notePath } from "./notePath.js";
+import { appRelativePath, normalizeNoteRoute } from "./notePath.js";
 import { publish, TOPICS } from "./bus/index.js";
 import { setDocTitleBase } from "./title.js";
 import { readPathPrefix } from "./pathPrefix.js";
 import { canCreateNote } from "./noteCreation.js";
 import { navigationCommitted, stageRouteCommitCheck } from "./routeCommitChecks.js";
-import { canonicalVaultRoute } from "./vaultState.js";
 import { createRouteSettlement } from "./routeSettlement.js";
 import { noteRouteHasWork, settleRouteDeparture } from "./sessionActions.js";
 
@@ -172,8 +172,9 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
       }
       const route = admitted.route;
       if (route.kind === "note" && route.path.endsWith(".md")) {
-        const canonical = canonicalVaultRoute({ ...route, path: route.path.slice(0, -3) }, admitted.target, prefix);
-        return { ...router.resolve(appRelativePath(canonical, history.base)), replace: true };
+        const { layout, name } = admitted.target;
+        const canonicalPath = vaultUrls(prefix, layout, name).note(route.path.slice(0, -3));
+        return { path: appRelativePath(canonicalPath, history.base), query: to.query, hash: to.hash, replace: true };
       }
       if (identity) {
         const result = await identityGuard(to, from, { config: admitted.projection, current: admitted.current });
@@ -185,9 +186,8 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
       return true;
     }
     // Normalize legacy .md links without changing the active app's route rules.
-    if (to.name === "note" && typeof to.params.path === "string" && to.params.path.endsWith(".md")) {
-      return { path: notePath(to.params.path.slice(0, -3)), replace: true };
-    }
+    const normalized = normalizeNoteRoute(to);
+    if (normalized) return normalized;
     return identityGuard(to, from);
   });
 

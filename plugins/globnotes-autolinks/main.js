@@ -30,6 +30,10 @@ function anchorIndex(url) {
   return i === -1 ? url.length : i;
 }
 
+function escapeHtml(text) {
+  return text.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
+}
+
 export async function parseNode(node, ctx) {
   let out = node.content;
   let changed = false;
@@ -55,6 +59,15 @@ export async function parseNode(node, ctx) {
         hashIndex === -1 ? targetPart : targetPart.slice(0, hashIndex);
       const anchor =
         hashIndex === -1 ? null : targetPart.slice(hashIndex + 1);
+      if (!target && anchor) {
+        replacements.set(
+          m[0],
+          `<a href="#${slugifyHeading(anchor)}" data-heading-link="">${
+            escapeHtml(alias || targetPart)
+          }</a>`,
+        );
+        continue;
+      }
       let url = prefix + notePath(await ctx.resolvePath(target));
       if (anchor) url += "#" + slugifyHeading(anchor);
       // Obsidian resolution returns the target as-written when nothing
@@ -67,13 +80,10 @@ export async function parseNode(node, ctx) {
         resolved.replace(/^\//, "").replaceAll("%2F", "/"),
       )) && !paths.includes(decodeURIComponent(resolved.replace(/^\//, "")));
       if (unresolved || node.links) {
-        const esc = (s) =>
-          s.replaceAll("&", "&amp;").replaceAll('"', "&quot;")
-            .replaceAll("<", "&lt;");
         replacements.set(
           m[0],
-          `<a href="${esc(url)}"${unresolved ? ' class="unresolved"' : ""}>${
-            esc(alias || targetPart)
+          `<a href="${escapeHtml(url)}"${unresolved ? ' class="unresolved"' : ""}>${
+            escapeHtml(alias || targetPart)
           }</a>`,
         );
       } else {
@@ -91,16 +101,13 @@ export async function parseNode(node, ctx) {
 
   if (/(?:^|\s)#[a-zA-Z0-9_-]+(?=\s|$)/.test(out)) {
     const search = node.links?.search ?? `${await ctx.pathPrefix()}/_/search`;
-    const esc = (s) =>
-      s.replaceAll("&", "&amp;").replaceAll('"', "&quot;")
-        .replaceAll("<", "&lt;");
     out = out.replace(
       /(^|\s)(#[a-zA-Z0-9_-]+)(?=\s|$)/g,
       (m, pre, tag) => {
         changed = true;
         const url =
           `${search}${search.includes("?") ? "&" : "?"}term=${encodeURIComponent(tag)}&sortBy=path`;
-        return `${pre}<a href="${esc(url)}" class="tag-link">${esc(tag)}</a>`;
+        return `${pre}<a href="${escapeHtml(url)}" class="tag-link">${escapeHtml(tag)}</a>`;
       },
     );
   }

@@ -15,6 +15,14 @@ export function notePath(path, target = boundTarget?.()) {
   return "/" + encodeVaultPath(path);
 }
 
+/** Normalize the encoded route, leaving query and fragment intent intact. */
+export function normalizeNoteRoute(to) {
+  if (to.name !== "note") return;
+  const suffix = /(?:\.|%2[eE])(?:m|%6[dD])(?:d|%64)$/.exec(to.path);
+  if (!suffix) return;
+  return { path: to.path.slice(0, -suffix[0].length), query: to.query, hash: to.hash, replace: true };
+}
+
 /** Document URLs include the history base; router path strings must not. */
 export function appRelativePath(pathname, base) {
   const prefix = base.replace(/\/$/, "");

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { readPathPrefix } from "../pathPrefix.js";
+import { appRelativeUrl, readPathPrefix } from "../pathPrefix.js";
 import { createIdentityTokenStorage } from "../tokenStorage.js";
 import { identityTokenScope } from "../../shared/identity_token.ts";
 
@@ -22,6 +22,22 @@ function prefix(value) {
 }
 
 describe("shared path-prefix reader", () => {
+  it.each([
+    ["/notes/a%2Fb%252F%3F%23?x=%2F&x=2#source:L2", "/notes", "/a%2Fb%252F%3F%23?x=%2F&x=2#source:L2"],
+    ["/notes/work/Doc#h1", "/notes", "/work/Doc#h1"],
+    ["/notes/notes/A#edit", "/notes", "/notes/A#edit"],
+    ["/notes/A#edit", "/notes/", "/A#edit"],
+    ["/notes?x=1#view:L2", "/notes", "/?x=1#view:L2"],
+    ["/notes/A#edit", "", "/notes/A#edit"],
+    ["/notes-other/A#source", "/notes", null],
+    ["/notes%2FA#source", "/notes", null],
+    ["/A#source", "/notes", null],
+    ["http://other.home/notes/A#source", "/notes", null],
+    ["https://globnotes.home/notes/A#source", "/notes", null],
+    ["http://globnotes.home:8081/notes/A#source", "/notes", null],
+  ])("translates %s through prefix %s exactly once", (href, base, expected) => {
+    expect(appRelativeUrl(href, "http://globnotes.home/notes/A", base)).toBe(expected);
+  });
   it("defaults absent/empty metadata to the root prefix", () => {
     expect(readPathPrefix()).toBe(""); prefix(""); expect(readPathPrefix()).toBe("");
   });

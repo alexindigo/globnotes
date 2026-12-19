@@ -7,29 +7,35 @@
 // history; app fragments stay first-class router entries; cross-page links
 // are untouched.
 import { parseFragment } from "./fragment.js";
+import { appRelativeUrl, readPathPrefix } from "./pathPrefix.js";
 
-export function classifyAnchorClick(href, currentHref) {
+export function classifyAnchorClick(href, currentHref, isHeadingLink = false) {
   const url = new URL(href, currentHref);
   const current = new URL(currentHref);
-  if (url.pathname !== current.pathname || url.search !== current.search) {
+  if (url.origin !== current.origin || url.pathname !== current.pathname || url.search !== current.search) {
     return "cross-page";
   }
+  if (isHeadingLink) return "same-page-anchor";
   return parseFragment(url.hash).mode ? "app-fragment" : "same-page-anchor";
 }
 
 export async function handleAnchorClick(event) {
   const a = event.target.closest("a[href]");
   if (!a) return;
-  const cls = classifyAnchorClick(a.getAttribute("href"), location.href);
+  const href = a.getAttribute("href");
+  const currentHref = location.href;
+  const cls = classifyAnchorClick(href, currentHref, a.hasAttribute("data-heading-link"));
   if (cls === "cross-page") return;
+  const targetRoute = appRelativeUrl(href, currentHref, readPathPrefix());
+  if (targetRoute === null) return;
   event.preventDefault();
-  const url = new URL(a.getAttribute("href"), location.href);
   if (cls === "app-fragment") {
     // Keep router loading lazy: its view imports also consume this module.
     const { default: router } = await import("./router.js");
-    router.push(url.pathname + url.search + url.hash);
+    await router.push(targetRoute);
     return;
   }
+  const url = new URL(href, currentHref);
   const id = decodeURIComponent(url.hash.slice(1));
   const target = document.getElementById(id) ||
     document.querySelector(`a[name="${CSS.escape(id)}"]`);
