@@ -18,13 +18,13 @@ export default function (request: PathfinderRequest, context?: Context) {
   // the literal_error shape.
   const sortParam = request.query.get("sort") ?? "score";
   const orderParam = request.query.get("order") ?? "desc";
-  if (!["score", "path", "lastModified"].includes(sortParam)) {
+  if (!["score", "path", "lastModified", "title"].includes(sortParam)) {
     throw new HttpError(422, [{
       type: "literal_error",
       loc: ["query", "sort"],
-      msg: "Input should be 'score', 'path' or 'lastModified'",
+      msg: "Input should be 'score', 'path', 'lastModified' or 'title'",
       input: sortParam,
-      ctx: { expected: "'score', 'path' or 'lastModified'" },
+      ctx: { expected: "'score', 'path', 'lastModified' or 'title'" },
     }]);
   }
   if (!["asc", "desc"].includes(orderParam)) {
@@ -40,6 +40,7 @@ export default function (request: PathfinderRequest, context?: Context) {
   const sort = (sortParam === "lastModified" ? "last_modified" : sortParam) as
     | "score"
     | "path"
+    | "title"
     | "last_modified";
   const order = orderParam as "asc" | "desc";
   // The page window, cut by the index (the MCP search pages the same way).

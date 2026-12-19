@@ -22,6 +22,7 @@ Deno.test("index sync: one inventory, batched writes, and only changed notes are
   const previous = { ...state };
   const vault = await Deno.makeTempDir({ prefix: "globnotes-sync-scale-" });
   const work = indexWork();
+  let fixture: ReturnType<typeof setupState> | undefined;
   try {
     const filler = Array.from({ length: 300 }, (_, i) => `w${i % 97}`).join(
       " ",
@@ -34,7 +35,7 @@ Deno.test("index sync: one inventory, batched writes, and only changed notes are
         `# Note ${i}\n\nmarker${i} ${filler}\n`,
       );
     }
-    setupState(vault);
+    fixture = setupState(vault, null, {}, false);
     const settings = {
       ...testServices(testEnvironment({})).index,
       batchSize: BATCH_SIZE,
@@ -104,6 +105,7 @@ Deno.test("index sync: one inventory, batched writes, and only changed notes are
     });
     await t.step("unchanged restart after updates", unchanged);
   } finally {
+    await fixture?.close();
     work.close();
     restoreState(previous);
     await Deno.remove(vault, { recursive: true });

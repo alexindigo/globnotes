@@ -6,8 +6,11 @@ import { createSearchResults } from "../searchResults.js";
 import { apiErrorHandler, getNotes, rewriteRefs } from "../api.js";
 import { params, searchSortOptions as sorts } from "../constants.js";
 import { TOPICS } from "../bus/index.js";
+import { compareOrdinalText, compareSearchTitles } from "../searchOrder.js";
+import { titleOrderRows, titleOrderAscending } from "../../tests/helpers/search_order_fixture.ts";
 
-vi.mock("../api.js", () => ({
+vi.mock("../api.js", async original => ({
+  ...await original(),
   getNotes: vi.fn().mockResolvedValue([]), rewriteRefs: vi.fn(), apiErrorHandler: vi.fn(),
 }));
 
@@ -80,8 +83,9 @@ describe("search result policy", () => {
   it("builds direct and nested queries and derives sorted immediate subdirectories", async () => {
     const s = setup({ nested: false, input: { folder: "F" } });
     s.loadNotes.mockResolvedValueOnce([]).mockResolvedValueOnce([
-      { title: "F/z/deep/note" }, { title: "F/a/note" }, { title: "F/a/other" },
-      { title: "F/direct" }, { title: "Other/skip" },
+      { path: "F/z/deep/note", title: "No directories" }, { path: "F/a/note", title: "Invented/slash" },
+      { path: "F/a/other", title: "Other display" }, { path: "F/direct", title: "F/Phantom/note" },
+      { path: "Other/skip", title: "F/False/note" },
     ]);
     await s.controller.init();
     expect(s.loadNotes.mock.calls).toEqual([
@@ -94,7 +98,9 @@ describe("search result policy", () => {
 
   it("derives root folders and ignores direct notes", async () => {
     const s = setup({ nested: false });
-    s.loadNotes.mockResolvedValueOnce([]).mockResolvedValueOnce([{ title: "Root" }, { title: "Z/n" }, { title: "A/n" }]);
+    s.loadNotes.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      { path: "Root", title: "Phantom/n" }, { path: "Z/n", title: "Flat" }, { path: "A/n", title: "Invented/n" },
+    ]);
     await s.controller.init();
     expect(s.state().currentSubdirs).toEqual(["A", "Z"]);
   });
@@ -160,6 +166,25 @@ describe("search result policy", () => {
     expect(s.state().results.map(n => n.path)).toEqual(["A", "Z"]);
   });
 
+  it("preserves numeric route modes and sorts Title by scalar keys and path ties", async () => {
+    expect(sorts).toEqual({ score: 0, path: 1, lastModified: 2, title: 3 });
+    expect([...titleOrderRows].sort(compareSearchTitles).map(row => row.path)).toEqual(titleOrderAscending);
+    const s = setup({ input: { sortBy: sorts.title } });
+    s.loadNotes.mockResolvedValueOnce([...titleOrderRows]);
+    await s.controller.init();
+    expect(s.state().sortByName).toBe("Title");
+    expect(s.state().results.map(row => row.path)).toEqual(titleOrderAscending);
+    await s.controller.dispose();
+  });
+
+  it.each([
+    ["", "", 0], ["", "A", -1], ["A", "", 1],
+    ["A", "a", -1], ["a", "\u00e9", -1], ["\ue000", "\u{10000}", -1],
+    ["\u{10000}", "\ue000", 1], ["a", "aa", -1], ["same", "same", 0],
+  ])("compares ordinal scalars %s / %s", (left, right, sign) => {
+    expect(Math.sign(compareOrdinalText(left, right))).toBe(sign);
+  });
+
   it.each([
     [{ path: "F/n", pathHighlights: "<span>F/n</span>", title: "Label" }, "<span>F/n</span>"],
     [{ path: "F/n", title: "Label" }, "Label"],
@@ -185,7 +210,7 @@ describe("search result policy", () => {
     const s = setup({ input: { folder: "F" } });
     s.controller.menuItems.forEach(item => item.command());
     expect(s.navigate.mock.calls.map(([target]) => target)).toEqual(
-      [sorts.score, sorts.path, sorts.lastModified].map(sort => ({ name: "search", query: {
+      [sorts.score, sorts.path, sorts.title, sorts.lastModified].map(sort => ({ name: "search", query: {
         [params.searchTerm]: "word", [params.sortBy]: sort,
       } })),
     );
@@ -292,16 +317,16 @@ describe("search request ownership", () => {
   it("treats results and delayed subdirectory matches as one ticketed response", async () => {
     const oldDirs = deferred(); const s = setup({ nested: false, input: { folder: "F" } });
     s.loadNotes.mockResolvedValueOnce([{ path: "F/Old" }]).mockReturnValueOnce(oldDirs.promise)
-      .mockResolvedValueOnce([]).mockResolvedValueOnce([{ title: "F/New/n" }]);
+      .mockResolvedValueOnce([]).mockResolvedValueOnce([{ path: "F/New/n", title: "New" }]);
     const first = s.controller.init(); s.input.searchTerm = "new"; await s.controller.init();
-    oldDirs.resolve([{ title: "F/Old/n" }]); await first;
+    oldDirs.resolve([{ path: "F/Old/n", title: "Old" }]); await first;
     expect(s.state().results).toEqual([]); expect(s.state().currentSubdirs).toEqual(["F/New"]);
     expect(s.state().load.status).toBe("loaded");
   });
 
   it("retires a pending non-nested pair when toggled back to nested", async () => {
     const old = deferred(); const s = setup({ nested: false });
-    s.loadNotes.mockReturnValueOnce(old.promise).mockResolvedValueOnce([{ title: "Old/n" }])
+    s.loadNotes.mockReturnValueOnce(old.promise).mockResolvedValueOnce([{ path: "Old/n", title: "Old" }])
       .mockResolvedValueOnce([{ path: "New/n" }]);
     const first = s.controller.init(); await s.controller.toggleNested();
     old.resolve([{ path: "Old" }]); await first;
@@ -310,7 +335,7 @@ describe("search request ownership", () => {
 
   it("accepts the current result when its auxiliary lookup fails", async () => {
     const old = deferred(); const s = setup({ nested: false });
-    s.loadNotes.mockReturnValueOnce(old.promise).mockResolvedValueOnce([{ title: "Old/n" }])
+    s.loadNotes.mockReturnValueOnce(old.promise).mockResolvedValueOnce([{ path: "Old/n", title: "Old" }])
       .mockResolvedValueOnce([{ path: "New" }]).mockRejectedValueOnce(new Error("dirs"));
     const first = s.controller.init(); await s.controller.init(); old.resolve([]); await first;
     expect(s.state().results[0].path).toBe("New"); expect(s.state().currentSubdirs).toEqual([]);
@@ -318,8 +343,9 @@ describe("search request ownership", () => {
   });
 
   it.each(["success", "failure"])("retires pending %s on disposal without affecting a replacement owner", async outcome => {
-    const old = deferred(); const s = setup(); s.loadNotes.mockReturnValueOnce(old.promise);
-    const first = s.controller.init(); s.controller.dispose?.();
+    const old = deferred(), entered = deferred(); const s = setup();
+    s.loadNotes.mockImplementationOnce(() => { entered.resolve(); return old.promise; });
+    const first = s.controller.init(); await entered.promise; s.controller.dispose?.();
     const replacement = setup(); replacement.loadNotes.mockResolvedValue([{ path: "Replacement" }]);
     await replacement.controller.init();
     if (outcome === "success") old.resolve([{ path: "Old" }]); else old.reject(new Error("retired"));

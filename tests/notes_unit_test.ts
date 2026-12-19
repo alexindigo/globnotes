@@ -29,9 +29,10 @@ async function withState(
   let s: UnitState | undefined;
   try {
     s = setupState(vault);
+    await s.indexer.settle();
     await fn({ ...s, vault });
   } finally {
-    s?.hub.stop();
+    await s?.close();
     await Deno.remove(vault, { recursive: true });
   }
 }

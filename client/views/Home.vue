@@ -82,7 +82,7 @@ import Logo from "../components/Logo.vue";
 import { useGlobalStore } from "../globalStore.js";
 import { notePath, vaultPageTarget } from "../notePath.js";
 import { canCreateNote } from "../noteCreation.js";
-import { createQuickAccess, homeSearchTarget } from "../quickAccess.js";
+import { createIdentityQuickAccess, homeSearchTarget } from "../quickAccess.js";
 import SwitcherInput from "../components/SwitcherInput.vue";
 import { IDENTITY_APPLICATION } from "../identityApplication.js";
 import { logoVaultName } from "../vaultState.js";
@@ -95,13 +95,15 @@ const loadingIndicator = ref();
 const toast = useToast();
 const router = useRouter();
 const searchTerm = ref("");
-const quickAccess = createQuickAccess({ config: () => globalStore.config, getTarget: () => vaultTarget.value, toast });
+const quickAccess = createIdentityQuickAccess({ session: app?.session, config: () => globalStore.config,
+  getTarget: () => vaultTarget.value, toast });
 const state = computed(quickAccess.snapshot);
 const notes = computed(() => state.value.notes);
 const loaded = computed(() => state.value.loaded);
 
 watch(() => state.value.load, (load) => {
-  if (load.status === "loaded") loadingIndicator.value.setLoaded();
+  if (load.status === "loading") loadingIndicator.value?.setLoading();
+  else if (load.status === "loaded") loadingIndicator.value.setLoaded();
   else if (load.status === "failed") loadingIndicator.value.setFailed();
 });
 

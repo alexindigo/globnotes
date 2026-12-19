@@ -127,7 +127,7 @@
 
 <script setup>
 import { useToast } from "primevue/usetoast";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import Icon from "../components/Icon.vue";
@@ -142,7 +142,8 @@ import Tag from "../components/Tag.vue";
 import Toggle from "../components/Toggle.vue";
 import { basenameOf, notePath } from "../notePath.js";
 import SearchInput from "../partials/SearchInput.vue";
-import { createSearchResults } from "../searchResults.js";
+import { IDENTITY_APPLICATION } from "../identityApplication.js";
+import { createIdentitySearchResults } from "../searchResults.js";
 
 const props = defineProps({
   searchTerm: String,
@@ -158,7 +159,9 @@ const route = useRoute();
 const router = useRouter();
 const sortMenu = ref();
 const toast = useToast();
-const search = createSearchResults({
+const app = inject(IDENTITY_APPLICATION, null);
+const search = createIdentitySearchResults({
+  session: app?.session,
   query: () => props,
   rewriteFiles: route.query.rewriteFiles,
   navigate: target => router.push(target),
@@ -167,7 +170,7 @@ const search = createSearchResults({
 const state = computed(search.snapshot);
 
 watch(() => state.value.load, load => {
-  if (load.status === "loading") loadingIndicator.value.setLoading();
+  if (load.status === "loading") loadingIndicator.value?.setLoading();
   else if (load.status === "loaded") loadingIndicator.value.setLoaded();
   else loadingIndicator.value.setFailed(load.message, load.icon);
 }, { flush: "sync" });

@@ -53,7 +53,7 @@ export interface SearchResult {
  * this contract): the scope (folder, nested) and the window (offset, limit)
  * are applied in the query, so a page costs the same at any offset. */
 export interface SearchQuery {
-  sort?: "score" | "path" | "last_modified";
+  sort?: "score" | "path" | "last_modified" | "title";
   order?: "asc" | "desc";
   /** With folder (or at the root): also search subfolders. Default true. */
   nested?: boolean;

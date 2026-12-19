@@ -30,26 +30,44 @@ export function homeSearchTarget(input, target) {
   return term ? vaultPageTarget({ name: "search", query: { [params.searchTerm]: term } }, target) : null;
 }
 
-export function createQuickAccess({ config, getTarget, toast, loadNotes = getNotes, reportError = apiErrorHandler } = {}) {
+export function createIdentityQuickAccess({ session, ...adapters }) {
+  return createQuickAccess({
+    ...adapters,
+    ...(session && {
+      sessionKey: session.key,
+      canRead: () => session.key() != null && session.snapshot().capabilities?.canRead === true,
+    }),
+  });
+}
+
+export function createQuickAccess({ config, getTarget, toast, loadNotes = getNotes, reportError = apiErrorHandler,
+  sessionKey = () => identitySessionKey(config()), canRead = () => true } = {}) {
   const notes = ref([]);
   const loaded = ref(false);
   const load = ref({ status: "loading" });
   let disposed = false, ticket = 0;
+  let resultOwner = sessionKey();
+
+  function current(own, scope, vaultCurrent) {
+    return !disposed && own === ticket && scope === sessionKey() && canRead() && vaultCurrent();
+  }
 
   async function init() {
-    if (disposed) return;
+    if (disposed || !canRead()) return;
     const own = ++ticket;
+    const scope = sessionKey();
     const query = quickAccessQuery(config());
     if (!query) return;
-    const current = captureVaultResult();
+    const vaultCurrent = captureVaultResult();
     try {
       const rows = await loadNotes(...query);
-      if (disposed || own !== ticket || !current()) return;
+      if (!current(own, scope, vaultCurrent)) return;
+      resultOwner = scope;
       notes.value = rows;
       loaded.value = true;
       load.value = { status: "loaded" };
     } catch (error) {
-      if (disposed || own !== ticket || !current()) return;
+      if (!current(own, scope, vaultCurrent)) return;
       loaded.value = true;
       load.value = { status: "failed" };
       reportError(error, toast);
@@ -57,13 +75,19 @@ export function createQuickAccess({ config, getTarget, toast, loadNotes = getNot
   }
 
   function snapshot() {
-    return { notes: notes.value, loaded: loaded.value, load: load.value, moreTarget: quickAccessTarget(config(), getTarget?.()) };
+    const visible = !disposed && resultOwner === sessionKey() && canRead();
+    return { notes: visible ? notes.value : [], loaded: visible && loaded.value, load: load.value,
+      moreTarget: quickAccessTarget(config(), getTarget?.()) };
   }
 
   const release = subscribeVaultNotes(init);
-  const stop = watch(() => identitySessionKey(config()), () => {
+  function contextChanged() {
     ticket++; notes.value = []; loaded.value = false; load.value = { status: "loading" };
-    void init();
-  }, { flush: "sync" });
-  return { snapshot, init, dispose() { disposed = true; ticket++; release(); stop(); } };
+    if (!disposed && canRead()) void init();
+  }
+  function dispose() {
+    disposed = true; ticket++; release(); stopSession();
+  }
+  const stopSession = watch([sessionKey, canRead], contextChanged, { flush: "sync" });
+  return { snapshot, init, dispose };
 }

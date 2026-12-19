@@ -19,6 +19,7 @@ import {
   NoteExistsError,
   NoteNotFoundError,
   type NoteUpdate,
+  type SearchQuery,
   type SearchResult,
 } from "../server/notes/models.ts";
 import { logger } from "../server/logger.ts";
@@ -38,7 +39,7 @@ import {
   MIN_FIELD_CHARS,
   TRUNCATED,
 } from "../server/mcp/tools.ts";
-import type { McpVault, SearchSort } from "../server/mcp/vault.ts";
+import type { McpVault } from "../server/mcp/vault.ts";
 
 const URL_BASE = "http://notes.test/_/mcp";
 const LEASE: NoteMutationLease = Object.freeze({
@@ -46,15 +47,7 @@ const LEASE: NoteMutationLease = Object.freeze({
   assertCurrent: () => {},
 });
 
-interface SearchCall {
-  term: string;
-  sort?: SearchSort;
-  order?: string;
-  nested?: boolean;
-  folder?: string | undefined;
-  offset?: number;
-  limit?: number;
-}
+type SearchCall = SearchQuery & { term: string };
 
 /** An in-memory vault recording every call the tools make. */
 function fakeVault(seed: Record<string, string> = {}) {

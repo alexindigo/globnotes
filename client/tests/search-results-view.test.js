@@ -3,19 +3,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { createMemoryHistory, createRouter } from "vue-router";
 import SearchResults from "../views/SearchResults.vue";
-import { getNotes, rewriteRefs } from "../api.js";
+import { apiErrorHandler, getNotes, rewriteRefs } from "../api.js";
 import { includeNested } from "../searchPreferences.js";
 import { params, searchSortOptions } from "../constants.js";
 import { publish, TOPICS } from "../bus/index.js";
+import { IDENTITY_APPLICATION } from "../identityApplication.js";
+import { browseIdentity } from "./helpers/browse-identity.js";
+import { titleOrderRows, titleOrderAscending } from "../../tests/helpers/search_order_fixture.ts";
 
 const { toast } = vi.hoisted(() => ({ toast: { add: vi.fn() } }));
 vi.mock("primevue/usetoast", () => ({ useToast: () => toast }));
-vi.mock("../api.js", () => ({ getNotes: vi.fn(), rewriteRefs: vi.fn(), apiErrorHandler: vi.fn() }));
+vi.mock("../api.js", async original => ({
+  ...await original(), getNotes: vi.fn(), rewriteRefs: vi.fn(), apiErrorHandler: vi.fn(),
+}));
 vi.mock("../bus/index.js", async importOriginal => ({ ...await importOriginal(), publish: vi.fn() }));
 
 enableAutoUnmount(afterEach);
 
-async function render(props = {}, query = {}) {
+async function render(props = {}, query = {}, identity) {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: "/_/search", name: "search", component: { template: "<p>Search</p>" } },
     { path: "/:path(.*)", name: "note", component: { template: "<p>Note</p>" } },
@@ -23,6 +28,7 @@ async function render(props = {}, query = {}) {
   await router.push({ name: "search", query }); await router.isReady();
   const wrapper = mount(SearchResults, { props: { searchTerm: "word", ...props }, global: {
     plugins: [router],
+    ...(identity && { provide: { [IDENTITY_APPLICATION]: identity } }),
     stubs: {
       SearchInput: { props: ["initialSearchTerm"], template: '<input :value="initialSearchTerm">' },
       PrimeMenu: { props: ["model"], template: '<div><button v-for="item in model" @click="item.command()">{{item.label}}</button></div>' },
@@ -75,17 +81,31 @@ describe("SearchResults controller wiring", () => {
 
   it("wires nested toggle, folder/up targets and sort menu navigation", async () => {
     const { wrapper, router } = await render({ folder: "F/sub" });
-    getNotes.mockResolvedValueOnce([]).mockResolvedValueOnce([{ title: "F/sub/Child/n" }]);
+    getNotes.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      { path: "F/sub/Child/n", title: "Invented/slash" }, { path: "F/sub/direct", title: "F/sub/Phantom/n" },
+    ]);
     await wrapper.findComponent({ name: "Toggle" }).trigger("click"); await flushPromises();
     expect(localStorage.getItem("includeNested")).toBe("false");
     const child = wrapper.findAll("a").find(a => a.text() === "Child");
     expect(child).toBeDefined();
+    expect(wrapper.text()).not.toContain("Phantom");
+    expect(wrapper.text()).not.toContain("Invented");
     expect(router.resolve(child.attributes("href")).query).toMatchObject({ [params.folder]: "F/sub/Child", [params.searchTerm]: "word" });
     const up = wrapper.findAll("a").find(a => a.text() === "..");
     expect(router.resolve(up.attributes("href")).query[params.folder]).toBe("F");
-    const sort = wrapper.findAll("button").find(b => b.text() === "Sort By: Title");
+    const sort = wrapper.findAll("button").find(b => b.text() === "Sort By: Path");
     await sort.trigger("click"); await flushPromises();
     expect(router.currentRoute.value.query).toEqual({ [params.searchTerm]: "word", [params.sortBy]: String(searchSortOptions.path) });
+    await wrapper.findAll("button").find(b => b.text() === "Sort By: Title").trigger("click");
+    await flushPromises();
+    expect(router.currentRoute.value.query).toEqual({ [params.searchTerm]: "word", [params.sortBy]: String(searchSortOptions.title) });
+  });
+
+  it("renders Title order independently of path order", async () => {
+    getNotes.mockResolvedValue([...titleOrderRows]);
+    const { wrapper } = await render({ searchTerm: "*", sortBy: searchSortOptions.title });
+    const paths = wrapper.findAll("a").map(a => decodeURIComponent(a.attributes("href").slice(1)));
+    expect(paths.filter(path => titleOrderAscending.includes(path))).toEqual(titleOrderAscending);
   });
 
   it("forwards single and bulk reference actions and removes acknowledged banner rows", async () => {
@@ -131,5 +151,41 @@ describe("SearchResults controller wiring", () => {
     expect(rewriteRefs).toHaveBeenCalledTimes(3);
     expect(rewriteRefs.mock.lastCall).toEqual(["old/A", "new/A"]);
     expect(toast.add.mock.lastCall[0].summary).toBe("Fixed");
+  });
+
+  it.each(["success", "failure"])("withdraws mounted results and rewrite choices across a held %s", async outcome => {
+    const identity = browseIdentity();
+    let resolve, reject;
+    const held = new Promise((yes, no) => { resolve = yes; reject = no; });
+    try {
+      getNotes.mockResolvedValueOnce([{ path: "Private", title: "Private result" }]);
+      const files = [{ oldPath: "Old", newPath: "New" }];
+      const { wrapper } = await render({}, { rewriteFiles: JSON.stringify(files) }, identity);
+      expect(wrapper.find('a[href="/Private"]').exists()).toBe(true);
+      expect(wrapper.text()).toContain("Fix broken references");
+      getNotes.mockReturnValueOnce(held);
+      await wrapper.setProps({ searchTerm: "held" }); await flushPromises();
+      expect(getNotes).toHaveBeenCalledTimes(2);
+      expect(identity.retire()).toBe(true);
+      expect(identity.session.snapshot().capabilities.canRead).toBe(true);
+      await flushPromises();
+      expect(wrapper.find('a[href="/Private"]').exists()).toBe(false);
+      expect(wrapper.text()).not.toContain("Fix broken references");
+      getNotes.mockResolvedValue([{ path: "Renewed", title: "Renewed result" }]);
+      identity.renew(); await flushPromises();
+      expect(wrapper.find('a[href="/Renewed"]').exists()).toBe(true);
+      if (outcome === "success") resolve([{ path: "Late", title: "Late private result" }]);
+      else reject(new Error("retired query"));
+      await flushPromises();
+      expect(wrapper.find('a[href="/Late"]').exists()).toBe(false);
+      expect(wrapper.find('a[href="/Renewed"]').exists()).toBe(true);
+      expect(wrapper.text()).not.toContain("Fix broken references");
+      expect(rewriteRefs).not.toHaveBeenCalled();
+      expect(toast.add).not.toHaveBeenCalled();
+      expect(apiErrorHandler).not.toHaveBeenCalled();
+    } finally {
+      resolve([]);
+      await identity.close();
+    }
   });
 });

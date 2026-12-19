@@ -11,4 +11,5 @@ export const searchSortOptions = {
   score: 0,
   path: 1,
   lastModified: 2,
+  title: 3,
 };

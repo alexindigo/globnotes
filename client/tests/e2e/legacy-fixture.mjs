@@ -29,13 +29,13 @@ function scopedInitSource(source, vaultId) {
   })(localStorage, ${JSON.stringify(keys)});`;
 }
 
-export async function createFixture(name, directory, { empty = false } = {}) {
+export async function createFixture(name, directory, { empty = false, config = "" } = {}) {
   await Deno.mkdir(directory, { mode: 0o700 });
   const vault = directory + "/vault", state = directory + "/state/globnotes";
   await Deno.mkdir(vault); await Deno.mkdir(state, { recursive: true });
   const scenario = nativeAccountScenario();
   const fixtureInput = await nativeFixtureInput(scenario, { brand_name: "Native Test Notes" });
-  await Deno.writeTextFile(state + "/config.toml", '[brand]\nname="Native Test Notes"\n', { createNew: true });
+  await Deno.writeTextFile(state + "/config.toml", '[brand]\nname="Native Test Notes"\n' + config, { createNew: true });
   const image = await Deno.readFile(ROOT + "/client/assets/apple-touch-icon.png");
   const special = {
     "rendering/code-blocks": `# code-blocks\n\n\`\`\`python\n${CODE}\`\`\`\n`,

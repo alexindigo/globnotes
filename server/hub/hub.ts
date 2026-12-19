@@ -96,6 +96,7 @@ export class VaultHub {
     (hasFileEntries: boolean, structureChanged: boolean) => void
   >();
   readonly #conflictSubscribers = new Set<(revision: number) => void>();
+  readonly #scanSubscribers = new Set<() => void>();
   readonly #intervalMs: number;
   readonly #stateRoot: string;
   #timer?: ReturnType<typeof setInterval>;
@@ -189,6 +190,7 @@ export class VaultHub {
     this.#subscribers.clear();
     this.#namespaceSubscribers.clear();
     this.#conflictSubscribers.clear();
+    this.#scanSubscribers.clear();
     this.store.close();
   }
   #clearWatches(): void {
@@ -380,6 +382,7 @@ export class VaultHub {
         this.store.apply(mutations, "local", null),
         namespaceChanged,
       );
+      this.#publishScanCompleted();
       return stats;
     } finally {
       this.#scanning = false;
@@ -517,6 +520,22 @@ export class VaultHub {
     return () => {
       this.#subscribers.delete(callback);
     };
+  }
+  /** Successful inventory completion, including scans with no file changes. */
+  subscribeScanCompleted(callback: () => void): () => void {
+    this.#scanSubscribers.add(callback);
+    return () => {
+      this.#scanSubscribers.delete(callback);
+    };
+  }
+  #publishScanCompleted(): void {
+    for (const subscriber of this.#scanSubscribers) {
+      try {
+        subscriber();
+      } catch (error) {
+        logger.error(`Hub scan completion subscriber failed: ${error}`);
+      }
+    }
   }
   /** Value-free invalidation for file batches and observed directory/collision
    * changes. File subscriptions retain their nonempty-batch contract. */

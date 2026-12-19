@@ -14,7 +14,7 @@ import { testMetadata, testServices } from "./helpers/environment.ts";
  * doesn't depend on who runs the test (file modes don't bind root).
  */
 
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertStrictEquals } from "@std/assert";
 import { DatabaseSync } from "node:sqlite";
 import { logger } from "../server/logger.ts";
 import type { OperationFact } from "../server/plugins/contracts.ts";
@@ -28,8 +28,214 @@ import { state } from "../server/state.ts";
 import { observeDirectoryReads } from "./helpers/directory_names.ts";
 import { testEnvironment } from "./helpers/environment.ts";
 import { hubOperationsFixture } from "./helpers/hub_fixture.ts";
+import { heldOperation } from "./helpers/owned_operation.ts";
 import { awaitIndexReady, restoreState, setupState } from "./helpers/state.ts";
 import { bounded } from "./helpers/worker_liveness.ts";
+
+Deno.test("index sync: callers join the admitting pass and retirement fences later batches", async () => {
+  const f = await hubOperationsFixture();
+  let pace = () => Promise.resolve();
+  try {
+    for (const name of ["a", "b"]) {
+      Deno.writeTextFileSync(`${f.vault}/${name}.md`, `searchable #${name}`);
+    }
+    const indexer = (await f.scope.acquire(
+      () =>
+        new Fts5Indexer(f.config.statePath, {
+          ...testServices().index,
+          batchSize: 1,
+          batchDelayMs: 1,
+        }, {
+          pace: () => pace(),
+        }, { fs: f.hub.fs, syncCompleted() {} }),
+      (indexer) => indexer.close(),
+    )).value;
+    let active = true, joinedFenceCalls = 0;
+    let pass: ReturnType<Fts5Indexer["startBackgroundSync"]>;
+    await heldOperation({
+      label: "first index batch reached pacing",
+      progress: { kind: "controlled", clock: "manual" },
+      owner: () => indexer,
+      signal: f.scope.signal,
+    }, (hold) => {
+      pace = hold;
+      return pass = indexer.startBackgroundSync({ isActive: () => active });
+    }, async (operation) => {
+      await operation.reached();
+      assertStrictEquals(
+        indexer.startBackgroundSync({
+          force: true,
+          isActive() {
+            joinedFenceCalls++;
+            return true;
+          },
+        }),
+        pass,
+      );
+      assertEquals(indexer.search("*").map((row) => row.path), ["a"]);
+      active = false;
+      assertEquals(await operation.result(), {
+        completed: false,
+        failedPaths: [],
+        interrupted: true,
+      });
+      assertEquals(joinedFenceCalls, 0);
+      assertEquals(indexer.search("*").map((row) => row.path), ["a"]);
+      assertEquals(indexer.getTags(), ["a"]);
+    });
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test("index sync: failed prune retains its row and reports the failed path while other work commits", async () => {
+  const f = await hubOperationsFixture();
+  let database!: DatabaseSync;
+  try {
+    const indexer = (await f.scope.acquire(
+      () =>
+        new Fts5Indexer(f.config.statePath, testServices().index, {
+          openDatabase(filename) {
+            return database = new DatabaseSync(filename);
+          },
+        }, { fs: f.hub.fs, syncCompleted() {} }),
+      (indexer) => indexer.close(),
+    )).value;
+    for (const name of ["blocked", "removed"]) {
+      Deno.writeTextFileSync(`${f.vault}/${name}.md`, `${name} body #${name}`);
+      indexer.reindexNote(name);
+      Deno.removeSync(`${f.vault}/${name}.md`);
+    }
+    Deno.writeTextFileSync(`${f.vault}/added.md`, "added body #added");
+    database.exec(`CREATE TRIGGER reject_prune BEFORE DELETE ON notes_tags
+      WHEN OLD.filename = 'blocked.md'
+      BEGIN SELECT RAISE(ABORT, 'injected prune failure'); END`);
+    assertEquals(
+      await bounded(indexer.startBackgroundSync(), "prune failure"),
+      {
+        completed: false,
+        failedPaths: ["blocked"],
+        interrupted: false,
+      },
+    );
+    assertEquals(indexer.search("*").map((row) => row.path).sort(), [
+      "added",
+      "blocked",
+    ]);
+    assertEquals(indexer.getTags(), ["added", "blocked"]);
+    assertEquals(indexer.titlesFor(["blocked.md", "removed.md", "added.md"]), {
+      "blocked.md": "blocked",
+      "added.md": "added",
+    });
+    database.exec("DROP TRIGGER reject_prune");
+    assertEquals(await bounded(indexer.startBackgroundSync(), "prune retry"), {
+      completed: true,
+      failedPaths: [],
+      interrupted: false,
+    });
+    assertEquals(indexer.search("*").map((row) => row.path), ["added"]);
+    assertEquals(indexer.getTags(), ["added"]);
+    assertEquals(indexer.titlesFor(["blocked.md", "removed.md", "added.md"]), {
+      "added.md": "added",
+    });
+  } finally {
+    await f.close();
+  }
+});
+
+for (const phase of ["prune/update", "add-new"]) {
+  Deno.test(`index sync: ${phase} outer release failure reports rollback and a forced retry reads unchanged mtimes`, async () => {
+    const f = await hubOperationsFixture();
+    const failure = new Error(`injected ${phase} outer release failure`);
+    let armed = false, releases = 0;
+    const facts: OperationFact[] = [];
+    try {
+      const indexer = (await f.scope.acquire(
+        () =>
+          new Fts5Indexer(f.config.statePath, testServices().index, {
+            openDatabase(filename) {
+              const db = new DatabaseSync(filename);
+              const exec = db.exec.bind(db);
+              db.exec = function failOuterRelease(sql: string) {
+                if (armed && sql === "RELEASE index_write_0") {
+                  releases++;
+                  if (releases === (phase === "prune/update" ? 1 : 2)) {
+                    armed = false;
+                    throw failure;
+                  }
+                }
+                return exec(sql);
+              };
+              return db;
+            },
+          }, { fs: f.hub.fs, syncCompleted: (fact) => facts.push(fact) }),
+        (indexer) => indexer.close(),
+      )).value;
+      const pinned = 1_767_225_600;
+      for (const name of ["changed", "removed"]) {
+        Deno.writeTextFileSync(`${f.vault}/${name}.md`, `original #${name}`);
+        Deno.utimeSync(`${f.vault}/${name}.md`, pinned, pinned);
+        indexer.reindexNote(name);
+      }
+      Deno.writeTextFileSync(`${f.vault}/changed.md`, "replacement #fresh");
+      Deno.utimeSync(`${f.vault}/changed.md`, pinned, pinned);
+      Deno.removeSync(`${f.vault}/removed.md`);
+      Deno.writeTextFileSync(`${f.vault}/added.md`, "addition #added");
+      armed = true;
+      const result = await bounded(
+        indexer.startBackgroundSync({ force: true }),
+        `${phase} failure`,
+      );
+      assertEquals(result, {
+        completed: false,
+        failedPaths: [],
+        interrupted: false,
+        error: failure,
+      });
+      assertStrictEquals(result.error, failure);
+      assertEquals(releases, phase === "prune/update" ? 1 : 2);
+      assertEquals(facts, []);
+      assertEquals(
+        indexer.search("*").map((row) => row.path).sort(),
+        phase === "prune/update" ? ["changed", "removed"] : ["changed"],
+      );
+      assertEquals(
+        indexer.search("replacement").map((row) => row.path),
+        phase === "prune/update" ? [] : ["changed"],
+      );
+      assertEquals(
+        indexer.getTags(),
+        phase === "prune/update" ? ["changed", "removed"] : ["fresh"],
+      );
+      assertEquals(
+        await bounded(
+          indexer.startBackgroundSync({ force: true }),
+          "outer failure retry",
+        ),
+        {
+          completed: true,
+          failedPaths: [],
+          interrupted: false,
+        },
+      );
+      assertEquals(indexer.search("*").map((row) => row.path).sort(), [
+        "added",
+        "changed",
+      ]);
+      assertEquals(indexer.search("original"), []);
+      assertEquals(indexer.search("replacement").map((row) => row.path), [
+        "changed",
+      ]);
+      assertEquals(indexer.getTags(), ["added", "fresh"]);
+      assertEquals(
+        facts.map((fact) => [fact.action, fact.initial, fact.changedPaths]),
+        [["sync", true, ["added"]]],
+      );
+    } finally {
+      await f.close();
+    }
+  });
+}
 
 /** A reader that fails for one note, as an unreadable file would. */
 const failingFor = (name: string): Partial<IndexerAdapters> => ({
@@ -48,10 +254,11 @@ Deno.test("index sync: initial progress counts committed notes separately from f
   const original = { ...logger };
   const vault = await Deno.makeTempDir({ prefix: "globnotes-pass-progress-" });
   const errors: string[] = [], summaries: string[] = [];
+  let fixture: ReturnType<typeof setupState> | undefined;
   try {
     await Deno.writeTextFile(`${vault}/a.md`, "alpha");
     await Deno.writeTextFile(`${vault}/b.md`, "bravo");
-    setupState(vault);
+    fixture = setupState(vault, null, {}, false);
     const indexer = new Fts5Indexer(
       testMetadata(vault),
       testServices(testEnvironment({})).index,
@@ -61,8 +268,11 @@ Deno.test("index sync: initial progress counts committed notes separately from f
       error: (...args: unknown[]) => errors.push(args.map(String).join(" ")),
       info: (...args: unknown[]) => summaries.push(args.map(String).join(" ")),
     });
-    indexer.startBackgroundSync();
-    await awaitIndexReady(indexer);
+    assertEquals(await indexer.startBackgroundSync(), {
+      completed: false,
+      failedPaths: ["a"],
+      interrupted: false,
+    });
     assertEquals<Record<string, unknown>>(indexer.indexStatus, {
       syncing: false,
       initial: false,
@@ -78,6 +288,7 @@ Deno.test("index sync: initial progress counts committed notes separately from f
       summaries.join("\n"),
     );
   } finally {
+    await fixture?.close();
     Object.assign(logger, original);
     restoreState(previous);
     await Deno.remove(vault, { recursive: true });
@@ -89,13 +300,15 @@ Deno.test("index sync: a changed note that can't be read doesn't abort the pass"
   const original = { ...logger };
   const vault = await Deno.makeTempDir({ prefix: "globnotes-pass-" });
   const errors: string[] = [];
+  let fixture: ReturnType<typeof setupState> | undefined;
   try {
     for (
       const [name, text] of [["a", "alpha"], ["b", "bravo"], ["c", "charlie"]]
     ) {
       await Deno.writeTextFile(`${vault}/${name}.md`, `# ${name}\n\n${text}\n`);
     }
-    const { indexer } = setupState(vault);
+    fixture = setupState(vault, null, {}, false);
+    const { indexer } = fixture;
     indexer.startBackgroundSync();
     await awaitIndexReady(indexer);
     assertEquals(indexer.search("bravo").map((r) => r.path), ["b"]);
@@ -113,7 +326,8 @@ Deno.test("index sync: a changed note that can't be read doesn't abort the pass"
 
     // A restart: fresh server state on the same vault and index, with an
     // indexer whose reads of a.md fail.
-    setupState(vault);
+    await fixture.close();
+    fixture = setupState(vault, null, {}, false);
     // The standalone inventory is sorted, so d fails before e and f.
     const faults = new Set(["a.md", "d.md"]);
     const reads: [string, string][] = [];
@@ -145,7 +359,13 @@ Deno.test("index sync: a changed note that can't be read doesn't abort the pass"
     Object.assign(logger, {
       error: (...args: unknown[]) => errors.push(args.map(String).join(" ")),
     });
-    restarted.startBackgroundSync();
+    assertEquals(
+      await bounded(
+        restarted.startBackgroundSync(),
+        "index pass with failures",
+      ),
+      { completed: false, failedPaths: ["a", "d"], interrupted: false },
+    );
     await bounded(
       completed.promise,
       "index pass completion after read failures",
@@ -232,6 +452,7 @@ Deno.test("index sync: a changed note that can't be read doesn't abort the pass"
       ],
     );
   } finally {
+    await fixture?.close();
     Object.assign(logger, original);
     restoreState(previous);
     await Deno.remove(vault, { recursive: true });

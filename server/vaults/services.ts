@@ -14,7 +14,11 @@ import { VaultEffects } from "../hub/effects.ts";
 import { HubGate } from "../hub/gate.ts";
 import { VaultHub } from "../hub/hub.ts";
 import { ReservedRoots } from "../hub/reserved_roots.ts";
-import { subscribeExternalFacts, subscribeIndex } from "../hub/subscribers.ts";
+import {
+  type IndexSubscription,
+  subscribeExternalFacts,
+  subscribeIndex,
+} from "../hub/subscribers.ts";
 import { VaultFs, VaultRoot } from "../hub/vault_fs.ts";
 import { logger } from "../logger.ts";
 import { MetadataProjection } from "../metadata/projection.ts";
@@ -220,6 +224,7 @@ export function prepareVaultServices(config: GlobalConfig, options: {
       custody.defer(() => plugins.close());
       phase = "open";
       let reconciliation: Promise<void> | undefined;
+      let indexSubscription: IndexSubscription | undefined;
       let closing: Promise<void> | undefined;
 
       const reconcileOwners = function reconcileOwners() {
@@ -251,18 +256,17 @@ export function prepareVaultServices(config: GlobalConfig, options: {
         // Preserve the delivered initial scan and subscriber order.
         metadata.start();
         hub.start();
-        custody.defer(subscribeIndex(hub, indexer));
+        phase = "active";
+        indexSubscription = subscribeIndex(hub, indexer);
         custody.defer(subscribeExternalFacts(hub, policy));
         drivers.start();
         plugins.configureDrivers(drivers);
-        phase = "active";
         plugins.followCatalog();
         if (policy.operational()) {
           reconcileOwners().catch(() =>
             logger.error("plugin owner reconciliation failed")
           );
         }
-        indexer.startBackgroundSync();
       };
       const close = function close(): Promise<void> {
         if (closing) return closing;
@@ -273,6 +277,7 @@ export function prepareVaultServices(config: GlobalConfig, options: {
           () => retirement.retire(),
           () => hub.retireBackground(),
           () => indexer.retire(),
+          () => indexSubscription?.(),
           () => drivers.close(),
           () => policy.retire(),
           () => plugins.close(),

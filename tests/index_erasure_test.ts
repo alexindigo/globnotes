@@ -307,7 +307,7 @@ Deno.test("index erasure: the actual hub projection batches rename-away and dele
       },
     },
   );
-  subscribeIndex(f.hub, index);
+  f.scope.defer(subscribeIndex(f.hub, index));
   try {
     Deno.writeTextFileSync(
       `${f.vault}/renameduniquenamecanary.md`,

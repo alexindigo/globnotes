@@ -43,6 +43,44 @@ function fixture(
   };
 }
 
+Deno.test("hub scans: completion includes unchanged scans, follows projection and retires", () => {
+  const f = fixture();
+  const events: string[] = [];
+  try {
+    f.hub.subscribe(() => events.push("projection"));
+    const dispose = f.hub.subscribeScanCompleted(() => events.push("scan"));
+    Deno.writeTextFileSync(`${f.vault}/Note.md`, "note");
+    f.hub.scanNow();
+    f.hub.scanNow();
+    assertEquals(events, ["projection", "scan", "scan"]);
+    dispose();
+    f.hub.scanNow();
+    assertEquals(events, ["projection", "scan", "scan"]);
+  } finally {
+    f.close();
+  }
+});
+
+Deno.test("hub scans: failed inventory never publishes successful completion", () => {
+  const f = fixture();
+  const events: string[] = [];
+  const apply = f.hub.store.apply.bind(f.hub.store);
+  try {
+    f.hub.subscribeScanCompleted(() => events.push("scan"));
+    f.hub.store.apply = () => {
+      throw new Error("injected scan commit failure");
+    };
+    assertThrows(() => f.hub.scanNow(), Error, "injected scan commit failure");
+    assertEquals(events, []);
+    f.hub.store.apply = apply;
+    f.hub.scanNow();
+    assertEquals(events, ["scan"]);
+  } finally {
+    f.hub.store.apply = apply;
+    f.close();
+  }
+});
+
 /** Real chmod denial for ordinary users; privileged readers exercise the same
  * error boundary with a scoped fault, without skipping the contract assertions
  * or requiring the extra allow-sys permission that Deno.uid() needs. */

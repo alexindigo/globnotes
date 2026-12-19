@@ -74,6 +74,7 @@ export interface UnitState {
   hub: VaultHub;
   operations: NoteOperations;
   lifecycle: PluginLifecycle;
+  close(): Promise<void>;
   api: () => ReturnType<typeof fixtureApiOrigin>;
 }
 
@@ -81,6 +82,8 @@ export function setupState(
   vault: string,
   plugins: PluginManager | null = null,
   probes: ConstructorParameters<typeof FileSystemNotes>[1] = {},
+  /** Standalone FTS tests own their own pass and database. */
+  projectIndex = true,
 ): UnitState {
   const env = testEnvironment({
     GLOBNOTES_GLOBNOTES_PATH: vault,
@@ -98,7 +101,7 @@ export function setupState(
     testMetadata(config.statePath),
     testServices(env).hub,
   );
-  subscribeIndex(hub, indexer);
+  const subscription = projectIndex ? subscribeIndex(hub, indexer) : undefined;
   const lifecycle = fixtureLifecycle(config);
   const runtime = {
     limits: { preOperationMs: 5000 },
@@ -121,6 +124,11 @@ export function setupState(
     hub,
     operations,
     lifecycle,
+    async close() {
+      await subscription?.();
+      hub.stop();
+      await indexer.close();
+    },
     api: () => fixtureApiOrigin(lifecycle),
   };
 }

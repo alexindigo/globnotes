@@ -10,6 +10,9 @@ import { IDENTITY_APPLICATION } from "../identityApplication.js";
 import { bindVaultPaths } from "../notePath.js";
 import { createVaultState } from "../vaultState.js";
 import { accountProjection } from "./helpers/account-projection.js";
+import { browseIdentity } from "./helpers/browse-identity.js";
+import { apiErrorHandler, getNotes } from "../api.js";
+import { searchSortOptions } from "../constants.js";
 
 vi.mock("../api.js", async original => ({
   ...await original(),
@@ -132,6 +135,63 @@ describe("Home empty vault", () => {
       wrapper?.unmount();
       unbind();
       await vaults.dispose();
+    }
+  });
+
+  it("renders the Title window and forwards Show more's Title mode", async () => {
+    setActivePinia(createPinia());
+    useGlobalStore().config = {
+      ...accountProjection(), quickAccessLimit: 2, quickAccessTerm: "*", quickAccessSort: "title",
+    };
+    getNotes.mockClear().mockResolvedValueOnce([
+      { path: "Z", title: "A" }, { path: "M", title: "B" }, { path: "A", title: "C" },
+    ]);
+    const wrapper = mount(Home, { global: { plugins: [router] } });
+    try {
+      await flushPromises();
+      expect(getNotes).toHaveBeenCalledExactlyOnceWith("*", "title", "asc", 3);
+      expect(wrapper.findAll("a").map(a => a.attributes("href")))
+        .toEqual(["/Z", "/M", `/_/search?term=*&sortBy=${searchSortOptions.title}`]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each(["success", "failure"])("withdraws mounted Quick Access and fences held %s across renewal", async outcome => {
+    setActivePinia(createPinia());
+    const store = useGlobalStore();
+    store.config = { ...accountProjection(), quickAccessLimit: 4, quickAccessTerm: "*" };
+    const identity = browseIdentity();
+    let resolve, reject;
+    const held = new Promise((yes, no) => { resolve = yes; reject = no; });
+    getNotes.mockClear().mockResolvedValueOnce([{ path: "Private" }]);
+    apiErrorHandler.mockClear();
+    const wrapper = mount(Home, { global: { plugins: [router], provide: { [IDENTITY_APPLICATION]: identity } } });
+    try {
+      await flushPromises();
+      expect(wrapper.find('a[href="/Private"]').exists()).toBe(true);
+      getNotes.mockReturnValueOnce(held);
+      store.config.quickAccessLimit = 5; await flushPromises();
+      expect(getNotes).toHaveBeenCalledTimes(2);
+      expect(identity.retire()).toBe(true);
+      expect(identity.session.snapshot().capabilities.canRead).toBe(true);
+      await flushPromises();
+      expect(wrapper.find('a[href="/Private"]').exists()).toBe(false);
+      expect(wrapper.text()).not.toContain("No notes yet");
+      getNotes.mockResolvedValue([{ path: "Renewed" }]);
+      identity.renew(); await flushPromises();
+      expect(wrapper.find('a[href="/Renewed"]').exists()).toBe(true);
+      if (outcome === "success") resolve([{ path: "Late" }]);
+      else reject(new Error("retired read"));
+      await flushPromises();
+      expect(wrapper.find('a[href="/Late"]').exists()).toBe(false);
+      expect(wrapper.find('a[href="/Renewed"]').exists()).toBe(true);
+      expect(apiErrorHandler).not.toHaveBeenCalled();
+    } finally {
+      resolve([]);
+      wrapper.unmount();
+      await identity.close();
+      getNotes.mockReset().mockResolvedValue([]);
     }
   });
 });

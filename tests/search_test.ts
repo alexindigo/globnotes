@@ -7,6 +7,11 @@ import { publicScenario } from "./helpers/fixture_scenarios.ts";
 import { assert, assertEquals } from "@std/assert";
 import { bootServer } from "./helpers/boot.ts";
 import { done, pending, waitUntil } from "./helpers/wait.ts";
+import {
+  titleOrderAscending,
+  titleOrderDescending,
+  titleOrderRows,
+} from "./helpers/search_order_fixture.ts";
 
 /** Poll the index-status endpoint until the initial sync completes. */
 function awaitIndexReady(baseUrl: string): Promise<void> {
@@ -274,6 +279,57 @@ Deno.test("search: explicit sort orders", async () => {
       assertEquals(zero.status, 200, `${name}=0`);
       await zero.body?.cancel();
     }
+  } finally {
+    await server.close();
+    await Deno.remove(server.vault, { recursive: true });
+  }
+});
+
+Deno.test("search: title order is ordinal and applied before the HTTP page window", async () => {
+  const server = await bootServer({ fixtureScenario: publicScenario() });
+  try {
+    for (const row of titleOrderRows) {
+      const created = await api(server, "/_/api/notes", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          path: row.path,
+          content: row.title ? `# ${row.title}\n\ntitlemarker` : "titlemarker",
+        }),
+      });
+      assertEquals(created.status, 200);
+      await created.body?.cancel();
+    }
+    await awaitIndexReady(server.baseUrl);
+    for (const term of ["*", "titlemarker"]) {
+      for (
+        const [order, expected] of [["asc", titleOrderAscending], [
+          "desc",
+          titleOrderDescending,
+        ]] as const
+      ) {
+        const actual: string[] = [];
+        for (let offset = 0; offset <= expected.length; offset += 2) {
+          const response = await api(
+            server,
+            `/_/api/search?term=${term}&sort=title&order=${order}&limit=2&offset=${offset}`,
+          );
+          assertEquals(response.status, 200);
+          const rows: { path: string; score: number | null }[] = await response
+            .json();
+          assertEquals(
+            rows.map((row) => row.path),
+            expected.slice(offset, offset + 2),
+          );
+          assertEquals(rows.map((row) => row.score), rows.map(() => null));
+          actual.push(...rows.map((row) => row.path));
+        }
+        assertEquals(actual, expected);
+      }
+    }
+    const invalid = await api(server, "/_/api/search?sort=unknown");
+    assertEquals(invalid.status, 422);
+    assertEquals((await invalid.json()).detail[0].loc, ["query", "sort"]);
   } finally {
     await server.close();
     await Deno.remove(server.vault, { recursive: true });

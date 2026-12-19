@@ -83,7 +83,7 @@ Deno.test("config consumers: typed batch size and fractional pacing reach the FT
     for (const name of ["a", "b", "c"]) {
       Deno.writeTextFileSync(`${root}/${name}.md`, `# ${name}`);
     }
-    fixture = setupState(root);
+    fixture = setupState(root, null, {}, false);
     const paced: number[] = [];
     const index = new Fts5Indexer(
       testMetadata(`${root}/typed-index`),
@@ -108,7 +108,7 @@ Deno.test("config consumers: typed batch size and fractional pacing reach the FT
       "c.md": "c",
     });
   } finally {
-    fixture?.hub.stop();
+    await fixture?.close();
     restoreState(previous);
     Deno.removeSync(root, { recursive: true });
   }

@@ -64,8 +64,15 @@ describe("Home quick access", () => {
     expect(quickAccessTarget(config)).toEqual({ name: "search", query: { [params.searchTerm]: "#inbox", [params.sortBy]: searchSortOptions.lastModified } });
   });
 
+  it("maps Title to its own Show more mode in either vault layout", () => {
+    const title = { ...config, quickAccessSort: "title" };
+    expect(quickAccessTarget(title).query).toEqual({ term: "#inbox", sortBy: searchSortOptions.title });
+    expect(quickAccessTarget(title, { name: "work", layout: { mode: "named" } }).query)
+      .toEqual({ term: "#inbox", sortBy: searchSortOptions.title, vault: "work" });
+  });
+
   it("keeps an unknown sort unmapped in Show more", () => {
-    expect(quickAccessTarget({ ...config, quickAccessSort: "title" }).query[params.sortBy]).toBeUndefined();
+    expect(quickAccessTarget({ ...config, quickAccessSort: "unknown" }).query[params.sortBy]).toBeUndefined();
   });
 
   it("trims submitted search text and ignores empty searches", () => {

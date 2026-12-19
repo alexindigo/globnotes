@@ -91,6 +91,30 @@ detailed storage-effect journals are attached to lifecycle fact metadata instead
 Derived projections are isolated per entry: a failed index update or fact read
 is logged without dropping the remaining entries and their sync boundary.
 
+## Index recovery ownership
+
+Each vault's index subscription starts or joins initial indexing and owns
+outstanding recovery. Individual failures retain extensionless paths (both
+identities for a rename). An outer transaction failure retains a full
+reconciliation obligation because successful inner writes may have rolled back.
+
+Successful scanner and store cycles notify `subscribeScanCompleted()` after
+change projection, including cycles with no file changes. A scan admits one
+attempt; scans during an active attempt coalesce. Failures alone do not schedule
+retries. Path recovery uses the current `VaultFs` content namespace. Confirmed
+absence or exclusion removes rows and tags; a storage fault retains the path.
+Full recovery uses the current inventory and ignores indexed mtimes.
+
+FTS returns the admitting pass's promise, including completion, failed paths,
+interruption and any outer error. Joiners keep the admitting pass's options.
+Recovery clears only the generations it captured, and joining another pass
+cannot discharge a full obligation. Durable erasure retains its independent
+retry. Recovery emits no synthetic note-create facts.
+
+The vault stops the subscription and drains its outstanding work before
+closing the hub and index. The subscription's `settle()` joins admitted work
+without triggering a retry or certifying that outstanding obligations healed.
+
 ## Write gate
 
 `server/hub/gate.ts` is the only way globnotes changes the vault folder.

@@ -6,7 +6,11 @@ import * as path from "@std/path";
 import type { IndexSettings } from "../config/consumers.ts";
 import { serviceSettings } from "../config/consumers.ts";
 import { config } from "../config/loader.ts";
-import type { Indexer } from "@server/state.ts";
+import type {
+  Indexer,
+  IndexSyncOptions,
+  IndexSyncResult,
+} from "@server/state.ts";
 import { isReadableNotePath } from "@server/helpers.ts";
 import { logger } from "@server/logger.ts";
 import {
@@ -52,7 +56,7 @@ interface FtsRow {
   score: number | null;
   pathHighlights: string | null;
   contentHighlights: string | null;
-  /** Display title from notes_meta (join); falls back to basename. */
+  /** Display title from notes_meta (join); falls back to the note path. */
   title: string | null;
 }
 
@@ -90,7 +94,7 @@ export class Fts5Indexer implements Indexer {
   #erasurePending = false;
   #rebuilt: string | undefined;
   #rebuildBlocked = false;
-  #background?: Promise<void>;
+  #background?: Promise<IndexSyncResult>;
   #closing?: Promise<void>;
   #retired = false;
   #fs?: VaultFs;
@@ -536,13 +540,35 @@ export class Fts5Indexer implements Indexer {
   /** Kick off the batched full-index sync in the background
    * (Python: start_background_sync, daemon thread).
    * Two phases: prune/update (one transaction), then add-new (batched). */
-  startBackgroundSync(): void {
-    if (this.#retired || this.#status.syncing) return;
-    this.#background = this.#runBackgroundSync();
+  startBackgroundSync(
+    options: IndexSyncOptions = {},
+  ): Promise<IndexSyncResult> {
+    if (this.#background) return this.#background;
+    if (this.#retired) {
+      return Promise.resolve({
+        completed: false,
+        failedPaths: [],
+        interrupted: true,
+      });
+    }
+    // Install custody before running an inventory or any synchronous callbacks.
+    const running = Promise.withResolvers<IndexSyncResult>();
+    this.#background = running.promise;
+    void this.#runBackgroundSync(options).then(
+      (result) => {
+        this.#background = undefined;
+        running.resolve(result);
+      },
+      (error) => {
+        this.#background = undefined;
+        running.reject(error);
+      },
+    );
+    return running.promise;
   }
 
-  settle(): Promise<void> {
-    return this.#background ?? Promise.resolve();
+  async settle(): Promise<void> {
+    await this.#background;
   }
 
   retire(): void {
@@ -554,7 +580,19 @@ export class Fts5Indexer implements Indexer {
     return this.#closing ??= this.settle().finally(() => this.#db.close());
   }
 
-  async #runBackgroundSync(): Promise<void> {
+  async #runBackgroundSync(
+    options: IndexSyncOptions,
+  ): Promise<IndexSyncResult> {
+    const failedPaths = new Set<string>();
+    const result: IndexSyncResult = {
+      completed: false,
+      failedPaths: [],
+      interrupted: false,
+    };
+    function interrupted(retired: boolean): boolean {
+      result.interrupted = retired || options.isActive?.() === false;
+      return result.interrupted;
+    }
     this.#rebuildBlocked = false;
     this.#status = {
       syncing: true,
@@ -564,12 +602,15 @@ export class Fts5Indexer implements Indexer {
       failed: 0,
     };
     try {
+      if (interrupted(this.#retired)) return result;
       const inventory = this.#contentInventory();
       if (!inventory) {
-        logger.warning(
+        const error = new Error(
           "Background index sync skipped: vault content inventory is unavailable",
         );
-        return;
+        logger.warning(error.message);
+        result.error = error;
+        return result;
       }
       const { mtimes, unknown } = inventory;
       if (this.#rebuilt && unknown.length > 0) {
@@ -591,7 +632,7 @@ export class Fts5Indexer implements Indexer {
       this.#transaction(() => {
         for (const filename of indexed) {
           const mtime = mtimes.get(filename);
-          if (mtime === indexedMtimes.get(filename)) continue;
+          if (!options.force && mtime === indexedMtimes.get(filename)) continue;
           if (
             mtime === undefined &&
             unknown.some((scope) =>
@@ -607,7 +648,10 @@ export class Fts5Indexer implements Indexer {
               logger.info(`'${filename}' updated`);
             }
           });
-          if (!updated) this.#status.failed++;
+          if (!updated) {
+            this.#status.failed++;
+            failedPaths.add(this.#stripExt(filename));
+          }
         }
       }, "report");
 
@@ -620,7 +664,7 @@ export class Fts5Indexer implements Indexer {
       const batchDelay = this.#settings.batchDelayMs;
       const added: string[] = [];
       for (let i = 0; i < newFiles.length; i += batchSize) {
-        if (this.#retired) return;
+        if (interrupted(this.#retired)) return result;
         const batch = newFiles.slice(i, i + batchSize);
         const batchAdded: string[] = [];
         this.#transaction(() => {
@@ -629,6 +673,8 @@ export class Fts5Indexer implements Indexer {
               this.#perNote(filename, "add", () => this.#indexFile(filename))
             ) {
               batchAdded.push(filename);
+            } else {
+              failedPaths.add(this.#stripExt(filename));
             }
           }
         }, "report");
@@ -638,7 +684,7 @@ export class Fts5Indexer implements Indexer {
         this.#status.failed += batch.length - batchAdded.length;
         if (batchDelay > 0) await this.#adapters.pace(batchDelay);
       }
-      if (this.#retired) return;
+      if (interrupted(this.#retired)) return result;
       if (newFiles.length > 0) {
         logger.info(
           `Initial index sync complete (${this.#status.done} indexed, ${
@@ -659,12 +705,16 @@ export class Fts5Indexer implements Indexer {
         added.map((f) => this.#stripExt(f)),
         true,
       );
+      result.completed = failedPaths.size === 0 && unknown.length === 0;
     } catch (e) {
-      logger.error(`Background index sync failed: ${(e as Error).message}`);
+      result.error = e;
+      logger.error(`Background index sync failed: ${e}`);
     } finally {
+      result.failedPaths = [...failedPaths];
       this.#status.initial = true;
       this.#status.syncing = false;
     }
+    return result;
   }
 
   getTags(): string[] {
@@ -700,7 +750,7 @@ export class Fts5Indexer implements Indexer {
    * route and plugins. One page of searchPage, without its total. */
   search(
     term: string,
-    sort: "score" | "path" | "last_modified" = "score",
+    sort: NonNullable<SearchQuery["sort"]> = "score",
     order: "asc" | "desc" = "desc",
     limit?: number,
     nested = true,
@@ -806,7 +856,7 @@ export class Fts5Indexer implements Indexer {
    * and snippets are computed afterwards for these rows only. */
   #pageRows(
     matchQuery: string | null,
-    sort: "score" | "path" | "last_modified",
+    sort: NonNullable<SearchQuery["sort"]>,
     order: "asc" | "desc",
     scope: { sql: string; args: string[] },
     offset: number,
@@ -835,7 +885,13 @@ export class Fts5Indexer implements Indexer {
     // Index insertion order (rowid) breaks ties, so pages of one order
     // never overlap or skip. Match-all + relevance sort is that order
     // alone (== Whoosh docnum order).
-    if (sort === "path" || sort === "last_modified") {
+    if (sort === "title") {
+      // As in compareSearchTitles, the path is both the fallback and tie-break.
+      sql +=
+        ` ORDER BY COALESCE(NULLIF(meta.display_title, ''), notes_fts.title) COLLATE BINARY ${
+          order === "desc" ? "DESC" : "ASC"
+        }, notes_fts.title COLLATE BINARY ASC,`;
+    } else if (sort === "path" || sort === "last_modified") {
       sql += ` ORDER BY ${sort} ${order === "desc" ? "DESC" : "ASC"},`;
     } else if (matchQuery !== null) {
       // FTS5 bm25: lower is better. Python's score DESC (best first) maps
@@ -950,7 +1006,7 @@ export class Fts5Indexer implements Indexer {
       const path = row.filename.slice(0, -MARKDOWN_EXT.length);
       return {
         path,
-        title: row.title ?? path.split("/").pop() ?? path,
+        title: row.title || path,
         lastModified: row.lastModified,
         score: row.score,
         pathHighlights: row.pathHighlights?.includes(MARK_OPEN)

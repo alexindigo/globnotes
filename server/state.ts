@@ -29,6 +29,23 @@ import type { VaultHub } from "./hub/hub.ts";
 import type { DriverSupervisor } from "./hub/drivers/supervisor.ts";
 import type { MetadataProjection } from "./metadata/projection.ts";
 
+export interface IndexSyncOptions {
+  /** Ignore an unchanged mtime after a rolled-back projection. */
+  force?: boolean;
+  /** Retirement fence supplied by the admitting owner, not by joiners. */
+  isActive?: () => boolean;
+}
+
+export interface IndexSyncResult {
+  /** Projection succeeded; durable erasure may still need an independent retry. */
+  completed: boolean;
+  /** Extensionless identities whose individual projection failed. */
+  failedPaths: string[];
+  interrupted: boolean;
+  /** Inventory, outer transaction, or publication failure. */
+  error?: unknown;
+}
+
 /** Implemented by the FTS5 commit; unset until then (storage still works,
  * index hooks are simply skipped). */
 export interface Indexer {
@@ -70,7 +87,7 @@ export interface Indexer {
     /** Failed initial additions, never counted in done. */
     failed?: number;
   };
-  startBackgroundSync(): void;
+  startBackgroundSync(options?: IndexSyncOptions): Promise<IndexSyncResult>;
 }
 
 export interface ServerState {

@@ -22,6 +22,11 @@ import { Fts5Indexer } from "../server/search/fts5.ts";
 import { initState, state } from "../server/state.ts";
 import { testEnvironment } from "./helpers/environment.ts";
 import { awaitIndexReady, restoreState } from "./helpers/state.ts";
+import {
+  titleOrderAscending,
+  titleOrderDescending,
+  titleOrderRows,
+} from "./helpers/search_order_fixture.ts";
 
 /** Rows each SQL statement returned to JavaScript, by statement text. */
 type RowLog = Map<string, number>;
@@ -87,7 +92,13 @@ function countingDatabase(
 async function indexedVault(
   write: (vault: string) => Promise<void>,
 ): Promise<
-  { vault: string; indexer: Fts5Indexer; rows: RowLog; params: ParamPeak }
+  {
+    vault: string;
+    indexer: Fts5Indexer;
+    rows: RowLog;
+    params: ParamPeak;
+    database: DatabaseSync;
+  }
 > {
   const vault = await Deno.makeTempDir({ prefix: "globnotes-paging-" });
   await write(vault);
@@ -99,11 +110,12 @@ async function indexedVault(
   });
   const rows: RowLog = new Map();
   const params: ParamPeak = { peak: 0 };
+  let database!: DatabaseSync;
   const indexer = new Fts5Indexer(
     testMetadata(path.join(vault, ".globnotes")),
     testServices(env).index,
     {
-      openDatabase: (file) => countingDatabase(file, rows, params),
+      openDatabase: (file) => database = countingDatabase(file, rows, params),
     },
   );
   initState(
@@ -116,7 +128,7 @@ async function indexedVault(
   );
   indexer.startBackgroundSync();
   await awaitIndexReady(indexer);
-  return { vault, indexer, rows, params };
+  return { vault, indexer, rows, params, database };
 }
 
 /** Rows all statements of one call returned. The index follows the hub's
@@ -161,7 +173,7 @@ Deno.test("search paging: pages are windows of one list, with exact totals", asy
   try {
     const queries: [string, SearchQuery][] = [];
     for (const term of ["*", "garden", "shared garden", "#t2"]) {
-      for (const sort of ["score", "path", "last_modified"] as const) {
+      for (const sort of ["score", "path", "last_modified", "title"] as const) {
         for (const order of ["asc", "desc"] as const) {
           queries.push([term, { sort, order }]);
         }
@@ -286,6 +298,89 @@ Deno.test("search paging: pages are windows of one list, with exact totals", asy
   }
 });
 
+Deno.test("search paging: title keys and path ties use BINARY order before LIMIT", async () => {
+  const previous = { ...state };
+  const { vault, indexer, rows, database } = await indexedVault(
+    async (vault) => {
+      for (const row of titleOrderRows) {
+        await writeNote(
+          vault,
+          row.path,
+          row.title ? `# ${row.title}\n\ntitlemarker` : "titlemarker",
+        );
+      }
+      await writeNote(vault, "D/missing", "# Removed metadata\n\ntitlemarker");
+      await writeNote(vault, "E/empty", "# Empty metadata\n\ntitlemarker");
+    },
+  );
+  try {
+    for (const filename of ["C-missing.md", "D/missing.md"]) {
+      database.prepare("DELETE FROM notes_meta WHERE filename = ?").run(
+        filename,
+      );
+    }
+    for (const filename of ["B-empty.md", "E/empty.md"]) {
+      database.prepare(
+        "UPDATE notes_meta SET display_title = '' WHERE filename = ?",
+      ).run(filename);
+    }
+    const ascending = [
+      ...titleOrderAscending.slice(0, 3),
+      "D/missing",
+      "E/empty",
+      ...titleOrderAscending.slice(3),
+    ];
+    const descending = [
+      ...titleOrderDescending.slice(0, -3),
+      "E/empty",
+      "D/missing",
+      ...titleOrderDescending.slice(-3),
+    ];
+    for (const term of ["*", "titlemarker"]) {
+      for (
+        const [order, expected] of [["asc", ascending], [
+          "desc",
+          descending,
+        ]] as const
+      ) {
+        const actual: string[] = [];
+        for (let offset = 0; offset <= expected.length; offset += 2) {
+          const read = rowsOf(rows, () => {
+            const page = indexer.searchPage(term, {
+              sort: "title",
+              order,
+              offset,
+              limit: 2,
+            });
+            assertEquals(page.total, expected.length);
+            assertEquals(
+              page.results.map((row) => row.path),
+              expected.slice(offset, offset + 2),
+            );
+            for (
+              const row of page.results.filter((row) =>
+                ["D/missing", "E/empty"].includes(row.path)
+              )
+            ) {
+              assertEquals(row.title, row.path);
+            }
+            actual.push(...page.results.map((row) => row.path));
+          });
+          assert(
+            read <= 6,
+            `only the page and its count/highlights may materialize: ${read}`,
+          );
+        }
+        assertEquals(actual, expected);
+      }
+    }
+  } finally {
+    await indexer.close();
+    restoreState(previous);
+    await Deno.remove(vault, { recursive: true });
+  }
+});
+
 const SCALE = 10_000;
 
 Deno.test("search paging: a deep page over 10,000 notes reads only its window", async (t) => {
@@ -308,6 +403,7 @@ Deno.test("search paging: a deep page over 10,000 notes reads only its window", 
     for (
       const [term, query] of [
         ["*", { sort: "path" }],
+        ["*", { sort: "title", order: "asc" }],
         ["*", { sort: "score" }],
         ["marker", { sort: "score" }],
         ["marker", { sort: "last_modified", order: "asc" }],

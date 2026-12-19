@@ -181,7 +181,6 @@ export async function bundle(opts: {
         testServices(env).hub,
       ), (hub) => hub.stop())).value;
     hub.scanNow(); // Initial inventory precedes subscriber admission, as at boot.
-    scope.defer(subscribeIndex(hub, indexer));
     const manager = (await scope.acquire(() =>
       createPluginManager(
         fixture.vault,
@@ -202,7 +201,6 @@ export async function bundle(opts: {
     const lifecycle = fixtureLifecycle(config);
     scope.onCancel(() => manager.runtime?.suspend());
     scope.defer(() => manager.runtime?.close());
-    scope.defer(subscribeExternalFacts(hub, lifecycle));
     const operations = new NoteOperations({
       notes,
       files,
@@ -227,8 +225,10 @@ export async function bundle(opts: {
         action: fact.action,
       });
     });
+    let syncDelivery = Promise.resolve();
     lifecycle.onSync((fact) => {
-      manager.syncAll(fact).catch(() => undefined);
+      syncDelivery = manager.syncAll(fact);
+      syncDelivery.catch(() => undefined);
     });
     const rpc = servicePluginRpc({
       vaultPath: fixture.vault,
@@ -261,6 +261,11 @@ export async function bundle(opts: {
           })
         : rpc,
     }, opts.limits);
+    const indexSubscription = subscribeIndex(hub, indexer);
+    scope.defer(indexSubscription);
+    scope.defer(subscribeExternalFacts(hub, lifecycle));
+    await indexSubscription.settle();
+    await syncDelivery;
     await runtime.reconcile();
     if (opts.recorder !== false) await pluginSettled(runtime, "recorder");
     return {
