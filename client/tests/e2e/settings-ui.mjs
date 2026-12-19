@@ -90,6 +90,11 @@ async function edit(marker) {
   await session.poll("!!document.querySelector('.cm-content[contenteditable=true]')");
   await session.click(".cm-content"); await session.type(marker + "\n");
   await session.poll(`document.querySelector('.cm-content')?.textContent.includes(${JSON.stringify(marker)})`);
+  // The dirty buffer renders before the debounced caret fragment is published.
+  await session.poll(`(() => {
+    const line = document.querySelector('.cm-activeLineGutter')?.textContent.trim();
+    return Number(line) > 1 && location.hash === '#source:L' + line;
+  })()`);
   await session.evaluate("window.__gpsEditor = document.querySelector('.cm-content'); window.__gpsToken = sessionStorage.getItem('globnotes:session:root'); true");
 }
 async function settings(page) {
