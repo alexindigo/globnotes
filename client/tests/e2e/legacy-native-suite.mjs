@@ -14,6 +14,7 @@ export const SELECTION = [
   ["quick-switcher"], ["test-quality-geometry"],
   ["native-ownership-control"], ["native-actions-control"], ["button-icons"], ["save-preview"],
   ["identity-session-native"], ["identity-account-native"], ["identity-access-native"],
+  ["vault-creation-native"], ["multi-vault-native"],
   ["line-wrap"], ["ctrl-f-search"], ["anchor-history"], ["setup-wizard"], ["setup-totp-desktop"], ["layered-config-native"],
   ["autosave-timer"], ["hub-safe-saves-native"], ["hub-writers-gate-native"], ["html-safety"], ["background-connections-native"], ["reauthentication-native"], ["account-reload-native"],
   ["conflict-inbox-native"], ["conflict-inbox-native", "narrow-status"], ["conflict-resolution-native"], ["conflict-review-native"],
@@ -117,6 +118,9 @@ export const CASE_DURATION_MS = {
   "identity-session-native": 53661,
   "identity-account-native": 42178,
   "identity-access-native": 25722,
+  // Step 9 capped Ark Podman run, concurrency 2, from successful child exits.
+  "vault-creation-native": 18999,
+  "multi-vault-native": 27847,
   "layered-config-native": 25113,
   "tour-chain": 45776,
   "test-vault": 43354,
