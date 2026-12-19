@@ -1,5 +1,15 @@
 import { conflictCase, assert, until } from "./conflict-native-fixture.mjs";
 import { nativeAccountScenario } from "./config-fixture.mjs";
+import { runIdentityCase } from "./identity-fixture.mjs";
+import { conflictDraftOwnership } from "../helpers/native-ownership-consumers.mjs";
+
+await runIdentityCase("conflict-draft-ownership", Deno.env.has("GLOBNOTES_E2E_ARTIFACTS")
+  ? ["--artifacts", `${Deno.env.get("GLOBNOTES_E2E_ARTIFACTS")}/conflict-draft-ownership`] : Deno.args, async ({ fixture, outcomes }) => {
+  await fixture("remembered-aba", { authenticated: false, everybody: "none",
+    peers: [{ login: "bob", password: "bob-password", level: "admin" }] }, async f => {
+    outcomes.push(await conflictDraftOwnership(f));
+  });
+});
 
 await conflictCase("conflict-review-native", async f => {
   const s = f.session;

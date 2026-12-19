@@ -201,6 +201,25 @@ describe("real App/Note session integration", () => {
     expect(hasUnsavedWork()).toBe(true);
   });
 
+  it("opens the source editor on the same public note after signing in", async () => {
+    await mountApp({ projection: guestView(), webHistory: true });
+    try {
+      const guestVault = app.captureVault();
+      const account = accountProjection();
+      getConfig.mockImplementation(async () => getStoredToken() === accountToken ? account : guestView());
+      const signedIn = await bounded(app.session.signIn(accountToken, { login: account.principal.login }), "public note sign-in");
+      expect(signedIn?.current()).toBe(true);
+      await flushPromises();
+      expect([location.pathname, location.hash, guestVault.current()]).toEqual(["/NoteA", "", true]);
+
+      visibleButton("Edit").click();
+      await flushPromises();
+      expect([location.pathname, location.hash, guestVault.current(), visibleButton("Edit").getAttribute("aria-checked"),
+        visibleButton("Source")?.textContent.trim() ?? null, document.querySelector(".cm-content")?.textContent ?? null])
+        .toEqual(["/NoteA", "#source", false, "true", "Source", "Seed"]);
+    } finally { state.router.options.history.destroy(); }
+  });
+
   it("a retained resumed draft is dirty before the display debounce", async () => {
     const projection = accountProjection();
     localStorage.setItem(scopedDraftKey(projection, "NoteA"), JSON.stringify({ value: "resumed draft\n", order: 0 }));

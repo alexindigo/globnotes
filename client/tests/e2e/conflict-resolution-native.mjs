@@ -1,5 +1,14 @@
 import { conflictCase, assert, until } from "./conflict-native-fixture.mjs";
 import { assertEquals } from "@std/assert";
+import { runIdentityCase } from "./identity-fixture.mjs";
+import { conflictRefusal } from "../helpers/native-ownership-consumers.mjs";
+
+await runIdentityCase("conflict-real-refusal", Deno.env.has("GLOBNOTES_E2E_ARTIFACTS")
+  ? ["--artifacts", `${Deno.env.get("GLOBNOTES_E2E_ARTIFACTS")}/conflict-real-refusal`] : Deno.args, async ({ fixture, outcomes }) => {
+  await fixture("password-revocation", { everybody: "none" }, async f => {
+    outcomes.push(await conflictRefusal(f));
+  });
+});
 
 // A real stream can replay the fixture's file changes after its comparison is
 // already visible. Complete that reread across native geometry sampling: source

@@ -26,7 +26,7 @@
         <section v-if="comparison.merge" class="conflicts-page__merge" aria-labelledby="merge-label">
           <label id="merge-label" for="conflict-merge">Manual merge</label>
           <p v-if="comparison.pair && comparison.status === 'open'">Save at <span :title="comparison.pair.original.path">{{ comparison.pair.original.path }}</span>; remove <span :title="comparison.pair.copy.path">{{ comparison.pair.copy.path }}</span>.</p>
-          <textarea id="conflict-merge" :value="comparison.draft" :readonly="comparison.busy || comparison.authenticationRequired || comparison.status !== 'open'" spellcheck="false" @input="controller.setDraft($event.target.value)" />
+          <textarea id="conflict-merge" :value="comparison.draft" :readonly="!comparison.canEditDraft" spellcheck="false" @input="controller.setDraft($event.target.value)" />
         </section>
         <div v-if="comparison.status === 'open' || comparison.merge" class="conflicts-page__actions" aria-label="Conflict actions">
           <template v-if="comparison.canKeep">
@@ -42,7 +42,12 @@
         </div>
       </div>
       <ConfirmModal v-if="comparison.confirmation" :model-value="true" title="Resolve conflict" :message="comparison.confirmation.message" :confirm-button-text="comparison.confirmation.label" confirm-button-style="danger" action-layout="grouped" @confirm="controller.confirmResolution(comparison.confirmation.identity)" @cancel="controller.cancelConfirmation" />
-      <ConfirmModal v-if="comparison.decision" :model-value="true" title="Merge draft" :message="comparison.decision.message" :confirm-button-text="comparison.decision.canSave ? 'Save merge' : 'Discard draft'" :reject-button-text="comparison.decision.canSave ? 'Discard draft' : undefined" action-layout="grouped" @confirm="controller.onDecision(comparison.decision.canSave ? 'save' : 'discard')" @reject="controller.onDecision('discard')" @cancel="controller.onDecision('cancel')" />
+      <ConfirmModal v-if="comparison.decision" :model-value="true" title="Merge draft" :message="comparison.decision.message"
+        :confirm-button-text="comparison.decision.saveOffered ? 'Save merge' : comparison.decision.discardLabel"
+        :confirm-disabled="comparison.decision.saveOffered && !comparison.decision.canSave" hide-unavailable
+        :reject-button-text="comparison.decision.saveOffered ? comparison.decision.discardLabel : undefined"
+        action-layout="grouped" @confirm="controller.onDecision(comparison.decision.saveOffered ? 'save' : 'discard')"
+        @reject="controller.onDecision('discard')" @cancel="controller.onDecision('cancel')" />
     </template>
     <template v-else>
       <header class="mb-5 flex items-baseline gap-3">
@@ -72,17 +77,16 @@
 import { inject, onBeforeUnmount, onMounted, watch } from "vue";
 import { RouterLink, onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from "vue-router";
 import { CONFLICT_INBOX } from "../conflictInbox.js";
-import { createConflictResolutionController } from "../conflictResolutionController.js";
+import { createIdentityConflictResolutionController } from "../conflictResolutionController.js";
+import { IDENTITY_APPLICATION } from "../identityApplication.js";
 import { conflictsTarget } from "../conflictNavigation.js";
 import ConflictComparison from "../components/ConflictComparison.vue";
 import ConfirmModal from "../components/ConfirmModal.vue";
-import { useGlobalStore } from "../globalStore.js";
 const props = defineProps({ id: String });
 const inbox = inject(CONFLICT_INBOX);
 const router = useRouter();
-const globalStore = useGlobalStore();
-const controller = createConflictResolutionController({ inbox, navigate: target => router.push(target),
-  getContext: () => ({ writable: globalStore.config.capabilities?.canEdit === true }) });
+const application = inject(IDENTITY_APPLICATION);
+const controller = createIdentityConflictResolutionController({ session: application.session, inbox, navigate: target => router.push(target) });
 const comparison = controller.state, list = inbox.state;
 watch(() => props.id, controller.select);
 watch(() => list.generation, () => { controller.contextChanged(); controller.select(list.available ? props.id : null); });

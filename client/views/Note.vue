@@ -41,11 +41,9 @@
     confirmButtonStyle="cta"
     rejectButtonText="Delete Draft"
     rejectButtonStyle="danger"
-    @confirm="setEditMode()"
-    @reject="
-      clearDraft();
-      setEditMode();
-    "
+    @confirm="controller.resumeDraft"
+    @reject="controller.discardRecoveredDraft"
+    @cancel="controller.cancelDraftRecovery"
   />
 
   <LoadingIndicator ref="loadingIndicator" class="flex h-full flex-col">
@@ -312,9 +310,9 @@ const {
   vaultNotice, conflictOriginal, viewerRevision,
 } = toRefs(controller.state);
 const {
-  toggleEditModeHandler, setEditorMode, onEditorInput, onSourceSelection, setEditMode,
+  toggleEditModeHandler, setEditorMode, onEditorInput, onSourceSelection,
   syncTitle, onTitleInput, deleteHandler, deleteConfirmedHandler, saveHandler, onSaveChoice,
-  clearDraft, createFromWikilink, addImageBlobHook,
+  createFromWikilink, addImageBlobHook,
 } = controller;
 const editBasename = computed({ get: () => controller.state.editBasename, set: controller.setBasename });
 const editFolder = computed({ get: () => controller.state.editFolder, set: controller.setFolder });

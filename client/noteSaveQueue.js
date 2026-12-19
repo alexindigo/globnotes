@@ -3,6 +3,10 @@ import { createSessionContext } from "./sessionContext.js";
 // Pure per-edit-session FIFO. Transport and every application effect are injected.
 export const NOTE_SAVE_OBSERVATION_MS = 60_000;
 
+export function isCredentialsRefused(error) {
+  return error?.response?.status === 401 && error.response.data?.code === "credentials_refused";
+}
+
 export function classifyNoteSaveFailure(error, phase) {
   if (phase === "sending" && error?.clientScopeRetired === true) return "known-unsent";
   if (phase === "preparing") return error?.cancelled ? "cancelled-unsent" : "known-unsent";
@@ -67,8 +71,8 @@ export function createNoteSaveQueue(adapters) {
     failureSerial++;
     // Preparation has not dispatched a write, regardless of the 401's body.
     // Once sent, only the inspected middleware rejection proves safe retry.
-    const authenticationRequired = !job.timedOut && error?.response?.status === 401 &&
-      (phase === "preparing" || (phase === "sending" && error.response.data?.code === "credentials_refused"));
+    const authenticationRequired = !job.timedOut &&
+      (phase === "preparing" && error?.response?.status === 401 || phase === "sending" && isCredentialsRefused(error));
     failure = { submissionId: job.snapshot.submissionId, certainty, phase, message: error?.message ?? String(error), serial: failureSerial, authenticationRequired };
     job.outcome = Object.freeze(committedResult
       ? { status: "acknowledged", result: committedResult, late: job.timedOut }
