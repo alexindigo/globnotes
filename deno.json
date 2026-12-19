@@ -73,6 +73,7 @@
     "vitest": "npm:vitest@^4.1.10",
     "vue": "npm:vue@3.5.40",
     "vue-router": "npm:vue-router@5.2.0",
+    "yaml": "npm:yaml@2.9.0",
     "zod": "npm:zod@4.6.7"
   },
   "fmt": {

@@ -2,6 +2,7 @@
 import { assertEquals, assertStringIncludes } from "@std/assert";
 import { fromFileUrl } from "@std/path";
 import { command } from "./helpers/process.ts";
+import { parse } from "yaml";
 
 Deno.test("CI layout: three native shards, one checks job and proof-compatible final test", async () => {
   const workflow = await Deno.readTextFile(
@@ -46,6 +47,70 @@ Deno.test("CI layout: three native shards, one checks job and proof-compatible f
       },
     }).output();
     assertEquals(result.code, expected);
+  }
+});
+
+Deno.test("release workflow: actual aggregator refuses incomplete required evidence", async () => {
+  const ci = parse(
+    await Deno.readTextFile(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+    ),
+  );
+  assertEquals(ci.jobs.test.steps.length, 1);
+  const step = ci.jobs.test.steps[0];
+  assertEquals(step.if, undefined);
+  assertEquals(step.env, {
+    EVIDENCE_RESULT: "${{ needs.evidence.result }}",
+    RUN_TESTS: "${{ needs.evidence.outputs.run-tests }}",
+    CHECKS_RESULT: "${{ needs.checks.result }}",
+    NATIVE_RESULT: "${{ needs.native.result }}",
+  });
+  // Run the production YAML body, not a second implementation of admission.
+  // Empty strings model absent needs results as expanded by Actions.
+  for (
+    const [evidence, runTests, checks, native, expected] of [
+      ["success", "true", "success", "success", 0],
+      ["success", "false", "skipped", "skipped", 0],
+      ["failure", "true", "success", "success", 1],
+      ["cancelled", "true", "success", "success", 1],
+      ["skipped", "true", "success", "success", 1],
+      ["", "true", "success", "success", 1],
+      ["success", "true", "failure", "success", 1],
+      ["success", "true", "cancelled", "success", 1],
+      ["success", "true", "skipped", "success", 1],
+      ["success", "true", "", "success", 1],
+      ["success", "true", "success", "failure", 1],
+      ["success", "true", "success", "cancelled", 1],
+      ["success", "true", "success", "skipped", 1],
+      ["success", "true", "success", "", 1],
+      ["success", "true", "skipped", "skipped", 1],
+      ["failure", "false", "skipped", "skipped", 1],
+      ["cancelled", "false", "skipped", "skipped", 1],
+      ["skipped", "false", "skipped", "skipped", 1],
+      ["", "false", "skipped", "skipped", 1],
+      ["success", "false", "success", "skipped", 1],
+      ["success", "false", "skipped", "success", 1],
+      ["success", "false", "failure", "skipped", 1],
+      ["success", "false", "skipped", "cancelled", 1],
+      ["success", "false", "", "skipped", 1],
+      ["success", "false", "skipped", "", 1],
+      ["", "", "", "", 1],
+    ] as const
+  ) {
+    const result = await command("timeout", {
+      args: ["20", "bash", "-euc", step.run],
+      env: {
+        EVIDENCE_RESULT: evidence,
+        RUN_TESTS: runTests,
+        CHECKS_RESULT: checks,
+        NATIVE_RESULT: native,
+      },
+    }).output();
+    assertEquals(
+      result.code,
+      expected,
+      JSON.stringify({ evidence, runTests, checks, native }),
+    );
   }
 });
 
@@ -112,6 +177,8 @@ for (
     "malformed-url",
     "pull-request",
     "release-tag",
+    "release-tag-v3",
+    "release-tag-v10",
     "base-mismatch",
     "fork-empty",
     "missing-prs",
@@ -234,8 +301,14 @@ for (
           GITHUB_REPOSITORY: "owner/repo",
           GITHUB_SHA: sha,
           GITHUB_EVENT_NAME: mode === "pull-request" ? "pull_request" : "push",
-          GITHUB_REF: mode === "release-tag"
-            ? "refs/tags/v2.9.0"
+          GITHUB_REF: mode.startsWith("release-tag")
+            ? `refs/tags/${
+              mode === "release-tag-v3"
+                ? "v3.0.0"
+                : mode === "release-tag-v10"
+                ? "v10.1.2"
+                : "v2.9.0"
+            }`
             : `refs/heads/${branch}`,
           GITHUB_OUTPUT: `${root}/output`,
           GITHUB_STEP_SUMMARY: `${root}/summary`,
@@ -258,7 +331,7 @@ for (
           `/commits/${sha}/pulls?per_page=100`,
         );
       }
-      if (["pull-request", "release-tag"].includes(mode)) {
+      if (mode === "pull-request" || mode.startsWith("release-tag")) {
         let requested = false;
         try {
           await Deno.stat(`${root}/requests`);

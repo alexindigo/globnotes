@@ -16,6 +16,19 @@ The Docker release workflow runs `scripts/check-release-version.sh <tag>` before
 building and refuses to publish a tag that does not equal `v` + `VERSION`. It
 builds the images with `GLOBNOTES_REVISION` set to the tagged commit.
 
+Every `v*` tag invokes CI both directly and as Docker's required `verify` job.
+Docker calls `./.github/workflows/ci.yml` from the same commit, and CI and
+publication check out the caller's exact `github.sha`, not a moving branch or
+tag. Tag runs always execute checks, serial timing tests and all three native
+shards; they cannot reuse branch PR proof. The called workflow's Docker build
+check must also succeed before `publish` can start. Failed, cancelled or missing
+required evidence prevents publication. Verification has read-only contents and
+Actions permissions; registry credentials and write permissions stay in `publish`.
+
+The local release-workflow fixtures parse these workflow files and exercise the
+actual test aggregator and PR-proof script. They check the dependency contract;
+they do not establish a successful live Actions run or image publication.
+
 For a `v2.3.3` release, both Docker Hub (`alexindigo/globnotes`) and GHCR
 (`ghcr.io/alexindigo/globnotes`) publish the exact `2.3.3` tag and update these
 moving tags to the same image:

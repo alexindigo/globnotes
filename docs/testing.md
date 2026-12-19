@@ -521,8 +521,9 @@ suite/result inputs select native-results, shell entrypoint inputs select
 entrypoint-results, and the named unit producers/consumers select unit-controls.
 Shared execution/toolchain inputs select all four. A missing or malformed diff,
 selector failure, or a v2 release-tag push runs every control. CI also runs for
-`v2.*` tags. This only changes harness self-controls: ordinary test/build/native
-gates still run fully. Local `--all` remains exhaustive unless explicitly passed
+all `v*` tags and supports `workflow_call`. This only changes harness
+self-controls: ordinary test/build/native gates still run fully. Local `--all`
+remains exhaustive unless explicitly passed
 `--ci-changes FILE --ci-ref REF`.
 
 On main/v2 branch pushes, `scripts/ci-pr-proof.sh` queries this CI workflow's
@@ -538,8 +539,17 @@ does not identify a cross-repository PR. One compare request also requires the
 reported PR base SHA to be an ancestor of the head. The job remains successful
 and its summary links the PR evidence. Missing proof, malformed results and API
 errors run tests.
-PRs and release tags always run. The independent Docker build/publish workflows
-retain their own triggers and behavior.
+PRs and release tags always run. Docker's `verify` job calls the local CI workflow
+at the same commit, and `publish` requires its success. Every source checkout in
+both workflows explicitly uses the caller's `github.sha`; a moving tag cannot
+substitute another tree. Verification receives only contents/Actions read access,
+without inherited registry secrets. The final `test` aggregator still requires
+checks and all native shards (or explicit valid branch reuse); the independent
+CI Docker build check must also succeed. Publication has no success-bypass flag.
+`tests/release_workflow_test.ts` parses the actual YAML to check the publication
+dependency. `tests/ci_pr_proof_test.ts` executes the actual aggregator body and
+checks tag refusal of PR reuse and exact-context branch proof. Local fixtures do
+not prove a live Actions run or publication.
 
 Pull-request runs test a merge commit, not the head in isolation. Run/check-suite
 metadata reports the head SHA/tree, not an immutable tested merge SHA; the current
