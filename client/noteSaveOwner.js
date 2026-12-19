@@ -70,7 +70,7 @@ export function createNoteSaveOwner({
       ["note", applyNote], ["path", applyPath], ["content", applyContentAcknowledgement], ["title", publishTitle],
       ["fact", publishFact], ["files", setMovedFiles], ["saved", saved],
       ["draft", complete => withDraftStorage(() => complete?.())],
-      ["route", (publication, ...args) => { publication.pending = urlSync.canonicalSaveRoute(...args); }], ["links", updateRenamedLinks],
+      ["route", (publication, ...args) => { publication.pending = urlSync.canonicalSaveRoute(...args); }],
     ].map(([name, callback]) => [name, {
       prepare: args => ({ value: [...args] }),
       deliver: args => callback(...args),
@@ -135,7 +135,7 @@ export function createNoteSaveOwner({
 
   async function acknowledge(snapshot, result, context) {
     const original = sent.get(snapshot), own = operations;
-    const { operation } = original;
+    const { operation, authority, vault } = original;
     // Wire custody stays with the sending operation. Deliver its receipt under
     // live authority for the same editor, without releasing the FIFO early.
     let delivery = captureAuthority();
@@ -173,9 +173,12 @@ export function createNoteSaveOwner({
     const publication = {};
     effect("route", publication, snapshot, result.path, currentDelivery);
     await publication.pending;
-    // The save is already committed in its original vault. Only optional
-    // browser effects stop when the route or its session loses authority.
-    if (currentDelivery() && !conflict && context.sourcePath && context.sourcePath !== result.path) effect("links", context.sourcePath, result.path);
+    // Receipt delivery can use renewed authority. Follow-up writes belong to
+    // the original sending authority and vault and remain part of this ACK.
+    const followUp = bindContext(() => !context.signal.aborted && authority() && (!vault || vault.current()));
+    if (followUp() && !conflict && context.sourcePath && context.sourcePath !== result.path) {
+      await updateRenamedLinks(context.sourcePath, result.path, followUp, ...(vault ? [vault] : []));
+    }
     return { rebaseConflict, baseContent: merged && (newer.length > 0 || live !== snapshot.content) ? snapshot.content : result.content };
   }
 
@@ -240,9 +243,10 @@ export function createNoteSaveOwner({
         authority.assert();
         automaticRecovery.set(snapshot, captureAuthentication());
         const own = operations, operation = own.operation("outcome", authority);
-        sent.set(snapshot, { operation });
+        const vault = ownedVault;
+        sent.set(snapshot, { operation, authority, vault });
         const response = await own.dispatch(operation, { sourcePath: context.sourcePath, targetPath: context.targetPath,
-          content: snapshot.content, fileRefs: preparation.fileRefs, baseContent: context.baseContent, vault: ownedVault });
+          content: snapshot.content, fileRefs: preparation.fileRefs, baseContent: context.baseContent, vault });
         return response.value;
       },
       acknowledge,

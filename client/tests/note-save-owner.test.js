@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../api.js", () => ({ createNote: vi.fn(), updateNote: vi.fn(), previewRename: vi.fn() }));
+vi.mock("../api.js", () => ({ createNote: vi.fn(), updateNote: vi.fn(), previewRename: vi.fn(), getNote: vi.fn(), getNotes: vi.fn() }));
 
 import { createNote, updateNote, previewRename } from "../api.js";
 import { TOPICS } from "../bus/index.js";
 import { createNoteSaveOwner } from "../noteSaveOwner.js";
+import { createNoteRenameLinks } from "../noteRenameLinks.js";
+import { createSessionContext } from "../sessionContext.js";
 
 const owners = [];
 beforeEach(() => { vi.useFakeTimers(); vi.resetAllMocks(); });
@@ -379,7 +381,7 @@ describe("save owner submission and acknowledgement", () => {
     expect(adapters.publish).toHaveBeenCalledExactlyOnceWith(TOPICS.NOTE_RENAME, { oldPath: "P", newPath: "Canonical" });
     expect(adapters.setMovedFiles).toHaveBeenCalledExactlyOnceWith(movedFiles);
     expect(adapters.urlSync.canonicalSaveRoute).toHaveBeenCalledExactlyOnceWith(snapshot, "Canonical", expect.any(Function));
-    expect(adapters.updateRenamedLinks).toHaveBeenCalledExactlyOnceWith("P", "Canonical");
+    expect(adapters.updateRenamedLinks).toHaveBeenCalledExactlyOnceWith("P", "Canonical", expect.any(Function));
     expect(adapters.applyNote.mock.invocationCallOrder[0]).toBeLessThan(adapters.publishTitle.mock.invocationCallOrder[0]);
     expect(adapters.publish.mock.invocationCallOrder[0]).toBeLessThan(adapters.urlSync.canonicalSaveRoute.mock.invocationCallOrder[0]);
     expect(adapters.urlSync.canonicalSaveRoute.mock.invocationCallOrder[0]).toBeLessThan(adapters.updateRenamedLinks.mock.invocationCallOrder[0]);
@@ -435,7 +437,7 @@ describe("save owner submission and acknowledgement", () => {
     await ack(0, "Q", "A");
     expect(sent).toHaveLength(1); expect(adapters.updateRenamedLinks).not.toHaveBeenCalled();
     route.resolve(); await flush();
-    expect(adapters.updateRenamedLinks).toHaveBeenCalledWith("P", "Q"); expect(sent).toHaveLength(2);
+    expect(adapters.updateRenamedLinks).toHaveBeenCalledWith("P", "Q", expect.any(Function)); expect(sent).toHaveLength(2);
   });
 
   it("retains committed identity and held B on a canonical route failure without replay", async () => {
@@ -452,6 +454,95 @@ describe("save owner submission and acknowledgement", () => {
     owner.start(); edit("literal"); owner.save(); await flush(); await ack(0, "P", "normalized");
     expect(buffer()).toBe("normalized"); expect(owner.queueState().failure.certainty).toBe("known-committed");
     expect(owner.save()).toBeNull(); expect(owner.queueState().jobs).toHaveLength(1);
+  });
+});
+
+describe("save owner joined backlink traversal", () => {
+  it("passes the original bound vault to the joined traversal", async () => {
+    const vault = { target: { id: "vault-a" }, current: () => true };
+    const f = fixture({ captureVault: () => vault });
+    f.owner.start();
+    f.edit("A", "Q");
+    f.owner.rename();
+    await flush();
+    expect(f.sent[0].args).toEqual(["P", "Q", "A", "none", "old", undefined, vault]);
+    await f.ack(0, "Q", "A");
+    expect(f.adapters.updateRenamedLinks).toHaveBeenCalledExactlyOnceWith("P", "Q", expect.any(Function), vault);
+  });
+
+  it.each(["search", "read", "update"])("keeps Save/departure joined while backlink %s is pending", async stage => {
+    const held = deferred(), reached = deferred(), lifetime = createSessionContext();
+    const responses = { search: [{ path: "ref" }], read: { content: "[[P]]" }, update: {} };
+    const adapters = { search: vi.fn(async () => responses.search), read: vi.fn(async () => responses.read),
+      update: vi.fn(async () => responses.update), updated: vi.fn(), failed: vi.fn(),
+      [stage]: vi.fn(() => { reached.resolve(); return held.promise; }) };
+    let f, route = "P";
+    const traversal = createNoteRenameLinks({ ...adapters, ownsPath: path => f.owner.ownsPath(path) });
+    f = fixture({ capture: lifetime.capture, ...traversal,
+      urlSync: { canonicalSaveRoute: vi.fn(async (_snapshot, path) => { route = path; }) } });
+    f.owner.start(); f.edit("A", "Q"); f.owner.rename(); await flush();
+    f.sent[0].resolve({ path: "Q", content: "A" }); await reached.promise;
+    expect([route, f.owner.queueState().active.phase]).toEqual(["Q", "acknowledging"]);
+    let departed = false;
+    const departure = f.owner.saveForNavigation().then(result => { departed = true; return result; });
+    await flush(); expect(departed).toBe(false); expect(f.sent).toHaveLength(1);
+    held.resolve(responses[stage]);
+    expect(await departure).toBe(true);
+    expect(adapters.update.mock.calls).toEqual([["ref", "ref", "[[Q]]", "none", "[[P]]", "refuse"]]);
+    expect(adapters.updated.mock.calls).toEqual([[1]]);
+    expect([adapters.failed.mock.calls, f.adapters.failed.mock.calls]).toEqual([[], []]);
+  });
+
+  it.each(["search", "read", "update"].flatMap(stage => ["session", "edit", "resource", "capability", "dispose"].map(retirement => [stage, retirement])))
+    ("held backlink %s cannot continue after %s retirement", async (stage, retirement) => {
+      const held = deferred(), reached = deferred(), completed = deferred(), lifetime = createSessionContext();
+      const responses = { search: [{ path: "ref" }, { path: "next" }], read: { content: "[[P]]" }, update: {} };
+      const adapters = { search: vi.fn(async () => responses.search), read: vi.fn(async () => responses.read),
+        update: vi.fn(async () => responses.update), updated: vi.fn(), failed: vi.fn(),
+        [stage]: vi.fn(() => { reached.resolve(); return held.promise; }) };
+      let f;
+      const traversal = createNoteRenameLinks({ ...adapters, ownsPath: path => f.owner.ownsPath(path) });
+      f = fixture({ capture: lifetime.capture, updateRenamedLinks: async (...args) => {
+        try { await traversal.updateRenamedLinks(...args); } finally { completed.resolve(); }
+      } });
+      f.owner.start(); f.edit("A", "Q"); f.owner.rename(); await flush();
+      f.sent[0].resolve({ path: "Q", content: "A" }); await reached.promise;
+      expect(f.owner.queueState().active.phase).toBe("acknowledging");
+      if (retirement === "session") lifetime.advanceProjection();
+      else if (retirement === "capability") f.current.canEdit = false;
+      else if (retirement === "edit") f.owner.end();
+      else if (retirement === "resource") f.owner.reset();
+      else f.owner.dispose();
+      held.resolve(responses[stage]); await completed.promise; await flush();
+      expect(f.current.note).toEqual({ path: "Q", content: "A" });
+      expect(adapters.read.mock.calls).toEqual(stage === "search" ? [] : [["ref"]]);
+      expect(adapters.update.mock.calls).toEqual(stage === "update" ? [["ref", "ref", "[[Q]]", "none", "[[P]]", "refuse"]] : []);
+      expect([adapters.updated.mock.calls, adapters.failed.mock.calls, f.adapters.failed.mock.calls]).toEqual([[], [], []]);
+      expect(f.sent).toHaveLength(1);
+    });
+
+  it("renewed receipt delivery cannot grant backlink writes to the retired sending authority", async () => {
+    const renewal = deferred(), lifetime = createSessionContext();
+    let live = true;
+    const f = fixture({ capture: () => lifetime.capture().bind(() => live), waitForAuthority: () => live ? null : renewal.promise });
+    f.owner.start(); f.edit("A", "Q"); f.owner.rename(); await flush();
+    live = false; lifetime.advanceProjection(); f.current.canEdit = false;
+    f.sent[0].resolve({ path: "Q", content: "A" }); await flush();
+    expect(f.owner.queueState().active.phase).toBe("acknowledging");
+    expect(f.adapters.applyNote).not.toHaveBeenCalled();
+    live = true; f.current.canEdit = true; lifetime.advanceProjection(); renewal.resolve(); await flush();
+    expect(f.current.note).toEqual({ path: "Q", content: "A" });
+    expect(f.owner.queueState().status).toBe("idle");
+    expect(f.adapters.updateRenamedLinks).not.toHaveBeenCalled();
+  });
+
+  it("a failed traversal reports its failure without converting the committed rename into a save failure", async () => {
+    const error = Error("backlink unavailable"), failed = vi.fn();
+    const traversal = createNoteRenameLinks({ ownsPath: () => false, search: async () => { throw error; }, failed });
+    const f = fixture(traversal);
+    f.owner.start(); f.edit("A", "Q"); f.owner.rename(); await flush(); await f.ack(0, "Q", "A");
+    expect(f.owner.queueState()).toMatchObject({ status: "idle", acknowledged: { path: "Q", content: "A" }, failure: null });
+    expect(failed).toHaveBeenCalledExactlyOnceWith(error); expect(f.adapters.failed).not.toHaveBeenCalled();
   });
 });
 

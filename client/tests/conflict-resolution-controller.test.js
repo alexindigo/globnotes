@@ -1,13 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createConflictResolutionController } from "../conflictResolutionController.js";
+import { createConflictResolutionController, createIdentityConflictResolutionController } from "../conflictResolutionController.js";
 import { TOPICS } from "../bus/index.js";
-vi.mock("../api.js", () => ({ getConflict: vi.fn(), resolveConflict: vi.fn() }));
+import { conflictIdentity } from "./helpers/conflict-identity.js";
+import { accountProjection } from "./helpers/account-projection.js";
+import { createIdentityConflictDraftStore } from "../conflictDrafts.js";
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
-const deferred = () => { let resolve; const promise = new Promise(yes => { resolve = yes; }); return { promise, resolve }; };
+const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const member = (path, content = "\uFEFF# exact\r\n", version = path) => ({ path, content, version, preview: "text", size: 12, mediaType: "text/markdown" });
 const pair = (id = "a") => ({ id, revision: 1, state: "open", original: member("A.md"), copy: member("B.md") });
 const owners = [];
-afterEach(() => { owners.splice(0).forEach(owner => owner.dispose()); vi.useRealTimers(); });
+afterEach(() => { owners.splice(0).forEach(owner => owner.dispose()); localStorage.clear(); sessionStorage.clear(); vi.useRealTimers(); });
 function fixture(overrides = {}) {
   const handlers = new Map(), release = vi.fn(), navigate = vi.fn();
   const read = vi.fn(async id => pair(id));
@@ -16,6 +18,97 @@ function fixture(overrides = {}) {
   owners.push(controller); return { controller, handlers, read, release, navigate };
 }
 describe("paired conflict comparison", () => {
+  it.each([true, false])("rebinds a clean same-id comparison from guest=%s to the new owner's draft", async guest => {
+    const original = accountProjection({ guest }), next = accountProjection({ guest: !guest, generation: "next" });
+    const get = vi.fn(async () => ({ data: pair() })), identity = conflictIdentity({ get, projection: original });
+    const draftsFor = projection => createIdentityConflictDraftStore({ prefix: "/prefix", identity: () => projection, tokens: identity.session.tokens });
+    const record = content => ({ content, revision: 1, base: { original: { kind: "version", version: "A.md" }, copy: { kind: "version", version: "B.md" } } });
+    const oldStore = draftsFor(original), newStore = draftsFor(next);
+    oldStore.save("scope", "other", record("old owner's separate draft"), 1);
+    newStore.save("scope", "a", record("new owner's recoverable draft"), 1);
+    const controller = createIdentityConflictResolutionController({ session: identity.session, prefix: "/prefix",
+      subscribe: () => () => {}, registerParticipant: () => () => {}, unload: { set() {}, dispose() {} } });
+    owners.push(controller); await controller.mount("a"); expect(controller.state.recovered).toBe(false);
+    identity.retire(); expect(controller.state.pair).toBeNull(); identity.renew(next); await flush();
+    expect(get).toHaveBeenCalledTimes(2); expect(controller.state.id).toBe("a"); expect(controller.state.pair).toEqual(pair());
+    expect(controller.state.recovered).toBe(true); controller.resumeDraft();
+    expect(controller.state.draft).toBe("new owner's recoverable draft"); await controller.reviewCurrent();
+    expect(controller.state.canSaveMerge).toBe(true); controller.setDraft("new owner's edited draft");
+    expect(newStore.load("scope", "a").content).toBe("new owner's edited draft");
+    expect(oldStore.load("scope", "a")).toBeNull(); expect(oldStore.load("scope", "other").content).toBe("old owner's separate draft");
+  });
+  it.each([true, false])("does not rebind a dirty comparison across guest=%s transition", async guest => {
+    const original = accountProjection({ guest }), next = accountProjection({ guest: !guest, generation: "next" });
+    const get = vi.fn(async () => ({ data: pair() })), identity = conflictIdentity({ get, projection: original });
+    const controller = createIdentityConflictResolutionController({ session: identity.session, prefix: "/prefix",
+      subscribe: () => () => {}, registerParticipant: () => () => {}, unload: { set() {}, dispose() {} } });
+    owners.push(controller); await controller.mount("a"); controller.editMerge(); controller.setDraft("original owner's merge");
+    identity.retire(); identity.renew(next); await flush(); await controller.refresh();
+    expect(get).toHaveBeenCalledTimes(1); expect(controller.state.draft).toBe("original owner's merge");
+    expect(controller.state.canSaveMerge).toBe(false); expect(controller.state.recovered).toBe(false);
+    const draftsFor = projection => createIdentityConflictDraftStore({ prefix: "/prefix", identity: () => projection, tokens: identity.session.tokens });
+    expect(draftsFor(next).load("scope", "a")).toBeNull();
+    expect(draftsFor(original).load("scope", "a").content).toBe("original owner's merge");
+  });
+  it.each([false, true])("retires a clean comparison after a named-account switch (with sign-out: %s)", async signOut => {
+    const get = vi.fn(async () => ({ data: pair() })), identity = conflictIdentity({ get });
+    const controller = createIdentityConflictResolutionController({ session: identity.session,
+      subscribe: () => () => {}, registerParticipant: () => () => {}, unload: { set() {}, dispose() {} } });
+    owners.push(controller);
+    await controller.mount("a");
+    expect(controller.state.status).toBe("open");
+    if (signOut) identity.retire();
+    identity.renew(accountProjection({ login: "bob" }));
+    await controller.refresh();
+
+    expect(controller.state).toMatchObject({ id: "a", status: "retired", reading: false, pair: null,
+      originalHref: "", copyHref: "", canKeep: false, message: "The account changed. Reload to continue." });
+    expect(controller.hasUnsavedChanges()).toBe(false);
+    expect(get).toHaveBeenCalledOnce();
+  });
+  it.each(["result", "error"])("identity retirement withdraws clean content and fences a held %s before same-id recovery", async outcome => {
+    const held = deferred();
+    const get = vi.fn().mockResolvedValueOnce({ data: pair() }).mockReturnValueOnce(held.promise)
+      .mockResolvedValue({ data: { ...pair(), original: member("A.md", "renewed") } });
+    const identity = conflictIdentity({ get });
+    const controller = createIdentityConflictResolutionController({ session: identity.session,
+      subscribe: () => () => {}, registerParticipant: () => () => {}, unload: { set() {}, dispose() {} } });
+    owners.push(controller); await controller.mount("a");
+    const reading = controller.refresh(); await flush(); identity.retire();
+    expect(controller.state.pair).toBeNull(); expect(controller.state.originalHref).toBe(""); expect(controller.state.canKeep).toBe(false);
+    identity.renew(); await flush();
+    if (outcome === "result") held.resolve({ data: pair() }); else held.reject(Error("old failure"));
+    await reading; await flush();
+    expect(controller.state.id).toBe("a"); expect(controller.state.pair.original.content).toBe("renewed");
+    expect(controller.state.error).toBe(""); expect(controller.state.canKeep).toBe(true);
+    expect(get).toHaveBeenCalledTimes(3); expect(get.mock.calls[2][1].headers.Authorization).toBe("Bearer renewed-token");
+    controller.dispose();
+  });
+  it("retires a comparison before its first await can dispatch and on capability withdrawal", async () => {
+    const get = vi.fn(async () => ({ data: pair() })), identity = conflictIdentity({ get });
+    const controller = createIdentityConflictResolutionController({ session: identity.session,
+      subscribe: () => () => {}, registerParticipant: () => () => {}, unload: { set() {}, dispose() {} } });
+    owners.push(controller); const loading = controller.mount("a"); identity.retire(); await loading;
+    expect(get).not.toHaveBeenCalled(); identity.renew(); await flush(); expect(controller.state.pair).not.toBeNull();
+    identity.state.projection.capabilities.canRead = false;
+    expect(controller.state.pair).toBeNull(); await flush(); expect(get).toHaveBeenCalledTimes(1);
+  });
+  it.each([true, false])("identity composition retains A's merge across B's read/discard and A's renewal (remembered=%s)", async remembered => {
+    const get = vi.fn(async () => ({ data: pair() }));
+    function comparison(identity) {
+      const controller = createIdentityConflictResolutionController({ session: identity.session, prefix: "/prefix",
+        subscribe: () => () => {}, registerParticipant: () => () => {}, unload: { set() {}, dispose() {} } });
+      owners.push(controller); return controller;
+    }
+    const identity = conflictIdentity({ get, remembered }), a = comparison(identity); await a.mount("a");
+    a.editMerge(); a.setDraft("\uFEFFA's retained merge\r\n"); identity.retire();
+    expect(a.state.draft).toBe("\uFEFFA's retained merge\r\n"); expect(a.state.canSaveMerge).toBe(false); a.dispose();
+    const b = comparison(conflictIdentity({ get, remembered, projection: accountProjection({ login: "bob" }) })); await b.mount("a");
+    expect(b.state.recovered).toBe(false); expect(b.discard()).toBe(true); b.dispose();
+    const again = comparison(conflictIdentity({ get, remembered, projection: accountProjection({ generation: "new session" }) })); await again.mount("a");
+    expect(again.state.recovered).toBe(true); again.resumeDraft(); expect(again.state.draft).toBe("\uFEFFA's retained merge\r\n");
+    expect(again.state.canSaveMerge).toBe(false); await again.reviewCurrent(); expect(again.state.canSaveMerge).toBe(true);
+  });
   it("accepts both exact texts and versions as one snapshot", async () => {
     const f = fixture(); await f.controller.mount("a");
     expect(f.controller.state.pair).toEqual(pair()); expect(f.controller.state.originalHref).toBe("/prefix/A.md");
@@ -36,7 +129,7 @@ describe("paired conflict comparison", () => {
   it("does not let an old selection clear the current read readiness", async () => {
     const old = deferred(), selected = deferred();
     const f = fixture({ read: vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(selected.promise) });
-    const mounting = f.controller.mount("a"), selecting = f.controller.select("b");
+    const mounting = f.controller.mount("a"); await flush(); const selecting = f.controller.select("b");
     old.resolve(pair("a")); await mounting;
     expect([f.controller.state.reading, f.controller.state.id, f.controller.state.pair]).toEqual([true, "b", null]);
     selected.resolve(pair("b")); await selecting;

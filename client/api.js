@@ -305,8 +305,12 @@ export async function getIdentityAccountOutcome(operationId, options) {
 }
 
 export async function getConflicts() { return (await api.get("conflicts")).data; }
-export async function getConflict(id) { return (await api.get(`conflicts/${encodeURIComponent(id)}`)).data; }
-export async function resolveConflict(id, request) { return (await api.post(`conflicts/${encodeURIComponent(id)}/resolve`, request)).data; }
+export async function getConflict(id, vault) {
+  return (await (vault?.http ?? api).get(`conflicts/${encodeURIComponent(id)}`)).data;
+}
+export async function resolveConflict(id, request, vault) {
+  return (await (vault?.http ?? api).post(`conflicts/${encodeURIComponent(id)}/resolve`, request)).data;
+}
 
 const driverRoute = id => `drivers/${encodeURIComponent(id)}`;
 export async function getDrivers() { return (await api.get("drivers")).data; }
@@ -318,9 +322,9 @@ export async function deleteDriverSecret(id, key, request) { return (await api.d
 export async function syncDriver(id, request) { return (await api.post(`${driverRoute(id)}/sync`, request)).data; }
 export async function decideDriver(id, request) { return (await api.post(`${driverRoute(id)}/decisions`, request)).data; }
 
-export async function getNotes(term, sort, order, limit, nested, folder) {
+export async function getNotes(term, sort, order, limit, nested, folder, vault) {
   try {
-    const response = await api.get("search", {
+    const response = await (vault?.http ?? api).get("search", {
       params: {
         term: term,
         sort: sort,
@@ -336,21 +340,26 @@ export async function getNotes(term, sort, order, limit, nested, folder) {
   }
 }
 
+/** A committed receipt is not a readable note and must reach the FIFO intact. */
+export function noteWriteResult(data) {
+  return data?.committed === true ? data : new Note(data);
+}
+
 export async function createNote(path, content, vault) {
   try {
     const response = await (vault?.http ?? api).post("notes", {
       path: path,
       content: content,
     });
-    return new Note(response.data);
+    return noteWriteResult(response.data);
   } catch (response) {
     return Promise.reject(response);
   }
 }
 
-export async function getNote(path) {
+export async function getNote(path, vault) {
   try {
-    const response = await api.get(`notes/${encodeURIComponent(path)}`);
+    const response = await (vault?.http ?? api).get(`notes/${encodeURIComponent(path)}`);
     return new Note(response.data);
   } catch (response) {
     return Promise.reject(response);
@@ -414,7 +423,7 @@ export async function updateNote(path, newPath, newContent, fileRefs = "none", b
       },
       { params: { file_refs: fileRefs } },
     );
-    return new Note(response.data);
+    return noteWriteResult(response.data);
   } catch (response) {
     return Promise.reject(response);
   }

@@ -40,6 +40,10 @@ function fixture(overrides = {}, contextValues = {}) {
       }
     }), replace: vi.fn(async path => { router.currentRoute.value.fullPath = path; }) };
   const drafts = { load: vi.fn(() => null), release: vi.fn(), save: vi.fn(), clear: vi.fn(), clearAcknowledged: vi.fn() };
+  drafts.captureRecovery = vi.fn((path, revision) => {
+    const content = drafts.load(path, revision);
+    return content === null ? null : { path, content, base: undefined, clear: drafts.clear };
+  });
   const preview = { schedule: vi.fn(), cancel: vi.fn(), dispose: vi.fn() };
   const handlers = new Map(), unsubs = [];
   let participant;
@@ -84,6 +88,226 @@ function fixture(overrides = {}, contextValues = {}) {
     }) };
 }
 
+describe("captured draft recovery", () => {
+  afterEach(() => { localStorage.clear(); sessionStorage.clear(); });
+  function store() {
+    return createIdentityNoteDraftStore({ prefix: "/recovery-controller", identity: () => ({
+      principal: { kind: "account" }, accountId: "alice", vaultId: "vault",
+    }), tokens: { isCurrentTokenStored: () => true } });
+  }
+
+  it.each([["", "resume"], ["", "delete"], ["B draft", "resume"], ["B draft", "delete"]])(
+    "reuses A's controller for B content %j and %s with one captured base", async (content, choice) => {
+      const drafts = store(), capture = vi.spyOn(drafts, "captureRecovery");
+      const f = fixture({ drafts });
+      await f.controller.mount(); f.enter();
+      await f.controller.toggleEditModeHandler(); f.controller.registerEditor(null);
+      store().save("folder/P", "A retained", 1, "A base");
+      store().save("B", content, 1, "B original\r\nbase");
+      f.context.path = "B";
+      f.commitRoute(f.to("B", "#source:L4-6"));
+      await f.controller.init();
+      expect(f.controller.state).toMatchObject({ editMode: false, isDraftModalVisible: true });
+      expect(capture.mock.calls).toEqual([["folder/P", 0], ["B", 0]]);
+      // Another writer replaces B after the modal opens. The decision still owns
+      // the captured content/base, and Delete cannot retire this newer record.
+      store().save("B", "newer B", 2, "newer base");
+      f.controller.setDecisionVisible("draft", false);
+      f.controller.setEditMode();
+      expect(f.controller.state.editMode).toBe(false);
+      if (choice === "resume") f.controller.resumeDraft();
+      else f.controller.discardRecoveredDraft();
+      expect(f.controller.state).toMatchObject({ editMode: true, isDraftModalVisible: false,
+        editorMode: "markdown", editorInitialLine: { from: 4, to: 6 }, editorInitialValue: choice === "resume" ? content : "Seed" });
+      expect(capture).toHaveBeenCalledTimes(2);
+      expect([store().load("folder/P", 0), store().load("B", 0)]).toEqual(["A retained", "newer B"]);
+      // Observe the exact chosen merge base at the transport consumer.
+      f.controller.registerEditor(f.port); f.input("submitted B");
+      updateNote.mockResolvedValueOnce({ path: "B", content: "submitted B" });
+      expect(await f.controller.saveHandler().completion).toMatchObject({ status: "acknowledged" });
+      expect(updateNote).toHaveBeenCalledExactlyOnceWith("B", "B", "submitted B", "none", choice === "resume" ? "B original\r\nbase" : "Seed");
+    });
+
+  it.each([false, true])("acknowledges resumed B at revision zero after A's edits (newer B: %s)", async replacement => {
+    const drafts = store(), capture = vi.spyOn(drafts, "captureRecovery");
+    const acknowledge = vi.spyOn(drafts, "captureAcknowledgement");
+    const f = fixture({ drafts }); await f.controller.mount(); f.enter();
+    f.input("A first edit"); f.input("A second edit"); f.input("Seed");
+    expect(f.controller.isDirty()).toBe(false);
+    expect(f.adapters.publish.mock.calls.filter(([topic]) => topic === TOPICS.NOTE_EDIT_STATE).at(-1)[1].revision).toBe(3);
+    await f.controller.toggleEditModeHandler(); f.controller.registerEditor(null);
+    expect(f.controller.state.editMode).toBe(false);
+    store().save("folder/P", "A independently retained", 1, "A retained base");
+    store().save("B", "B recoverable draft", 1, "B original\r\nbase");
+      f.context.path = "B";
+      f.commitRoute(f.to("B", "#source"));
+    await f.controller.init();
+    expect(f.controller.state.isDraftModalVisible).toBe(true);
+    expect(capture.mock.calls).toEqual([["folder/P", 0], ["B", 0]]);
+    f.controller.resumeDraft();
+    expect([f.controller.currentBuffer(), f.controller.isDirty()]).toEqual(["B recoverable draft", true]);
+    const response = deferred(), dispatched = deferred();
+    updateNote.mockImplementationOnce(() => { dispatched.resolve(); return response.promise; });
+    const receipt = f.controller.saveHandler();
+    try {
+      await dispatched.promise;
+      expect(updateNote).toHaveBeenCalledExactlyOnceWith("B", "B", "B recoverable draft", "none", "B original\r\nbase");
+      expect(acknowledge).toHaveBeenCalledExactlyOnceWith(0);
+      // Same bytes, newer generation: the admitted ACK may retire its original
+      // claim but cannot erase another writer's replacement while in flight.
+      if (replacement) store().save("B", "B recoverable draft", 2, "newer B base");
+      response.resolve({ path: "B", content: "B recoverable draft" });
+      expect(await receipt.completion).toMatchObject({ status: "acknowledged" });
+      const recoveredA = store().captureRecovery("folder/P", 0), recoveredB = store().captureRecovery("B", 0);
+      expect([recoveredA.content, recoveredA.base, recoveredB?.content ?? null, recoveredB?.base ?? null])
+        .toEqual(["A independently retained", "A retained base", replacement ? "B recoverable draft" : null, replacement ? "newer B base" : null]);
+      expect(f.controller.isDirty()).toBe(false);
+    } finally {
+      response.resolve({ path: "B", content: "B recoverable draft" });
+      await receipt.completion;
+    }
+  });
+
+  it("cancel preserves the record and a later opening captures the replacement", async () => {
+    store().save("folder/P", "first", 1, "first base");
+    const f = fixture({ drafts: store() }); await f.controller.mount();
+    f.controller.toggleEditModeHandler(); f.controller.setDecisionVisible("draft", false); f.controller.cancelDraftRecovery();
+    f.controller.resumeDraft();
+    expect([f.controller.state.editMode, store().load("folder/P", 0)]).toEqual([false, "first"]);
+    store().save("folder/P", "replacement", 2, "replacement base");
+    f.controller.toggleEditModeHandler(); await f.controller.resumeDraft();
+    expect(f.controller.state.editorInitialValue).toBe("replacement");
+  });
+
+  it.each([
+    ["#edit", "wysiwyg", null],
+    ["#source:L7-9", "markdown", { from: 7, to: 9 }],
+  ])("resumes the same captured draft at committed fragment %s without another push", async (hash, mode, line) => {
+    store().save("folder/P", "captured draft", 1, "captured base");
+    const drafts = store(), capture = vi.spyOn(drafts, "captureRecovery");
+    const f = fixture({ drafts }); await f.controller.mount();
+    f.controller.setEditMode(true, "markdown", { from: 3, to: 3 });
+    const target = f.to("folder/P", hash);
+    expect(await f.controller.gateNavigation(target)).toBe(true);
+    expect(f.controller.state).toMatchObject({ editMode: false, isDraftModalVisible: true });
+    store().save("folder/P", "replacement draft", 2, "replacement base");
+    f.commitRoute(target);
+
+    await f.controller.resumeDraft();
+    expect(f.controller.state).toMatchObject({ editMode: true, isDraftModalVisible: false,
+      editorMode: mode, editorInitialLine: line, editorInitialValue: "captured draft" });
+    expect(capture).toHaveBeenCalledExactlyOnceWith("folder/P", 0);
+    expect(f.router.currentRoute.value).toBe(target);
+    expect(f.location.hash).toBe(hash);
+    expect(f.router.push).not.toHaveBeenCalled();
+    f.controller.registerEditor(f.port); f.input("submitted text");
+    updateNote.mockResolvedValueOnce({ path: "folder/P", content: "submitted text" });
+    expect(await f.controller.saveHandler().completion).toMatchObject({ status: "acknowledged" });
+    expect(updateNote).toHaveBeenCalledExactlyOnceWith("folder/P", "folder/P", "submitted text", "none", "captured base");
+  });
+
+  it("cancels pending recovery when history returns to the view fragment", async () => {
+    store().save("folder/P", "captured draft", 1, "captured base");
+    const f = fixture({ drafts: store() });
+    f.commitRoute(f.to("folder/P", "#source:L3"));
+    await f.controller.mount();
+    expect(f.controller.state.isDraftModalVisible).toBe(true);
+    const target = f.to("folder/P", "#view:L5");
+    expect(await f.controller.gateNavigation(target)).toBe(true);
+    f.commitRoute(target);
+    f.controller.routeHashChanged(target.hash);
+    await f.controller.resumeDraft();
+    expect(f.controller.state).toMatchObject({ editMode: false, isDraftModalVisible: false, viewLine: { from: 5, to: 5 } });
+    expect(store().load("folder/P", 0)).toBe("captured draft");
+    expect(f.router.push).not.toHaveBeenCalled();
+  });
+
+  it("selects the new-note identity after reusing an existing resource", async () => {
+    const drafts = store(), capture = vi.spyOn(drafts, "captureRecovery");
+    const f = fixture({ drafts }); await f.controller.mount(); f.enter();
+    await f.controller.toggleEditModeHandler(); f.controller.registerEditor(null);
+    store().save("folder/P", "A retained", 1, "A base");
+    store().save("fresh/New", "", 1, "");
+    f.context.path = undefined; f.context.query = { path: "fresh/New" };
+    await f.controller.init();
+    expect(f.controller.state.isDraftModalVisible).toBe(true);
+    expect(capture.mock.calls).toEqual([["folder/P", 0], ["fresh/New", 0]]);
+    f.controller.resumeDraft();
+    expect(f.controller.state).toMatchObject({ editMode: true, editorInitialValue: "", editFolder: "fresh", editBasename: "New" });
+    expect(store().load("folder/P", 0)).toBe("A retained");
+  });
+
+  it.each(["resume", "delete"])("honors %s after an external refresh of the same note", async choice => {
+    store().save("folder/P", "retained", 1, "original base");
+    const f = fixture({ drafts: store(), read: vi.fn()
+      .mockResolvedValueOnce({ path: "folder/P", content: "Seed", version: "v1" })
+      .mockResolvedValueOnce({ path: "folder/P", content: "Refreshed", version: "v2" }) });
+    await f.controller.mount();
+    f.controller.toggleEditModeHandler();
+    expect(f.controller.state.isDraftModalVisible).toBe(true);
+    await f.handlers.get(TOPICS.VAULT_CHANGE)({ path: "folder/P.md", hash: "v2" });
+    expect(f.controller.state).toMatchObject({ note: { version: "v2" }, isDraftModalVisible: true });
+    f.controller.setDecisionVisible("draft", false);
+    await (choice === "resume" ? f.controller.resumeDraft() : f.controller.discardRecoveredDraft());
+    expect(f.controller.state).toMatchObject({ editMode: true, isDraftModalVisible: false,
+      editorInitialValue: choice === "resume" ? "retained" : "Refreshed" });
+    expect(store().load("folder/P", 0)).toBe(choice === "resume" ? "retained" : null);
+  });
+
+  it.each(["resource", "session", "vault", "read-only", "reload", "dispose"])("retires a pending decision on %s", async retirement => {
+    store().save("folder/P", "retained", 1, "base");
+    const key = ref("session"), vaultId = ref("vault"), reload = ref(false);
+    const captureVault = () => {
+      const id = vaultId.value;
+      return { target: { id }, current: () => vaultId.value === id };
+    };
+    const f = fixture({ drafts: store(), sessionKey: () => key.value, captureVault, reloadRequired: () => reload.value });
+    await f.controller.mount(); f.controller.toggleEditModeHandler();
+    expect(f.controller.state.isDraftModalVisible).toBe(true);
+    if (retirement === "resource") f.context.path = "B";
+    if (retirement === "session") key.value = null;
+    if (retirement === "vault") vaultId.value = "other-vault";
+    if (retirement === "read-only") f.context.capabilities.canEdit = false;
+    if (retirement === "reload") reload.value = true;
+    if (retirement === "dispose") await f.controller.dispose();
+    expect(f.controller.state.isDraftModalVisible).toBe(false);
+    f.controller.discardRecoveredDraft(); f.controller.resumeDraft();
+    expect([f.controller.state.editMode, store().load("folder/P", 0), f.router.push.mock.calls]).toEqual([false, "retained", []]);
+  });
+
+  it.each(["resume", "delete"])("carries %s initialization through a held URL push without rereading storage", async choice => {
+    store().save("folder/P", "captured", 1, "captured base");
+    const drafts = store(), capture = vi.spyOn(drafts, "captureRecovery"), route = deferred();
+    const f = fixture({ drafts }); await f.controller.mount();
+    f.adapters.read.mockResolvedValueOnce({ path: "folder/P", content: "Refreshed", version: "v2" });
+    f.router.push.mockImplementationOnce(() => route.promise);
+    f.controller.toggleEditModeHandler();
+    const entry = choice === "resume" ? f.controller.resumeDraft() : f.controller.discardRecoveredDraft();
+    await f.handlers.get(TOPICS.VAULT_CHANGE)({ path: "folder/P.md", hash: "v2" });
+    store().save("folder/P", "replacement", 2, "replacement base");
+    expect(f.controller.state.editMode).toBe(false);
+    f.router.currentRoute.value.fullPath = "/folder/P#source"; route.resolve(); await entry;
+    expect([f.controller.state.editMode, f.controller.state.editorInitialValue]).toEqual([true, choice === "resume" ? "captured" : "Refreshed"]);
+    expect(capture).toHaveBeenCalledExactlyOnceWith("folder/P", 0);
+  });
+
+  it.each(["resource", "session", "read-only", "cancel", "dispose"])("fences a queued recovery route effect after %s", async retirement => {
+    store().save("folder/P", "retained", 1, "base");
+    const key = ref("session"), route = deferred();
+    const f = fixture({ drafts: store(), sessionKey: () => key.value }); await f.controller.mount();
+    f.router.push.mockImplementationOnce(() => route.promise);
+    f.controller.toggleEditModeHandler(); const entry = f.controller.resumeDraft();
+    if (retirement === "resource") f.context.path = "B";
+    if (retirement === "session") key.value = null;
+    if (retirement === "read-only") f.context.capabilities.canEdit = false;
+    if (retirement === "cancel") f.controller.cancelDraftRecovery();
+    if (retirement === "dispose") await f.controller.dispose();
+    f.router.currentRoute.value.fullPath = "/folder/P#source"; route.resolve();
+    expect(await entry).toBe(false);
+    expect([f.controller.state.editMode, store().load("folder/P", 0)]).toEqual([false, "retained"]);
+  });
+});
+
 describe("note workflow ownership", () => {
   it.each([
     ["Back to note view", { name: "note", fullPath: "/folder/P", hash: "", params: { path: "folder/P" }, query: {} }],
@@ -112,7 +336,7 @@ describe("note workflow ownership", () => {
     try {
       const f = fixture({ drafts: store() });
       await f.controller.mount(); f.controller.toggleEditModeHandler();
-      f.controller.setDecisionVisible("draft", false); f.controller.setEditMode();
+      f.controller.setDecisionVisible("draft", false); f.controller.resumeDraft();
       f.controller.registerEditor(f.port);
       f.controller.setBasename("Destination"); f.controller.onTitleInput();
       if (content !== "Seed") { f.input(content); await vi.advanceTimersByTimeAsync(1000); }
@@ -128,7 +352,7 @@ describe("note workflow ownership", () => {
 
   it("reports rejected draft storage while sending and acknowledging the live buffer", async () => {
     const quota = new DOMException("Storage is full", "QuotaExceededError");
-    const drafts = { load: () => null, release() {}, base() {}, save: vi.fn(() => { throw quota; }),
+    const drafts = { load: () => null, captureRecovery: () => null, release() {}, base() {}, save: vi.fn(() => { throw quota; }),
       captureAcknowledgement: vi.fn(() => completeDraft), clear() {} };
     const completeDraft = vi.fn();
     const f = fixture({ drafts });
@@ -251,7 +475,7 @@ describe("note workflow ownership", () => {
       const f = fixture({ drafts: makeDrafts() });
       await f.controller.mount(); f.controller.toggleEditModeHandler();
       expect(f.controller.state.isDraftModalVisible).toBe(true);
-      f.controller.setEditMode();
+      f.controller.resumeDraft();
       expect(f.controller.state.editorInitialValue).toBe("remembered edit");
       updateNote.mockResolvedValueOnce({ path: "folder/P", content: "saved merge" });
       const receipt = f.controller.saveHandler();
@@ -298,6 +522,27 @@ describe("note workflow ownership", () => {
     expect(await entered.promise).toBe("/folder/P");
     hold.resolve(true); await retry;
     expect([router.currentRoute.value.fullPath, f.controller.state.editMode]).toEqual(["/folder/P", false]);
+  });
+  it("keeps the first Edit admission when a second Edit arrives before route commit", async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/:path(.*)", name: "note", component: {} }] });
+    await router.push("/folder/P");
+    const f = fixture({ router, getLocation: () => ({ pathname: router.currentRoute.value.path, search: "", hash: router.currentRoute.value.hash }) });
+    await f.controller.mount();
+    const hold = deferred(), admitted = deferred();
+    router.beforeEach(f.controller.gateNavigation);
+    router.beforeResolve(to => { admitted.resolve(to.fullPath); return hold.promise; });
+    const entering = f.controller.toggleEditModeHandler();
+    try {
+      expect(await admitted.promise).toBe("/folder/P#source");
+      f.controller.toggleEditModeHandler();
+      expect([router.currentRoute.value.fullPath, f.controller.state.editMode]).toEqual(["/folder/P", false]);
+    } finally { hold.resolve(true); }
+    await entering;
+    expect([router.currentRoute.value.fullPath, f.controller.state.editMode, f.controller.currentBuffer()])
+      .toEqual(["/folder/P#source", true, "Seed"]);
+    expect(f.drafts.captureRecovery.mock.calls).toEqual([["folder/P", 0]]);
+    expect(f.adapters.publish.mock.calls.filter(([topic]) => topic === TOPICS.NOTE_EDIT_START))
+      .toEqual([[TOPICS.NOTE_EDIT_START, { path: "folder/P" }]]);
   });
   it.each(["entry", "history", "mode"])("retired Edit admission cannot commit the %s fragment", async intent => {
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/:path(.*)", name: "note", component: {} }] });
@@ -934,8 +1179,8 @@ describe("note workflow ownership", () => {
     const f = fixture(); f.location.hash = "#source:L4-6"; f.drafts.load.mockReturnValue("Draft");
     await f.controller.mount();
     expect(f.controller.state).toMatchObject({ isDraftModalVisible: true, editMode: false });
-    if (choice === "delete") { f.controller.clearDraft(); f.drafts.load.mockReturnValue(null); }
-    f.controller.setEditMode();
+    if (choice === "delete") f.controller.discardRecoveredDraft();
+    else f.controller.resumeDraft();
     expect(f.controller.state).toMatchObject({ editorMode: "markdown", editorInitialLine: { from: 4, to: 6 }, editorInitialValue: choice === "resume" ? "Draft" : "Seed" });
     expect(f.controller.isDirty()).toBe(choice === "resume");
   });

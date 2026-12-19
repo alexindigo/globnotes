@@ -3,18 +3,39 @@ import { computed, reactive, readonly, watch } from "vue";
 import { getConflict, resolveConflict } from "./api.js";
 import { subscribe, TOPICS } from "./bus/index.js";
 import { conflictFileHref, conflictsTarget, sameConflictPair } from "./conflictNavigation.js";
-import { createConflictDraftStore } from "./conflictDrafts.js";
+import { createConflictDraftStore, createIdentityConflictDraftStore } from "./conflictDrafts.js";
 import { registerSessionParticipant } from "./sessionActions.js";
 import { createUnloadConfirmation } from "./unloadGuard.js";
-import { classifyNoteSaveFailure, NOTE_SAVE_OBSERVATION_MS } from "./noteSaveQueue.js";
+import { classifyNoteSaveFailure, isCredentialsRefused, NOTE_SAVE_OBSERVATION_MS } from "./noteSaveQueue.js";
 import { requestReauthentication } from "./reauthentication.js";
 import { operationError } from "./operationErrors.js";
 import { readPathPrefix } from "./pathPrefix.js";
 import { createConflictReadRetry } from "./conflictReadRetry.js";
+import { identityOwnerKey } from "../shared/identity_session.ts";
+import { bindContext } from "./sessionContext.js";
 
 const bases = pair => ({ original: { kind: "version", version: pair.original.version }, copy: { kind: "version", version: pair.copy.version } });
 const labels = { original: "Keep original", copy: "Keep conflict copy", both: "Keep both", merge: "Save merge" };
 const freeze = value => { if (value && typeof value === "object") { Object.values(value).forEach(freeze); Object.freeze(value); } return value; };
+
+export function createIdentityConflictResolutionController({ session, prefix = readPathPrefix(), draftAdapters, ...adapters }) {
+  let owner = identityOwnerKey(session.snapshot()), principal = session.snapshot().principal;
+  const makeDrafts = () => createIdentityConflictDraftStore({ prefix, identity: session.snapshot, tokens: session.tokens, ...draftAdapters });
+  let store = makeDrafts();
+  const drafts = Object.fromEntries(["save", "load", "clear", "clearAcknowledged", "release"].map(name => [name, (...args) => store[name](...args)]));
+  const canRead = () => session.key() != null && session.snapshot().capabilities?.canRead === true;
+  function rebindReader() {
+    const current = session.snapshot().principal;
+    if (!canRead() || principal?.kind === "account" && current?.kind === "account" && principal.id !== current.id) return false;
+    store.release(); store = makeDrafts(); owner = identityOwnerKey(session.snapshot()); principal = current; return true;
+  }
+  return createConflictResolutionController({ ...adapters, drafts,
+    sessionKey: session.key, captureSession: session.capture, captureVault: session.captureVault,
+    ownerScope: () => identityOwnerKey(session.snapshot()), ownerCurrent: () => identityOwnerKey(session.snapshot()) === owner,
+    canRead, rebindReader,
+    getContext: () => ({ scope: JSON.stringify([prefix, owner]), writable: session.key() != null && session.snapshot().capabilities?.canEdit === true }),
+    requestAuthentication: session.requestReauthentication, captureAuthentication: session.captureReauthentication });
+}
 
 /** One URL-selected comparison owns reads, local draft and exactly one wire.
  * Observation failure is never cancellation of an admitted server operation. */
@@ -24,11 +45,13 @@ export function createConflictResolutionController({ read = getConflict, send = 
   getContext = () => ({ writable: true, scope: `${readPathPrefix()}:globnotes` }),
   drafts = createConflictDraftStore(), registerParticipant = registerSessionParticipant,
   unload = createUnloadConfirmation(), requestAuthentication = requestReauthentication,
-  observationMs = NOTE_SAVE_OBSERVATION_MS, lifetime } = {}) {
+  observationMs = NOTE_SAVE_OBSERVATION_MS, lifetime, sessionKey = () => null,
+  captureSession = () => () => true, captureVault, ownerScope = () => null, ownerCurrent = () => true,
+  canRead = () => true, captureAuthentication = () => requestAuthentication, rebindReader = () => false } = {}) {
   const state = reactive({ id: null, status: "idle", pair: null, reading: false, reviewRequired: false,
     error: "", feedback: "", settledByUs: false, originalHref: "", copyHref: "", merge: false, draft: "",
     recovered: false, confirmation: null, decision: null, busy: false, unknown: false,
-    authenticationRequired: false, retainedFailure: false, draftRetained: false,
+    authenticationRequired: false, retainedFailure: false, draftRetained: false, resolutionRetired: false,
     resolvedElsewhere: computed(() => state.status === "resolved" && !state.settledByUs),
     // General status belongs to the same flags as authority/capabilities. Only
     // specific operation/storage feedback and acknowledged receipts are stored.
@@ -36,23 +59,44 @@ export function createConflictResolutionController({ read = getConflict, send = 
       ? "Not saved. Sign in to finish this resolution; your choice and merge draft are retained."
       : state.busy ? "Resolving..."
       : state.unknown ? "The resolution outcome is unknown. Your choice and merge draft are retained. Review current versions; do not resend."
+      : state.resolutionRetired && state.retainedFailure ? "Resolution observation ended after the account or vault changed. Your choice and merge draft are retained. Do not resend."
+      : state.status === "retired" ? "The account changed. Reload to continue."
       : state.resolvedElsewhere && hasDraft() ? "The conflict is closed. Any unacknowledged merge draft is retained until you discard it." : "")),
     canResolve: computed(() => state.status === "open" && !state.reviewRequired && !state.error &&
-      !state.busy && !state.unknown && !state.authenticationRequired && !state.recovered && getContext().writable !== false),
+      !state.busy && !state.unknown && !state.authenticationRequired && !state.recovered && !state.resolutionRetired &&
+      canRead() && ownsDraft() && getContext().writable !== false),
     canKeep: computed(() => state.canResolve && !state.merge),
     canMerge: computed(() => state.canResolve && !state.merge && editable()),
     canSaveMerge: computed(() => state.canResolve && state.merge && editable()),
+    canEditDraft: computed(canEditDraft),
   });
   let generation = 0, flight = null, dirty = false, pending = null, disposed = false, releases = [];
   let wire = null, choice = null, recovered = null, draftBase = null, draftRevision = 0, seed = "", scope = "";
   let reviewLocked = false;
+  let selectedSession, selectedVault, readGeneration = 0;
   let decision = null, departure = null, mounted = false;
+  const retiredResolutions = new Set();
+  const resolutionKey = (owner, id) => JSON.stringify([owner, id]);
   const retry = createConflictReadRetry(refresh, { lifetime });
   const current = own => !disposed && own === generation;
   const editable = () => [state.pair?.original, state.pair?.copy].every(member => member?.preview === "text" && typeof member.content === "string");
   const hasDraft = () => state.recovered || state.draftRetained || (state.merge && state.draft !== seed);
   const hasUnsavedChanges = () => hasDraft() || state.busy || state.unknown || state.authenticationRequired || state.retainedFailure;
   const stopUnload = watch(hasUnsavedChanges, value => unload.set(value), { immediate: true, flush: "sync" });
+
+  function ownsVault(vault) {
+    return captureVault === undefined || !!vault?.current();
+  }
+  function ownsDraft() {
+    return ownerCurrent() && ownsVault(selectedVault);
+  }
+  function canEditDraft() {
+    return !disposed && state.status === "open" && state.merge && !state.busy && !state.authenticationRequired && ownsDraft();
+  }
+  function captureLive(vault) {
+    const session = captureSession();
+    return bindContext(() => session() && ownsVault(vault), () => generation, sessionKey, ownerScope, canRead, ownerCurrent);
+  }
 
   function persist() {
     if (!state.merge || !hasDraft()) return;
@@ -65,7 +109,13 @@ export function createConflictResolutionController({ read = getConflict, send = 
     state.pair = pair; state.status = "open"; state.reviewRequired = false; reviewLocked = false; pending = null;
     state.originalHref = fileHref(pair.original.path); state.copyHref = fileHref(pair.copy.path);
   }
-  function closed() {
+  function detachObservation() {
+    const entry = wire;
+    wire = null;
+    clearTimeout(entry.timer);
+    entry.finish(false);
+  }
+  function closed(live = true) {
     state.status = "resolved"; pending = null; state.reviewRequired = false; cancelConfirmation();
     if (!state.settledByUs) state.feedback = "";
     // Closed state prevents all future effects for this record. It does not ACK
@@ -73,21 +123,25 @@ export function createConflictResolutionController({ read = getConflict, send = 
     state.unknown = false; state.authenticationRequired = false; state.retainedFailure = false;
     if (wire) {
       wire.closed = true;
-      if (!wire.inFlight) { clearTimeout(wire.timer); wire.finish(false); wire = null; state.busy = false; }
+      if (!wire.inFlight) { detachObservation(); state.busy = false; }
     }
-    inbox?.refresh?.();
+    if (live) inbox?.refresh?.();
   }
   async function refresh() {
-    if (disposed || !state.id) return;
+    if (disposed || !state.id || !canRead() || !ownerCurrent()) return;
+    const vault = selectedVault;
+    if (!ownsVault(vault)) return;
     retry.begin();
     if (flight) { dirty = true; return flight; }
     state.reading = true;
-    const own = generation, id = state.id;
+    const own = generation, id = state.id, readOwn = readGeneration, authority = captureLive(vault).bind(() => readGeneration);
+    const authenticate = captureAuthentication();
     const work = (async () => {
       await Promise.resolve();
       try {
-        const fresh = await read(id);
-        if (!current(own) || dirty) return;
+        authority.assert();
+        const fresh = await read(id, ...(vault ? [vault] : []));
+        if (!current(own) || readOwn !== readGeneration || !authority() || dirty) return;
         retry.reset();
         state.error = "";
         if (fresh.state === "resolved") closed();
@@ -96,18 +150,20 @@ export function createConflictResolutionController({ read = getConflict, send = 
         else if (!reviewLocked) accept(fresh);
         else pending = fresh;
       } catch (error) {
-        if (!current(own) || dirty) return;
+        if (!current(own) || readOwn !== readGeneration || !authority() || dirty) return;
         if (error.response?.status === 404) { state.status = "missing"; state.pair = null; cancelConfirmation(); }
         else {
           state.error = "Could not load comparison."; if (!state.pair) state.status = "error";
           retry.failed(error);
           if (error.response?.status === 401) {
             persist();
-            Promise.resolve(requestAuthentication()).then(ok => { if (ok && current(own)) refresh(); }).catch(() => {});
+            Promise.resolve(authenticate()).then(ok => {
+              if (ok && current(own) && ownerCurrent() && ownsVault(vault)) refresh();
+            }).catch(() => {});
           }
         }
       } finally {
-        if (current(own)) {
+        if (current(own) && readOwn === readGeneration) {
           flight = null;
           // A superseded read still owns the pending layout until its successor
           // publishes the authoritative pair and capabilities together.
@@ -119,19 +175,30 @@ export function createConflictResolutionController({ read = getConflict, send = 
     flight = work; return work;
   }
   function select(id) {
-    if (state.id === id || disposed) return;
+    if (disposed || state.id === id && selectedSession === sessionKey()) return;
     // Route guards settle authority before prop changes. A direct consumer must
     // use that same guard; refusing here prevents silently abandoning a draft.
     if (hasUnsavedChanges()) return false;
+    if (wire) {
+      // Only selecting another record releases a confirmed-closed wire before
+      // transport drains. Context refreshes can also select the same id or null.
+      if (!wire.closed || !id || id === state.id) return false;
+      detachObservation();
+    }
     retry.reset();
-    generation++; flight = null; dirty = false; pending = null; cancelConfirmation(); drafts.release();
+    generation++; readGeneration++; selectedSession = sessionKey(); selectedVault = captureVault?.();
+    flight = null; dirty = false; pending = null; cancelConfirmation(); drafts.release();
     scope = getContext().scope ?? `${readPathPrefix()}:globnotes`;
     draftBase = null; draftRevision = 0; recovered = null; seed = ""; reviewLocked = false;
+    const resolutionRetired = retiredResolutions.has(resolutionKey(ownerScope(), id));
     Object.assign(state, { id, status: id ? "loading" : "idle", pair: null, reading: false, reviewRequired: false, error: "", feedback: "", settledByUs: false,
-      merge: false, draft: "", recovered: false, draftRetained: false, retainedFailure: false });
-    if (id) {
-      try { recovered = drafts.load(scope, id); } catch { state.feedback = "Could not read the browser merge draft."; }
-      state.recovered = !!recovered;
+      merge: false, draft: "", recovered: false, draftRetained: false, retainedFailure: false, resolutionRetired, originalHref: "", copyHref: "" });
+    if (id && canRead()) {
+      if (!ownerCurrent()) { state.status = "retired"; return; }
+      if (ownsVault(selectedVault)) {
+        try { recovered = drafts.load(scope, id); } catch { state.feedback = "Could not read the browser merge draft."; }
+        state.recovered = !!recovered;
+      }
     }
     return refresh();
   }
@@ -153,11 +220,12 @@ export function createConflictResolutionController({ read = getConflict, send = 
   async function reviewCurrent() {
     // Read past a superseded in-flight read, then accept only this explicit
     // review's latest complete pair. Never clear an open unknown-wire barrier.
-    const own = generation; cancelConfirmation();
-    if (flight) { await flight; if (!current(own)) return; }
+    if (!canRead() || !ownerCurrent()) return;
+    const own = generation, authority = captureLive(selectedVault).bind(() => readGeneration); cancelConfirmation();
+    if (flight) { await flight; if (!current(own) || !authority()) return; }
     pending = null; await refresh();
-    while (current(own) && flight) await flight;
-    if (!current(own) || state.error || state.status === "resolved") return;
+    while (current(own) && authority() && flight) await flight;
+    if (!current(own) || !authority() || state.error || state.status === "resolved") return;
     if (pending) accept(pending);
     if (state.merge && state.status === "open" && !state.reviewRequired) {
       draftBase = { revision: state.pair.revision, base: bases(state.pair) }; persist();
@@ -169,27 +237,40 @@ export function createConflictResolutionController({ read = getConflict, send = 
     draftBase = { revision: state.pair.revision, base: bases(state.pair) }; return true;
   }
   function setDraft(text) {
-    if (!state.merge || state.busy || state.authenticationRequired || typeof text !== "string" || text === state.draft) return;
+    if (!canEditDraft() || typeof text !== "string" || text === state.draft) return;
     state.draft = text; draftRevision++; state.draftRetained = true; cancelConfirmation(); persist();
   }
   function resumeDraft() {
-    if (!recovered) return;
+    if (disposed || !ownsDraft() || !recovered) return;
     state.draft = recovered.content; draftBase = { revision: recovered.revision, base: recovered.base };
     seed = state.pair?.original.content ?? ""; state.merge = true; state.recovered = false; state.draftRetained = true;
     recovered = null; markChanged(true);
   }
   function discard() {
-    if (state.busy || state.unknown || state.authenticationRequired) return false;
-    try { drafts.clear(); } catch { state.feedback = "Could not discard the browser draft. Your text is retained."; return false; }
+    if (disposed || state.busy || state.unknown || state.authenticationRequired) return false;
+    const retired = !ownsDraft();
+    let cleared;
+    try { cleared = retired ? "skipped" : drafts.clear(); }
+    catch { state.feedback = "Could not discard the browser draft. Your text is retained."; return false; }
+    const keptDraft = cleared === "skipped" && hasDraft();
+    if (cleared === "skipped") drafts.release();
     state.merge = false; state.draft = ""; state.recovered = false; state.draftRetained = false;
-    state.retainedFailure = false; recovered = null; draftBase = null; wire = null; cancelConfirmation(); return true;
+    state.retainedFailure = false; recovered = null; draftBase = null; wire = null; cancelConfirmation();
+    if (retired) {
+      contextChanged();
+      if (state.status === "loading" && canRead() && !ownsDraft()) state.status = "missing";
+    }
+    if (keptDraft) state.feedback = "The merge editor was closed. The browser draft remains stored.";
+    return true;
   }
   function capture(action, autoReturn) {
-    return freeze({ id: state.id, generation, action, draftRevision, autoReturn,
+    const vault = selectedVault;
+    return freeze({ id: state.id, generation, owner: ownerScope(), action, draftRevision, autoReturn, vault,
+      authority: captureLive(vault).bind(() => getContext().writable), authenticate: captureAuthentication(),
       payload: { action, revision: state.pair.revision, base: bases(state.pair), ...(action === "merge" ? { content: state.draft } : {}) } });
   }
   function choose(action) {
-    if (!Object.hasOwn(labels, action)) return false;
+    if (disposed || !Object.hasOwn(labels, action)) return false;
     if (action === "merge" ? !state.canSaveMerge : !state.canKeep) return false;
     const captured = capture(action, true);
     if (action === "both") return dispatch(captured);
@@ -212,26 +293,51 @@ export function createConflictResolutionController({ read = getConflict, send = 
       Array.isArray(result.removed) && result.removed.every(path => typeof path === "string");
   }
   function dispatch(captured) {
-    if (wire || !state.canResolve || captured.generation !== generation) return Promise.resolve(false);
-    const entry = { captured, inFlight: false, timedOut: false, finished: false };
+    if (disposed || wire || !state.canResolve || captured.generation !== generation || !captured.authority()) return Promise.resolve(false);
+    const entry = { captured, authority: captured.authority, inFlight: false, timedOut: false, finished: false,
+      retireUnownedObservation };
     entry.completion = new Promise(resolve => { entry.finish = result => { if (!entry.finished) { entry.finished = true; resolve(result); } }; });
     wire = entry; state.busy = true; state.retainedFailure = false; state.feedback = "";
-    const owns = () => current(captured.generation) && wire === entry;
+    const owns = () => current(captured.generation) && wire === entry && ownerCurrent() && ownerScope() === captured.owner && ownsVault(captured.vault);
+    const live = () => owns() && entry.authority() && canRead() && getContext().writable !== false;
+    function retireUnownedObservation() {
+      if (owns()) return false;
+      clearTimeout(entry.timer);
+      if (wire === entry) {
+        const confirmedClean = entry.closed && !hasDraft();
+        if (!confirmedClean) {
+          retiredResolutions.add(resolutionKey(captured.owner, captured.id));
+          wire = null;
+          Object.assign(state, { resolutionRetired: true, retainedFailure: true });
+        }
+        Object.assign(state, { busy: false, unknown: false, authenticationRequired: false });
+        if (confirmedClean && !entry.inFlight) {
+          // A confirmed closure needs no retained choice. Keep the wire slot
+          // until transport drains, then let the clean comparison rebind.
+          wire = null;
+          contextChanged();
+        }
+      }
+      entry.finish(false);
+      return true;
+    }
     function armObservation() { entry.timer = setTimeout(() => {
-      if (!owns()) return;
-      entry.timedOut = true; state.busy = false; state.unknown = !entry.closed;
+      entry.timedOut = true;
+      if (retireUnownedObservation()) return;
+      state.busy = false; state.unknown = !entry.closed;
       entry.finish(false);
     }, observationMs); }
     async function run() {
       try {
+        entry.authority.assert();
         entry.inFlight = true;
         armObservation();
-        const result = await send(captured.id, captured.payload);
+        const result = await send(captured.id, captured.payload, ...(captured.vault ? [captured.vault] : []));
         entry.inFlight = false;
         if (!owns()) return;
         if (!validReceipt(result, captured)) throw Error("Unrecognized resolution receipt");
         clearTimeout(entry.timer); wire = null; state.busy = false; state.unknown = false; state.authenticationRequired = false;
-        if (result.alreadyResolved) { closed(); entry.finish(false); return; }
+        if (result.alreadyResolved) { closed(entry.authority()); entry.finish(false); return; }
         state.status = "resolved"; state.reviewRequired = false; state.settledByUs = true;
         if (captured.action === "merge" && draftRevision === captured.draftRevision && state.draft === captured.payload.content) {
           try { drafts.clearAcknowledged(captured.draftRevision); }
@@ -242,21 +348,26 @@ export function createConflictResolutionController({ read = getConflict, send = 
           state.merge = false; state.draft = ""; state.draftRetained = false;
         }
         const message = `Kept ${result.remaining.map(file => file.path).join(" and ")}.${result.removed.length ? ` Removed ${result.removed.join(" and ")}.` : " Both files remain at their existing names."}`;
-        state.feedback = message; inbox?.resolved?.(message); entry.finish(true);
+        state.feedback = message;
+        if (entry.authority()) inbox?.resolved?.(message);
+        entry.finish(entry.authority());
         // A failed observation has already aborted its navigation/logout. Late
         // acknowledgement updates truth only; it never revives that transition.
-        if (!entry.timedOut && !entry.transitionAborted && captured.autoReturn && !hasDraft()) navigate(conflictsTarget());
+        if (entry.authority() && !entry.timedOut && !entry.transitionAborted && captured.autoReturn && !hasDraft()) navigate(conflictsTarget());
       } catch (error) {
         entry.inFlight = false;
         if (!owns()) return;
         const data = error?.response?.data;
-        if (!entry.timedOut && error?.response?.status === 401 && data?.detail === "Invalid authentication credentials") {
+        if (!entry.timedOut && isCredentialsRefused(error)) {
           clearTimeout(entry.timer);
           state.authenticationRequired = true; state.busy = false; persist();
           let accepted = false;
-          try { accepted = await requestAuthentication(); } catch { /* retain the same authenticated-retry choice */ }
+          try { accepted = await captured.authenticate(); } catch { /* retain the same authenticated-retry choice */ }
           if (!owns() || entry.timedOut) return;
-          if (accepted) { state.authenticationRequired = false; state.busy = true; return run(); }
+          if (accepted && !entry.closed && canRead() && getContext().writable !== false) {
+            entry.authority = captureLive(captured.vault).bind(() => getContext().writable);
+            if (live()) { state.authenticationRequired = false; state.busy = true; return run(); }
+          }
           clearTimeout(entry.timer); state.authenticationRequired = false; state.retainedFailure = true; wire = null;
           markChanged(true); refresh(); entry.finish(false); return;
         }
@@ -271,6 +382,8 @@ export function createConflictResolutionController({ read = getConflict, send = 
           state.feedback = "";
         }
         entry.finish(false);
+      } finally {
+        retireUnownedObservation();
       }
     }
     run(); return entry.completion;
@@ -294,10 +407,16 @@ export function createConflictResolutionController({ read = getConflict, send = 
     if (decision) return decision.promise;
     const entry = { generation };
     entry.promise = new Promise(resolve => { entry.resolve = resolve; }); decision = entry;
-    state.decision = { reason, canSave: allowSave && state.canSaveMerge,
-      message: state.canSaveMerge && allowSave
+    const saveOffered = allowSave && state.canSaveMerge;
+    const canSave = computed(() => saveOffered && state.canSaveMerge);
+    const keepStoredDraft = computed(() => hasDraft() && !ownsDraft());
+    state.decision = { reason, saveOffered, canSave,
+      discardLabel: computed(() => keepStoredDraft.value ? "Close merge editor" : "Discard draft"),
+      message: computed(() => keepStoredDraft.value
+        ? "Close the merge editor and leave the browser draft stored, or cancel? Vault files will not be changed."
+        : canSave.value
         ? `Save merge to ${state.pair.original.path} and delete ${state.pair.copy.path}, discard only the local draft, or cancel?`
-        : "Discard only the local merge draft and retained choice, or cancel? Vault files will not be changed." };
+        : "Discard only the local merge draft and retained choice, or cancel? Vault files will not be changed.") };
     return entry.promise;
   }
   function onDecision(value) {
@@ -331,22 +450,29 @@ export function createConflictResolutionController({ read = getConflict, send = 
     }
     return discard();
   }
+  function contextChanged() {
+    if (disposed) return;
+    retry.reset(); readGeneration++; flight = null; dirty = false; pending = null; state.reading = false;
+    if (wire && (wire.timedOut || state.unknown)) wire.retireUnownedObservation();
+    if (hasUnsavedChanges() || wire) { markChanged(true); return; }
+    if (!ownerCurrent() && canRead()) rebindReader();
+    // Keep the selected URL, but retire its clean projection synchronously. A
+    // renewed session must reload even when it selects the very same id.
+    selectedSession = undefined;
+    return select(state.id);
+  }
+  const stopContext = watch([sessionKey, canRead, ownerScope, ownerCurrent], contextChanged, { flush: "sync" });
   return { state: readonly(state), select, mount, refresh, reviewCurrent, choose, confirmResolution, cancelConfirmation,
     editMerge, setDraft, resumeDraft, discard, cancelMerge, hasUnsavedChanges, settlePending, requestDecision, onDecision,
     gateNavigation, saveForDeparture,
-    contextChanged() {
-      // Credential recovery keeps the participant/draft alive. Real departures
-      // are guarded before context retirement and clear private visible data.
-      if (hasUnsavedChanges()) { markChanged(true); return; }
-      const id = state.id; state.id = null; return select(inbox?.state.available ? id : null);
-    },
+    contextChanged,
     back: () => navigate(conflictsTarget()),
     async followFile(event, href) { event.preventDefault(); if (await gateNavigation()) openFile(href); },
     dispose() {
       if (disposed) return;
       persist(); onDecision("cancel"); disposed = true; generation++; retry.dispose();
-      if (wire) { clearTimeout(wire.timer); wire.finish(false); }
-      releases.splice(0).forEach(release => release()); stopUnload(); unload.dispose(); drafts.release();
+      if (wire) detachObservation();
+      releases.splice(0).forEach(release => release()); stopContext(); stopUnload(); unload.dispose(); drafts.release();
     },
   };
 }

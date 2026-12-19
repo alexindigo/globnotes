@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { classifyNoteSaveFailure } from "../noteSaveQueue.js";
+import { classifyNoteSaveFailure, isCredentialsRefused } from "../noteSaveQueue.js";
 
 describe("Save admission certainty", () => {
+  it("permits authentication retry only for the typed 401, independently of detail prose", () => {
+    for (const detail of [undefined, "Invalid authentication credentials.", "Changed display text"]) {
+      expect(isCredentialsRefused({ response: { status: 401, data: { code: "credentials_refused", detail } } })).toBe(true);
+      expect(isCredentialsRefused({ response: { status: 401, data: { detail } } })).toBe(false);
+    }
+    expect(isCredentialsRefused({ response: { status: 403, data: { code: "credentials_refused" } } })).toBe(false);
+    expect(isCredentialsRefused({ response: { status: 401, data: { code: "operation_partial" } } })).toBe(false);
+    expect(isCredentialsRefused(Error("lost"))).toBe(false);
+  });
   it.each([
     [401, "credentials_refused"],
     [403, "operation_not_permitted"],

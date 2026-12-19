@@ -14,6 +14,8 @@ import { TOPICS } from "../bus/index.js";
 import { getStoredToken, isCurrentTokenStored, storeToken } from "../tokenStorage.js";
 import { identityOwnerKey } from "../../shared/identity_session.ts";
 import { identityFixtureIO } from "./helpers/account-projection.js";
+import { createIdentityNoteDraftStore } from "../noteDrafts.js";
+import ConfirmModal from "../components/ConfirmModal.vue";
 
 const projection = {
   principal: { kind: "account", id: "alice", login: "alice" }, accountId: "alice",
@@ -116,6 +118,90 @@ async function applyRename(field = "Folder (root)", event = "blur") {
 }
 async function acknowledge(index, path, text) { pending[index].resolve({ path, content: text }); await flushPromises(); }
 const live = () => document.querySelector(".cm-content")?.textContent;
+
+function recoveryStore() {
+  return createIdentityNoteDraftStore({ prefix: "", identity: () => projection,
+    tokens: { isCurrentTokenStored: () => false } });
+}
+function draftModal() {
+  return wrapper.findAllComponents(ConfirmModal).find(modal => modal.props("title") === "Draft Detected");
+}
+
+describe("exact-resource recovery through mounted Note and ConfirmModal", () => {
+  it.each([["", "Resume Draft"], ["", "Delete Draft"], ["B draft", "Resume Draft"], ["B draft", "Delete Draft"]])(
+    "reuses Note A for B's %j draft and %s", async (draft, decision) => {
+      const owner = wrapper.findComponent(NoteView).vm.$;
+      await enter(); await enter();
+      expect(document.querySelector(".cm-content")).toBeNull();
+      recoveryStore().save("NoteA", "A retained", 1, "A original base");
+      recoveryStore().save("NoteB", draft, 1, "B original\r\nbase");
+      const aBytes = sessionStorage.getItem(draftKey("NoteA"));
+      window.history.replaceState(null, "", "/NoteB#source:L1");
+      await holder.router.push("/NoteB#source:L1"); await flushPromises();
+      expect(wrapper.findComponent(NoteView).vm.$).toBe(owner);
+      expect(draftModal().props("modelValue")).toBe(true);
+      expect(document.querySelector(".cm-content")).toBeNull();
+      button(decision, document.querySelector('[data-modal-top="true"]')).click(); await flushPromises();
+      const modal = draftModal();
+      expect(modal.emitted("update:modelValue")).toEqual([[false]]);
+      expect(modal.emitted(decision === "Resume Draft" ? "confirm" : "reject")).toEqual([[]]);
+      expect(modal.props("modelValue")).toBe(false);
+      expect(wrapper.findComponent({ name: "MarkdownEditor" }).props("initialValue"))
+        .toBe(decision === "Resume Draft" ? draft : "Seed\n");
+      expect(wrapper.findComponent({ name: "MarkdownEditor" }).props("initialLine")).toEqual({ from: 1, to: 1 });
+      expect(sessionStorage.getItem(draftKey("NoteA"))).toBe(aBytes);
+      if (decision === "Delete Draft") expect(sessionStorage.getItem(draftKey("NoteB"))).toBeNull();
+      await content("B chosen edit"); await clickSave();
+      expect(pending[0].args).toEqual(boundWrite("NoteB", "NoteB", "B chosen edit", "none", decision === "Resume Draft" ? "B original\r\nbase" : "Seed\n"));
+      await acknowledge(0, "NoteB", "B chosen edit");
+      expect([live(), sessionStorage.getItem(draftKey("NoteA")), sessionStorage.getItem(draftKey("NoteB"))])
+        .toEqual(["B chosen edit", aBytes, null]);
+    });
+
+  it("actual modal cancel preserves storage and stale decisions after resource change do nothing", async () => {
+    recoveryStore().save("NoteA", "retained", 1, "base");
+    const bytes = sessionStorage.getItem(draftKey("NoteA"));
+    await enter();
+    button("Cancel", document.querySelector('[data-modal-top="true"]')).click(); await flushPromises();
+    expect(draftModal().emitted("update:modelValue")).toEqual([[false]]);
+    expect(draftModal().emitted("cancel")).toEqual([[]]);
+    expect([document.querySelector(".cm-content"), sessionStorage.getItem(draftKey("NoteA"))]).toEqual([null, bytes]);
+    await enter(); const oldModal = draftModal();
+    window.history.replaceState(null, "", "/NoteB");
+    await holder.router.push("/NoteB"); await flushPromises();
+    expect(draftModal().props("modelValue")).toBe(false);
+    oldModal.vm.$emit("reject"); oldModal.vm.$emit("confirm"); await flushPromises();
+    expect([document.querySelector(".cm-content"), sessionStorage.getItem(draftKey("NoteA")), pending.length]).toEqual([null, bytes, 0]);
+  });
+
+  it.each([false, true])("queued modal Resume retains initialization and fences retired authority (%s)", async retire => {
+    recoveryStore().save("NoteA", "captured", 1, "captured base");
+    const gate = deferred(), reached = deferred();
+    const removeGuard = holder.router.beforeResolve(to => {
+      if (to.fullPath === "/NoteA#source") { reached.resolve(); return gate.promise; }
+    });
+    try {
+      await enter();
+      button("Resume Draft", document.querySelector('[data-modal-top="true"]')).click();
+      await reached.promise;
+      recoveryStore().save("NoteA", "replacement", 2, "replacement base");
+      if (retire) useGlobalStore().config.capabilities.canEdit = false;
+      gate.resolve(); await flushPromises();
+      if (retire) {
+        expect(document.querySelector(".cm-content")).toBeNull();
+        expect(pending).toEqual([]);
+      } else {
+        expect(live()).toBe("captured");
+        await content("chosen edit"); await clickSave();
+        expect(pending[0].args).toEqual(boundWrite("NoteA", "NoteA", "chosen edit", "none", "captured base"));
+        await acknowledge(0, "NoteA", "chosen edit");
+      }
+    } finally {
+      gate.resolve(); removeGuard();
+      if (retire) useGlobalStore().config.capabilities.canEdit = true;
+    }
+  });
+});
 
 describe("foreground FIFO through the real Note", () => {
   it("Open original waits for retargeted FIFO work through the existing navigation gate", async () => {
@@ -361,8 +447,11 @@ describe("foreground FIFO through the real Note", () => {
     getNotes.mockResolvedValueOnce(["NoteA", "Renamed", "Reference"].map(path => ({ path })));
     getNote.mockResolvedValueOnce({ path: "Reference", content: "[[NoteA]]" });
     await applyRename("Title", "Enter"); await acknowledge(0, "Renamed", "Saved text");
-    expect(getNotes).toHaveBeenCalledWith("NoteA", undefined, undefined, undefined, true);
-    expect(pending[1].args).toEqual(["Reference", "Reference", "[[Renamed]]", "none", "[[NoteA]]", "refuse"]);
+    const vault = pending[0].args.at(-1);
+    expect(vault.target.id).toBe(projection.vaultId);
+    expect(getNotes.mock.calls).toEqual([["NoteA", undefined, undefined, undefined, true, undefined, vault]]);
+    expect(getNote).toHaveBeenLastCalledWith("Reference", vault);
+    expect(pending[1].args).toEqual(["Reference", "Reference", "[[Renamed]]", "none", "[[NoteA]]", "refuse", vault]);
     expect(live()).toBe("Saved text");
     await acknowledge(1, "Reference", "[[Renamed]]");
     expect(toastConsumer.add).toHaveBeenCalledWith(expect.objectContaining({ summary: "Links updated", detail: "Updated links in 1 note(s).", severity: "success" }));

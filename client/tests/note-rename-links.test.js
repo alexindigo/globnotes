@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getNote, getNotes, updateNote } from "../api.js";
 import { createNoteRenameLinks } from "../noteRenameLinks.js";
+import { createSessionContext, retiredContext } from "../sessionContext.js";
 
 vi.mock("../api.js", () => ({ getNote: vi.fn(), getNotes: vi.fn(), updateNote: vi.fn() }));
 beforeEach(() => vi.clearAllMocks());
@@ -16,6 +17,47 @@ function fixture(overrides = {}) {
 }
 
 describe("best-effort rename link traversal", () => {
+  it.each(["search", "read", "update"])("retirement while %s is held stops later dispatch and live effects", async stage => {
+    const pending = deferred(), reached = deferred(), lifetime = createSessionContext();
+    const values = { search: [{ path: "A" }, { path: "B" }], read: { content: "[[target/old]]" }, update: {} };
+    const f = fixture({ search: vi.fn(async () => values.search), read: vi.fn(async () => values.read),
+      [stage]: vi.fn(() => { reached.resolve(); return pending.promise; }) });
+    const completion = f.updateRenamedLinks("target/old", "target/new", lifetime.capture());
+    await reached.promise;
+    lifetime.advanceProjection(); pending.resolve(values[stage]); await completion;
+    expect(f.search.mock.calls).toEqual([["target/old", undefined, undefined, undefined, true]]);
+    expect(f.read.mock.calls).toEqual(stage === "search" ? [] : [["A"]]);
+    expect(f.update.mock.calls).toEqual(stage === "update" ? [["A", "A", "[[target/new]]", "none", "[[target/old]]", "refuse"]] : []);
+    expect([f.updated.mock.calls, f.failed.mock.calls]).toEqual([[], []]);
+  });
+
+  it("a vault switch during the read prevents a write even while the session remains live", async () => {
+    const waiting = deferred(), reached = deferred();
+    let selected = "a";
+    const vault = { current: () => selected === "a" };
+    const f = fixture({ read: vi.fn(() => { reached.resolve(); return waiting.promise; }) });
+    const completion = f.updateRenamedLinks("target/old", "target/new", () => true, vault);
+    await reached.promise;
+    expect(f.read.mock.calls).toEqual([["probe/source", vault]]);
+    selected = "b";
+    waiting.resolve({ content: "[[target/old]]" });
+    await completion;
+    expect([f.update.mock.calls, f.updated.mock.calls, f.failed.mock.calls]).toEqual([[], [], []]);
+  });
+
+  it("an already retired capture dispatches nothing, even when a fresh projection exists", async () => {
+    const lifetime = createSessionContext(), original = lifetime.capture(), f = fixture();
+    lifetime.advanceProjection();
+    await f.updateRenamedLinks("target/old", "target/new", original);
+    expect([f.search.mock.calls, f.read.mock.calls, f.update.mock.calls, f.updated.mock.calls, f.failed.mock.calls]).toEqual([[], [], [], [], []]);
+  });
+
+  it("a transport retirement refusal ends silently rather than reporting failure of the committed rename", async () => {
+    const f = fixture({ read: vi.fn().mockRejectedValue(retiredContext()) });
+    await f.updateRenamedLinks("target/old", "target/new", createSessionContext().capture());
+    expect([f.update.mock.calls, f.updated.mock.calls, f.failed.mock.calls]).toEqual([[], [], []]);
+  });
+
   it("searches references, excludes both identities, and writes rewritten content based on the text it read", async () => {
     const f = fixture({ search: vi.fn(async () => ["target/old", "target/new", "probe/source"].map(path => ({ path }))) });
     await f.updateRenamedLinks("target/old", "target/new");
