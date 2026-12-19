@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { array, child, text } from "./http.js";
 import { MAX_WIRE, validPath } from "./crypto.js";
 import { encodePath, strongEtag, timestamp } from "./s3.js";
+import { metadataPage } from "./metadata_page.js";
 
 const utf8 = new TextEncoder();
 const quote = (value) =>
@@ -106,7 +107,13 @@ export function createWebdav(configuration, http) {
   root.pathname += baseDir ? encodePath(baseDir) + "/" : "";
   const decodedRoot = decodeURIComponent(root.pathname);
   let challenge, count = 0, serverTime = null;
-  let queue = [], visited = new Set();
+  let queue = [], visited = new Set(), pending = [], offset = 0;
+  function resetTraversal() {
+    queue = [];
+    visited = new Set();
+    pending = [];
+    offset = 0;
+  }
   const target = (key) => {
     const result = new URL(root);
     result.pathname += encodePath(key);
@@ -303,21 +310,38 @@ export function createWebdav(configuration, http) {
     // Apply to encoded native names, not the shorter canonical plaintext path.
     maxSegmentBytes: 255,
     async list(cursor) {
-      if (!cursor) {
+      if (cursor === undefined) {
+        resetTraversal();
         queue = [""];
-        visited = new Set();
       }
-      if (cursor && cursor !== "continue") {
-        throw http.invalid("Invalid WebDAV traversal state");
+      const traversal = visited;
+      try {
+        if (cursor !== undefined && cursor !== "continue") {
+          throw http.invalid("Invalid WebDAV traversal state");
+        }
+        if (offset === pending.length) {
+          const collection = queue.shift();
+          if (collection === undefined || visited.has(collection)) {
+            throw http.invalid("Repeated WebDAV collection");
+          }
+          visited.add(collection);
+          const entries = await propfind(collection);
+          if (traversal !== visited) {
+            throw http.invalid("Invalid WebDAV traversal state");
+          }
+          pending = entries;
+          offset = 0;
+          for (const entry of pending) if (entry.folder) queue.push(entry.key);
+        }
+        const page = metadataPage(pending, offset, http.invalid);
+        offset = page.offset;
+        const more = offset < pending.length || queue.length > 0;
+        if (!more) resetTraversal();
+        return { entries: page.entries, ...(more ? { next: "continue" } : {}) };
+      } catch (error) {
+        if (traversal === visited) resetTraversal();
+        throw error;
       }
-      const collection = queue.shift();
-      if (collection === undefined || visited.has(collection)) {
-        throw http.invalid("Repeated WebDAV collection");
-      }
-      visited.add(collection);
-      const entries = await propfind(collection);
-      for (const entry of entries) if (entry.folder) queue.push(entry.key);
-      return { entries, ...(queue.length ? { next: "continue" } : {}) };
     },
     async get(key) {
       const response = await request(target(key), { maximum: MAX_WIRE });
@@ -375,8 +399,7 @@ export function createWebdav(configuration, http) {
     },
     close() {
       challenge = undefined;
-      queue = [];
-      visited.clear();
+      resetTraversal();
       configuration.credentials = {};
     },
   };

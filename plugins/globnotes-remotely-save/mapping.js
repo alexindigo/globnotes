@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { hash } from "./config.js";
 import { MAX_PLAINTEXT, MAX_WIRE, validPath } from "./crypto.js";
+import { validateMetadataPage } from "./metadata_page.js";
 
 const reserved = new Set([
   "_remotely-save-metadata-on-remote.json",
@@ -104,10 +105,7 @@ export function createMapping(configuration, backend, codec, http, ctx) {
     if (!staging.pending.length && staging.more) {
       const page = await backend.list(staging.cursor);
       check();
-      if (
-        page.entries.length > 1000 ||
-        encoder.encode(JSON.stringify(page.entries)).length > 1024 * 1024
-      ) throw http.invalid("Oversized remote metadata page");
+      validateMetadataPage(page.entries, http.invalid);
       if (page.next && configuration.backend !== "webdav") {
         if (staging.tokens.has(page.next)) {
           throw http.invalid("Repeated backend continuation token");

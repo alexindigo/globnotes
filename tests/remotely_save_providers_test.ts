@@ -8,13 +8,21 @@ import {
   parseXml,
 } from "../plugins/globnotes-remotely-save/http.js";
 import { createMapping } from "../plugins/globnotes-remotely-save/mapping.js";
+import {
+  MAX_METADATA_BYTES,
+  MAX_METADATA_ENTRIES,
+  metadataPage,
+  validateMetadataPage,
+} from "../plugins/globnotes-remotely-save/metadata_page.js";
 import { createS3, signS3 } from "../plugins/globnotes-remotely-save/s3.js";
 import {
   createWebdav,
   digestAuthorization,
   digestChallenge,
 } from "../plugins/globnotes-remotely-save/webdav.js";
+import { fixtureGate, fixtureTest } from "./helpers/fixture_coordination.ts";
 import { remotelySaveRemote } from "./helpers/remotely_save_remote.ts";
+import { bounded } from "./helpers/worker_liveness.ts";
 import { createHash, createHmac } from "node:crypto";
 
 const encoder = new TextEncoder();
@@ -107,6 +115,7 @@ async function setup(
   return {
     remote,
     codec,
+    transport,
     provider,
     driver,
     discover,
@@ -116,6 +125,457 @@ async function setup(
     },
   };
 }
+
+type ProviderFixture = Awaited<ReturnType<typeof setup>>;
+
+function observeBackendPages(fixture: ProviderFixture) {
+  const pages: string[][] = [];
+  const list = fixture.transport.list;
+  fixture.transport.list = async (cursor: string | undefined) => {
+    const page = await list(cursor);
+    assert(page.entries.length <= 1000);
+    assert(encoder.encode(JSON.stringify(page.entries)).length <= 1024 * 1024);
+    pages.push(page.entries.map((entry: { key: string }) => entry.key));
+    return page;
+  };
+  return pages;
+}
+
+async function assertDriverInventory(
+  fixture: ProviderFixture,
+  expected: Map<string, Uint8Array>,
+) {
+  const entries = await fixture.discover();
+  const inventory = [];
+  for (const entry of entries) {
+    assert(entry.state === "known");
+    inventory.push([entry.path, entry.size]);
+    const read = await fixture.driver.read({
+      path: entry.path,
+      revision: entry.revision,
+    });
+    assert(read.state === "known");
+    assertEquals(read.bytes, expected.get(entry.path), entry.path);
+  }
+  assertEquals(
+    inventory.sort(([a], [b]) => String(a).localeCompare(String(b))),
+    [...expected].map(([path, bytes]) => [path, bytes.length]).sort((
+      [a],
+      [b],
+    ) => String(a).localeCompare(String(b))),
+  );
+}
+
+Deno.test("remotely-save: metadata pages share count and exact UTF-8 JSON array budgets", () => {
+  const http = createHttp(StorageError);
+  assertEquals([MAX_METADATA_ENTRIES, MAX_METADATA_BYTES], [1000, 1024 * 1024]);
+  assertEquals(metadataPage([], 0, http.invalid), { entries: [], offset: 0 });
+  validateMetadataPage([], http.invalid);
+  const rows = Array.from({ length: 1001 }, (_, i) => ({ key: String(i) }));
+  const first = metadataPage(rows, 0, http.invalid);
+  assertEquals(first, { entries: rows.slice(0, 1000), offset: 1000 });
+  assertEquals(metadataPage(rows, first.offset, http.invalid), {
+    entries: rows.slice(1000),
+    offset: 1001,
+  });
+  validateMetadataPage(first.entries, http.invalid);
+  assertThrows(
+    () => validateMetadataPage(rows, http.invalid),
+    StorageError,
+    "Oversized remote metadata page",
+  );
+  // One entry exactly fills the byte budget. A multibyte name distinguishes
+  // encoded bytes from JavaScript string length; JSON supplies the brackets.
+  const overhead = encoder.encode(JSON.stringify([{ key: "" }])).length;
+  const exact = { key: "\u00e9".repeat((MAX_METADATA_BYTES - overhead) / 2) };
+  assertEquals(
+    encoder.encode(JSON.stringify([exact])).length,
+    MAX_METADATA_BYTES,
+  );
+  validateMetadataPage([exact], http.invalid);
+  assertEquals(metadataPage([exact, { key: "tail" }], 0, http.invalid), {
+    entries: [exact],
+    offset: 1,
+  });
+  assertEquals(metadataPage([exact, { key: "tail" }], 1, http.invalid), {
+    entries: [{ key: "tail" }],
+    offset: 2,
+  });
+  const oversized = { key: exact.key + "a" };
+  for (
+    const operation of [
+      () => metadataPage([oversized], 0, http.invalid),
+      () => validateMetadataPage([oversized], http.invalid),
+    ]
+  ) {
+    const error = assertThrows(
+      operation,
+      StorageError,
+      "Oversized remote metadata page",
+    );
+    assertEquals([error.code, error.effect], ["invalid", "none"]);
+  }
+  const tail = { key: 'quote"\\\u00e9' };
+  const pairOverhead =
+    encoder.encode(JSON.stringify([{ key: "" }, tail])).length;
+  const pair = [{ key: "a".repeat(MAX_METADATA_BYTES - pairOverhead) }, tail];
+  assertEquals(encoder.encode(JSON.stringify(pair)).length, MAX_METADATA_BYTES);
+  assertEquals(metadataPage(pair, 0, http.invalid), {
+    entries: pair,
+    offset: 2,
+  });
+  validateMetadataPage(pair, http.invalid);
+  pair[0].key += "a";
+  assertEquals(metadataPage(pair, 0, http.invalid), {
+    entries: [pair[0]],
+    offset: 1,
+  });
+  assertThrows(
+    () => validateMetadataPage(pair, http.invalid),
+    StorageError,
+    "Oversized remote metadata page",
+  );
+});
+
+Deno.test("remotely-save: wide DAV pages preserve BFS inventory, exact bodies and fresh discovery", async () => {
+  const fixture = await setup("webdav");
+  try {
+    const pages = observeBackendPages(fixture);
+    const expected = new Map<string, Uint8Array>();
+    for (const [prefix, count] of [["", 1001], ["nested/", 1103]] as const) {
+      for (let i = 0; i < count; i++) {
+        const path = `${prefix}file-${i}.md`;
+        const bytes = encoder.encode(`body:${path}`);
+        expected.set(path, bytes);
+        fixture.remote.set(path, bytes);
+      }
+    }
+    fixture.remote.set("nested/deeper/leaf.md", "leaf");
+    expected.set("nested/deeper/leaf.md", encoder.encode("leaf"));
+    fixture.remote.folders.add("empty/");
+    await assertDriverInventory(fixture, expected);
+    const rootKeys = [
+      "nested/",
+      "empty/",
+      ...[...expected.keys()].filter((key) => !key.includes("/")),
+    ];
+    const nestedKeys = [
+      "nested/deeper/",
+      ...[...expected.keys()].filter((key) => key.startsWith("nested/file-")),
+    ];
+    assertEquals(pages, [
+      rootKeys.slice(0, 1000),
+      rootKeys.slice(1000),
+      nestedKeys.slice(0, 1000),
+      nestedKeys.slice(1000),
+      [],
+      ["nested/deeper/leaf.md"],
+    ]);
+    assertEquals(
+      fixture.remote.requests.filter((row) => row.method === "PROPFIND").map(
+        (row) => row.key,
+      ),
+      ["", "nested/", "empty/", "nested/deeper/"],
+    );
+    fixture.remote.objects.delete("file-1000.md");
+    expected.delete("file-1000.md");
+    fixture.remote.set("new.md", "new bytes");
+    expected.set("new.md", encoder.encode("new bytes"));
+    pages.length = 0;
+    const before = fixture.remote.requests.length;
+    await assertDriverInventory(fixture, expected);
+    assertEquals(pages.flat(), [
+      ...rootKeys.filter((key) => key !== "file-1000.md"),
+      "new.md",
+      ...nestedKeys,
+      "nested/deeper/leaf.md",
+    ]);
+    assertEquals(
+      fixture.remote.requests.slice(before).filter((row) =>
+        row.method === "PROPFIND"
+      ).map((row) => row.key),
+      ["", "nested/", "empty/", "nested/deeper/"],
+    );
+  } finally {
+    await fixture.close();
+  }
+});
+
+Deno.test("remotely-save: DAV pending pages reset on fresh traversal, invalid cursor and close", async () => {
+  const fixture = await setup("webdav");
+  try {
+    for (let i = 0; i < 1001; i++) {
+      fixture.remote.set(`old-${i}.md`, `old:${i}`);
+    }
+    const first = await fixture.transport.list(undefined);
+    assertEquals(first.entries.length, 1000);
+    assertEquals(first.next, "continue");
+    fixture.remote.objects.clear();
+    fixture.remote.set("fresh.md", "fresh");
+    assertEquals(
+      (await fixture.transport.list(undefined)).entries.map(
+        (entry: { key: string }) => entry.key,
+      ),
+      ["fresh.md"],
+    );
+    const before = fixture.remote.requests.length;
+    await assertRejects(
+      () => fixture.transport.list("continue"),
+      StorageError,
+      "Repeated WebDAV collection",
+    );
+    assertEquals(fixture.remote.requests.length, before);
+    for (let i = 0; i < 1001; i++) {
+      fixture.remote.set(`again-${i}.md`, `again:${i}`);
+    }
+    assertEquals((await fixture.transport.list(undefined)).next, "continue");
+    await assertRejects(
+      () => fixture.transport.list("invalid"),
+      StorageError,
+      "Invalid WebDAV traversal state",
+    );
+    await assertRejects(
+      () => fixture.transport.list("continue"),
+      StorageError,
+      "Repeated WebDAV collection",
+    );
+    assertEquals((await fixture.transport.list(undefined)).next, "continue");
+    fixture.transport.close();
+    await assertRejects(
+      () => fixture.transport.list("continue"),
+      StorageError,
+      "Repeated WebDAV collection",
+    );
+  } finally {
+    await fixture.close();
+  }
+});
+
+Deno.test("remotely-save: DAV close during PROPFIND cannot retain delivered children", async () => {
+  const fixture = await setup("webdav");
+  try {
+    fixture.remote.set("old.md", "old");
+    fixture.remote.fault((request) => {
+      if (request.method === "PROPFIND") fixture.transport.close();
+      return undefined;
+    });
+    await assertRejects(
+      () => fixture.transport.list(undefined),
+      StorageError,
+      "Invalid WebDAV traversal state",
+    );
+    await assertRejects(
+      () => fixture.transport.list("continue"),
+      StorageError,
+      "Repeated WebDAV collection",
+    );
+    assertEquals(fixture.remote.requests.map((row) => row.method), [
+      "PROPFIND",
+    ]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+for (const lateFailure of [false, true]) {
+  fixtureTest(
+    `remotely-save: late DAV ${
+      lateFailure ? "failure" : "success"
+    } cannot clear successor pending pages or queue`,
+    async (scope) => {
+      const admitted = fixtureGate(scope);
+      const release = fixtureGate(scope);
+      const fixture = await setup("webdav");
+      let old: ReturnType<typeof fixture.transport.list> | undefined;
+      let successor: ReturnType<typeof fixture.transport.list> | undefined;
+      try {
+        const pages = observeBackendPages(fixture);
+        const files = Array.from({ length: 1001 }, (_, i) => `file-${i}.md`);
+        for (const key of files) fixture.remote.set(key, `body:${key}`);
+        fixture.remote.set("nested/leaf.md", "leaf");
+        let held = false;
+        fixture.remote.fault(async (request) => {
+          if (request.method !== "PROPFIND" || held) return undefined;
+          held = true;
+          admitted.resolve();
+          await release.promise;
+          return lateFailure ? new Response(null, { status: 500 }) : undefined;
+        });
+        old = fixture.transport.list(undefined);
+        // Observe rejection immediately; assertion waits until the successor owns
+        // a retained tail. Cleanup joins this call even if an earlier assertion fails.
+        const settledOld = Promise.allSettled([old]);
+        await bounded(admitted.promise, "old DAV PROPFIND admission");
+        successor = fixture.transport.list(undefined);
+        const first = await bounded(successor, "successor DAV first page");
+        assertEquals(first.entries.map((entry: { key: string }) => entry.key), [
+          "nested/",
+          ...files.slice(0, 999),
+        ]);
+        assertEquals(first.next, "continue");
+        release.resolve();
+        await bounded(settledOld, "old DAV PROPFIND settlement");
+        const error = await assertRejects(
+          () => old!,
+          StorageError,
+          lateFailure
+            ? "Remote request failed"
+            : "Invalid WebDAV traversal state",
+        );
+        assertEquals(error.code, lateFailure ? "unavailable" : "invalid");
+        const tail = await fixture.transport.list(first.next);
+        assertEquals(
+          tail.entries.map((entry: { key: string }) => entry.key),
+          files.slice(999),
+        );
+        assertEquals(tail.next, "continue");
+        const nested = await fixture.transport.list(tail.next);
+        assertEquals(
+          nested.entries.map((entry: { key: string }) => entry.key),
+          ["nested/leaf.md"],
+        );
+        assertEquals(nested.next, undefined);
+        assertEquals(pages, [
+          ["nested/", ...files.slice(0, 999)],
+          files.slice(999),
+          ["nested/leaf.md"],
+        ]);
+        await assertRejects(
+          () => fixture.transport.list("continue"),
+          StorageError,
+          "Repeated WebDAV collection",
+        );
+        assertEquals(
+          fixture.remote.requests.map((row) => [row.method, row.key]),
+          [["PROPFIND", ""], ["PROPFIND", ""], ["PROPFIND", "nested/"]],
+        );
+      } finally {
+        release.resolve();
+        try {
+          await Promise.allSettled([old, successor]);
+        } finally {
+          await fixture.close();
+        }
+      }
+    },
+  );
+}
+
+Deno.test("remotely-save: empty DAV discovery completes and oversized XML still refuses", async () => {
+  const fixture = await setup("webdav");
+  try {
+    assertEquals(await fixture.transport.list(undefined), { entries: [] });
+    assertEquals(await fixture.discover(), []);
+    fixture.remote.fault((request) =>
+      request.method === "PROPFIND"
+        ? new Response("x".repeat(1024 * 1024 + 1), { status: 207 })
+        : undefined
+    );
+    const error = await assertRejects(
+      () => fixture.transport.list(undefined),
+      StorageError,
+      "Remote response is too large",
+    );
+    assertEquals([error.code, error.effect], ["invalid", "none"]);
+    fixture.remote.fault(undefined);
+    assertEquals(await fixture.discover(), []);
+  } finally {
+    await fixture.close();
+  }
+});
+
+Deno.test("remotely-save: failed wide DAV traversal exposes no staged inventory and restarts fresh", async () => {
+  const fixture = await setup("webdav");
+  try {
+    const pages = observeBackendPages(fixture);
+    for (let i = 0; i < 1001; i++) {
+      fixture.remote.set(`old-${i}.md`, `old:${i}`);
+    }
+    fixture.remote.set("nested/failed.md", "old nested");
+    fixture.remote.fault((request, key) =>
+      request.method === "PROPFIND" && key === "nested/"
+        ? new Response(null, { status: 500 })
+        : undefined
+    );
+    const exposed = [];
+    let cursor, completion;
+    do {
+      const page = await fixture.driver.discover({
+        mode: "snapshot",
+        ...(cursor ? { cursor } : {}),
+      });
+      exposed.push(...page.entries);
+      completion = page.completion;
+      cursor = page.cursor;
+    } while (cursor && completion !== "incomplete");
+    assertEquals(completion, "incomplete");
+    assertEquals(exposed.map((entry) => entry.state), ["unknown"]);
+    assertEquals(pages.map((page) => page.length), [1000, 2]);
+    await assertRejects(
+      () => fixture.transport.list("continue"),
+      StorageError,
+      "Repeated WebDAV collection",
+    );
+    fixture.remote.fault(undefined);
+    fixture.remote.objects.clear();
+    fixture.remote.set("nested/recovered.md", "recovered");
+    pages.length = 0;
+    await assertDriverInventory(
+      fixture,
+      new Map([["nested/recovered.md", encoder.encode("recovered")]]),
+    );
+    assertEquals(pages, [["nested/"], ["nested/recovered.md"]]);
+    const stale = await fixture.provider.list(undefined);
+    // Retiring mapping staging must still reject a previously issued opaque handle.
+    if (stale.next) {
+      await fixture.provider.list(undefined);
+      await assertRejects(
+        () => fixture.provider.list(stale.next),
+        StorageError,
+        "Expired inventory page handle",
+      );
+    } else {
+      throw new Error("Nested discovery must produce an intermediate handle");
+    }
+    await assertDriverInventory(
+      fixture,
+      new Map([["nested/recovered.md", encoder.encode("recovered")]]),
+    );
+  } finally {
+    await fixture.close();
+  }
+});
+
+Deno.test("remotely-save: long DAV paths remain complete within the independent XML response limit", async () => {
+  const fixture = await setup("webdav");
+  try {
+    const pages = observeBackendPages(fixture);
+    const prefix = Array.from(
+      { length: 4 },
+      (_, i) => `${i}-${"d".repeat(168)}`,
+    ).join("/") + "/";
+    const expected = new Map<string, Uint8Array>();
+    for (let i = 0; i < 600; i++) {
+      const path = `${prefix}${"n".repeat(150)}-${i}.md`;
+      const bytes = encoder.encode(`long:${i}`);
+      expected.set(path, bytes);
+      fixture.remote.set(path, bytes);
+    }
+    await assertDriverInventory(fixture, expected);
+    const folders = prefix.split("/").filter(Boolean).map((_, i, parts) =>
+      parts.slice(0, i + 1).join("/") + "/"
+    );
+    assertEquals(pages, [...folders.map((key) => [key]), [...expected.keys()]]);
+    assertEquals(
+      fixture.remote.requests.filter((row) => row.method === "PROPFIND").map(
+        (row) => row.key,
+      ),
+      ["", ...folders],
+    );
+  } finally {
+    await fixture.close();
+  }
+});
 
 for (const backend of ["s3", "webdav"] as const) {
   for (const mode of ["none", "openssl-base64", "rclone-base64"] as const) {
@@ -1433,9 +1893,17 @@ Deno.test("remotely-save: DAV child response/propstat errors and hostile hrefs f
       "<d:response><d:href>/dav/base/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>";
     const file = (href: string, status = "HTTP/1.1 200 OK", extra = "") =>
       `<d:response><d:href>${href}</d:href>${extra}<d:propstat><d:prop><d:resourcetype/><d:getcontentlength>1</d:getcontentlength><d:getlastmodified>Sat, 07 Nov 2026 00:00:00 GMT</d:getlastmodified></d:prop><d:status>${status}</d:status></d:propstat></d:response>`;
+    const wide = Array.from(
+      { length: 1000 },
+      (_, i) => file(`/dav/base/file-${i}.md`),
+    ).join("");
     for (
       const child of [
         file("/dav/base/child.md", "HTTP/1.1 403 Forbidden"),
+        file("/dav/base/child.md") + file("/dav/base/child.md"),
+        root,
+        wide + file("/dav/base/file-999.md"),
+        wide + file("/dav/base/sub/escaped.md"),
         file(
           "/dav/base/child.md",
           undefined,
