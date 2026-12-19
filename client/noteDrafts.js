@@ -75,7 +75,14 @@ function createQualifiedDraftStore({ local = localStorage, session = sessionStor
     const captured = [...owned.values()].filter(record => record.revision <= revision);
     return () => { if (isCurrent()) for (const { key, order } of captured) retire(key, order); };
   }
-  return { save, load, base: path => owned.get(keyFor(path))?.base, clear, clearClean, captureAcknowledgement,
+  function captureRecovery(path, revision) {
+    const content = load(path, revision);
+    if (content === null) return null;
+    const record = owned.get(keyFor(path));
+    return { path, content, base: record.base,
+      clear() { if (isCurrent()) retire(record.key, record.order); } };
+  }
+  return { save, load, captureRecovery, base: path => owned.get(keyFor(path))?.base, clear, clearClean, captureAcknowledgement,
     clearAcknowledged(revision) { captureAcknowledgement(revision)?.(); }, release: () => owned.clear() };
 }
 // Bare legacy keys are ambiguous: these values belong to app modules, not drafts.
@@ -124,7 +131,7 @@ export function createNoteDraftStore({
     });
   }
 
-  function load(path, revision) {
+  function loadSelection(path, revision) {
     if (!path || !isCurrent()) return null;
     const key = keyFor(path);
     const localDraft = scope === null ? readDraft(local, path, key) : local.getItem(key);
@@ -135,27 +142,43 @@ export function createNoteDraftStore({
     if (sessionDraft !== null) owned.set(`session:${key}`, {
       storage: session, key, value: sessionDraft, revision,
     });
-    return localDraft ?? sessionDraft;
+    if (localDraft === null && sessionDraft === null) return null;
+    const id = `${localDraft !== null ? "local" : "session"}:${key}`;
+    return { id, record: owned.get(id) };
+  }
+
+  function load(path, revision) {
+    return loadSelection(path, revision)?.record.value ?? null;
+  }
+
+  function removeExact(id, record) {
+    const currentClaim = owned.get(id);
+    if (!isCurrent() || (currentClaim && currentClaim !== record) || record.storage.getItem(record.key) !== record.value) return;
+    record.storage.removeItem(record.key);
+    if (owned.get(id) === record) owned.delete(id);
+  }
+
+  function captureRecovery(path, revision) {
+    const selection = loadSelection(path, revision);
+    if (selection === null) return null;
+    const { id, record } = selection;
+    return { path, content: record.value, base: undefined, clear() { removeExact(id, record); } };
   }
 
   function clear() {
+    if (!isCurrent()) return;
     for (const [id, record] of owned) {
-      if (record.storage.getItem(record.key) === record.value) {
-        record.storage.removeItem(record.key);
-      }
+      removeExact(id, record);
       owned.delete(id);
     }
   }
 
   function clearAcknowledged(revision) {
     for (const [id, record] of owned) {
-      if (record.revision <= revision && record.storage.getItem(record.key) === record.value) {
-        record.storage.removeItem(record.key);
-        owned.delete(id);
-      }
+      if (record.revision <= revision) removeExact(id, record);
     }
   }
 
   // A different logical note releases ownership without erasing its drafts.
-  return { save, load, clear, clearAcknowledged, release: () => owned.clear() };
+  return { save, load, captureRecovery, clear, clearAcknowledged, release: () => owned.clear() };
 }

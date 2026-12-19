@@ -8,24 +8,78 @@ import ConflictComparison from "../components/ConflictComparison.vue";
 import ConflictBadge from "../components/ConflictBadge.vue";
 import Conflicts from "../views/Conflicts.vue";
 import { CONFLICT_INBOX } from "../conflictInbox.js";
-import { getConflict, resolveConflict } from "../api.js";
 import { useGlobalStore } from "../globalStore.js";
 import { publish, TOPICS } from "../bus/index.js";
 import { accountProjection } from "./helpers/account-projection.js";
-vi.mock("../api.js", async original => ({ ...await original(), getConflict: vi.fn(), getConflicts: vi.fn(), resolveConflict: vi.fn() }));
+import { conflictIdentity } from "./helpers/conflict-identity.js";
+import { IDENTITY_APPLICATION } from "../identityApplication.js";
 vi.mock("../vaultChanges.js", () => ({ acquireVaultChanges: vi.fn() }));
 enableAutoUnmount(afterEach);
-beforeEach(() => setActivePinia(createPinia()));
+beforeEach(() => { setActivePinia(createPinia()); useGlobalStore().config = accountProjection(); localStorage.clear(); sessionStorage.clear(); });
+const getConflict = vi.fn(), resolveConflict = vi.fn();
 const member = (path, preview = "text") => ({ path, preview, content: '<script>alert("text")</script>\n', size: 30, mediaType: "text/markdown", version: "abc" });
 const router = () => createRouter({ history: createMemoryHistory("/prefix"), routes: [
   { path: "/_/conflicts", name: "conflicts", component: Conflicts },
   { path: "/_/conflicts/:id", name: "conflict", component: Conflicts, props: true },
 ] });
-const routed = (r, inbox) => mount({ components: { RouterView }, template: "<RouterView />" }, {
-  attachTo: document.body, global: { plugins: [r], provide: { [CONFLICT_INBOX]: inbox }, directives: { focus: { mounted: el => el.focus() } } },
+function viewIdentity() {
+  return conflictIdentity({ projection: useGlobalStore().config,
+    get: async (path, { params }) => ({ data: await getConflict(decodeURIComponent(path.split("/").at(-1)), params) }),
+    request: async ({ url, data, params }) => ({ data: await resolveConflict(decodeURIComponent(url.split("/").at(-2)), data, params) }) });
+}
+const routed = (r, inbox, identity = viewIdentity()) => mount({ components: { RouterView }, template: "<RouterView />" }, {
+  attachTo: document.body, global: { plugins: [r], provide: { [CONFLICT_INBOX]: inbox, [IDENTITY_APPLICATION]: { session: identity.session } }, directives: { focus: { mounted: el => el.focus() } } },
 });
 const button = (wrapper, label, scope = "button") => wrapper.findAll(scope).find(b => b.text() === label);
 describe("conflict render wiring", () => {
+  it("the mounted comparison withdraws clean content and reloads its same id after renewal", async () => {
+    getConflict.mockResolvedValue({ id: "a", revision: 1, state: "open", original: member("A.md"), copy: member("B.md") });
+    const identity = viewIdentity(), r = router(); await r.push("/_/conflicts/a");
+    const wrapper = routed(r, { state: {}, acquire: () => () => {} }, identity); await flushPromises();
+    expect(wrapper.findAll(".conflict-version")).toHaveLength(2); identity.retire(); await flushPromises();
+    expect(wrapper.findAll(".conflict-version")).toHaveLength(0); expect(button(wrapper, "Keep both")).toBeUndefined();
+    getConflict.mockResolvedValue({ id: "a", revision: 2, state: "open", original: { ...member("A.md"), content: "renewed comparison" }, copy: member("B.md") });
+    identity.renew(); await flushPromises();
+    expect(wrapper.text()).toContain("renewed comparison"); expect(button(wrapper, "Keep both")).toBeDefined();
+  });
+  it("mounted A/B/A sessions recover only their own merge from the same browser store", async () => {
+    getConflict.mockResolvedValue({ id: "a", revision: 1, state: "open", original: member("A.md"), copy: member("B.md") });
+    const firstRouter = router(); await firstRouter.push("/_/conflicts/a");
+    const first = routed(firstRouter, { state: {}, acquire: () => () => {} }); await flushPromises();
+    await button(first, "Edit a merge").trigger("click"); await first.get("textarea").setValue("A's retained draft"); first.unmount();
+    useGlobalStore().config = accountProjection({ login: "bob" });
+    const secondRouter = router(); await secondRouter.push("/_/conflicts/a");
+    const second = routed(secondRouter, { state: {}, acquire: () => () => {} }); await flushPromises();
+    expect(second.text()).not.toContain("browser merge draft is available"); expect(button(second, "Discard draft")).toBeUndefined(); second.unmount();
+    useGlobalStore().config = accountProjection({ generation: "renewed" });
+    const thirdRouter = router(); await thirdRouter.push("/_/conflicts/a");
+    const third = routed(thirdRouter, { state: {}, acquire: () => () => {} }); await flushPromises();
+    await button(third, "Resume draft").trigger("click"); expect(third.get("textarea").element.value).toBe("A's retained draft");
+    expect(button(third, "Save merge")).toBeUndefined(); await button(third, "Review current versions").trigger("click"); await flushPromises();
+    expect(button(third, "Save merge")).toBeDefined();
+  });
+  it.each(["account", "vault"])("makes the retained merge readonly after a %s change", async change => {
+    getConflict.mockResolvedValue({ id: "a", revision: 1, state: "open", original: member("A.md"), copy: member("B.md") });
+    const identity = viewIdentity(), r = router();
+    await r.push("/_/conflicts/a");
+    const wrapper = routed(r, { state: {}, acquire: () => () => {} }, identity);
+    await flushPromises();
+    await button(wrapper, "Edit a merge").trigger("click");
+    const textarea = wrapper.get("textarea");
+    await textarea.setValue("retained merge");
+    expect(textarea.element.readOnly).toBe(false);
+    const departure = r.push("/_/conflicts");
+    await flushPromises();
+    expect(button(wrapper, "Save merge", '[role=dialog] button')).toBeDefined();
+    identity.renew(change === "account" ? accountProjection({ login: "bob" }) : { ...accountProjection(), vaultId: "other" });
+    await flushPromises();
+    expect([textarea.element.readOnly, textarea.element.value]).toEqual([true, "retained merge"]);
+    expect(wrapper.get('[role=dialog]').text()).toContain("leave the browser draft stored");
+    expect(button(wrapper, "Save merge", '[role=dialog] button')).toBeUndefined();
+    await button(wrapper, "Close merge editor", '[role=dialog] button').trigger("click");
+    await departure;
+    expect(r.currentRoute.value.name).toBe("conflicts");
+  });
   it("renders the shared source panels as literal text and metadata-only files without body decode", () => {
     const wrapper = mount(ConflictComparison, { props: { pair: { original: member("A.md"), copy: member("B.md", "invalid_utf8") }, originalHref: "/a", copyHref: "/b" } });
     expect(wrapper.findAll("section").map(section => section.attributes("aria-label"))).toEqual(["Original", "Conflict copy"]);
@@ -89,7 +143,7 @@ describe("conflict render wiring", () => {
     expect(wrapper.get('[role=dialog]').text()).toContain("Save merge to A.md and delete B.md?");
     resolveConflict.mockResolvedValue({ id: "a", revision: 2, status: "settled", action: "merge", remaining: [{ path: "A.md", version: "new" }], removed: ["B.md"] });
     await button(wrapper, "Save merge", '[role=dialog] button').trigger("click"); await flushPromises();
-    expect(resolveConflict).toHaveBeenCalledWith("a", expect.objectContaining({ content: "exact merge\n" }));
+    expect(resolveConflict).toHaveBeenCalledWith("a", expect.objectContaining({ content: "exact merge\n" }), { vault: "fixture" });
     expect(resolved).toHaveBeenCalledWith("Kept A.md. Removed B.md."); expect(r.currentRoute.value.name).toBe("conflicts");
     expect(wrapper.findAll('[disabled]')).toHaveLength(0);
   });

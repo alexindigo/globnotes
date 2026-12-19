@@ -13,7 +13,7 @@ export const SELECTION = [
   ["rename-options", "move"], ["rename-options", "relink"], ["rename-options", "none"],
   ["quick-switcher"], ["test-quality-geometry"],
   ["native-ownership-control"], ["native-actions-control"], ["button-icons"], ["save-preview"],
-  ["identity-session-native"], ["identity-account-native"], ["identity-access-native"],
+  ["identity-session-native"], ["identity-account-native"], ["identity-access-native"], ["note-recovery-native"],
   ["line-wrap"], ["ctrl-f-search"], ["anchor-history"], ["setup-wizard"], ["setup-totp-desktop"], ["layered-config-native"],
   ["autosave-timer"], ["hub-safe-saves-native"], ["hub-writers-gate-native"], ["html-safety"], ["background-connections-native"], ["reauthentication-native"], ["account-reload-native"],
   ["conflict-inbox-native"], ["conflict-inbox-native", "narrow-status"], ["conflict-resolution-native"], ["conflict-review-native"],
@@ -98,7 +98,7 @@ const ARTIFACT_ARGUMENT_CASES = new Set([
   "access-extra-states", "access-settings", "backup-plugin", "generic-plugin-system",
   "note-save-fifo", "note-save-owner-guards", "plugin-guard-preservation", "plugin-permissions",
   "plugin-review-repairs", "settings-design", "settings-foundations", "settings-ui",
-  "identity-session-native", "identity-account-native", "identity-access-native",
+  "identity-session-native", "identity-account-native", "identity-access-native", "note-recovery-native",
 ]);
 export function nativeChildArguments(name, args, artifacts) {
   const selected = !args.length && MATRIX_CASES[name] ? ["--variant", MATRIX_CASES[name][0].label] : args;
@@ -117,6 +117,8 @@ export const CASE_DURATION_MS = {
   "identity-session-native": 53661,
   "identity-account-native": 42178,
   "identity-access-native": 25722,
+  // Measured on Ark with the Chromium sidecar and native concurrency 2.
+  "note-recovery-native": 37032,
   "layered-config-native": 25113,
   "tour-chain": 45776,
   "test-vault": 43354,
@@ -338,7 +340,8 @@ export const SHARED_CASE_FILES = [
 ].map(file => "client/tests/e2e/" + file);
 
 export const FILE_CASES = Object.fromEntries([
-  ["client/tests/e2e/identity-fixture.mjs", ["identity-session-native", "identity-account-native", "identity-access-native"]],
+  ["client/tests/e2e/identity-fixture.mjs", ["identity-session-native", "identity-account-native", "identity-access-native", "note-recovery-native"]],
+  ["client/tests/helpers/native-note-recovery.mjs", ["note-recovery-native"]],
   ["client/tests/e2e/fixture-ownership.mjs", ["native-ownership-control"]],
   ["client/tests/e2e/native-totp-fixture.mjs", ["setup-totp-desktop", "identity-session-native", "identity-account-native", "plugin-review-repairs---variant-access-conflict", ...["totp-in-place", "current-totp-password", "replace-authenticator", "protected-current-totp-geometry"].map(label => `access-settings---variant-${label}`)]],
   ["client/tests/e2e/native-response-gate.mjs", [...nativeMatrixSelection("plugin-permissions"), ["note-save-fifo"], ["note-save-owner-guards"]].map(caseName)],

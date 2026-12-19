@@ -37,7 +37,7 @@ export function createIdentityNoteController({ session, prefix = readPathPrefix(
   let owner = identityOwnerKey(session.snapshot()), principal = session.snapshot().principal;
   const makeDrafts = () => createIdentityNoteDraftStore({ prefix, identity: session.snapshot, tokens: session.tokens, ...draftAdapters });
   let store = makeDrafts();
-  const drafts = Object.fromEntries(["save", "load", "base", "clear", "clearClean", "clearAcknowledged", "captureAcknowledgement", "release"].map(name => [name, (...args) => store[name](...args)]));
+  const drafts = Object.fromEntries(["save", "base", "captureRecovery", "clear", "clearClean", "clearAcknowledged", "captureAcknowledgement", "release"].map(name => [name, (...args) => store[name](...args)]));
   const canRead = () => session.key() != null && session.snapshot().capabilities?.canRead === true;
   return createNoteController({ ...adapters, drafts, sessionKey: session.key, captureSession: session.capture, canRead,
     captureVault: session.captureVault, latestVault: session.latestVault,
@@ -145,7 +145,7 @@ export function createNoteController({
   let editor = null;
   const editorMode = ref(getEditorPreference());
   const editorInitialValue = ref("");
-  let pendingEditorMode = null, pendingInitialLine = null, pendingPush = false;
+  let recoveryCandidate = null, recoveryGeneration = 0, pendingEditEntry = null;
   const editorInitialLine = ref(null);
   const editorLine = ref(null);
   const previewHtml = ref("");
@@ -313,6 +313,8 @@ export function createNoteController({
     if (!ownsNote() && (editMode.value || queueState.value.unresolved)) return;
     noteOwner.value = ownerScope();
     if (urlSync.consumeAcknowledgedResource(getContext().path, saveOwner.queueState()?.sessionId)) return;
+    cancelDraftRecovery();
+    newPath.value = undefined;
     clearEditTimers();
     saveOwner.reset();
     lifetime.advanceProjection();
@@ -343,17 +345,56 @@ export function createNoteController({
     });
   }
   function toggleEditModeHandler() { if (!editorReadOnly.value) return editMode.value ? closeHandler() : editHandler(true); }
-  function editHandler(pushUrl = false) {
-    if (!canModify.value) return;
-    pendingPush = pushUrl;
-    if (!newPath.value && note.value.path) newPath.value = note.value.path;
-    if (loadDraft()) isDraftModalVisible.value = true;
-    else return setEditMode();
+  function cancelDraftRecovery() {
+    recoveryGeneration++;
+    recoveryCandidate = null;
+    isDraftModalVisible.value = false;
+  }
+  function editHandler(push = false, mode = getEditorPreference(), line = null) {
+    // A second Edit action cannot replace an admitted entry or recovery.
+    if (!canModify.value || editMode.value || recoveryCandidate || pendingEditEntry?.current()) return;
+    const path = isNewNote.value ? newPath.value : note.value.path;
+    if (!path || !isNewNote.value && (loadStatus.value !== "loaded" || path !== getContext().path)) return;
+    if (captureVault && !captureVault()?.current()) return;
+    cancelDraftRecovery();
+    const generation = recoveryGeneration;
+    // The fragment commit can replace the transport binding after sign-in.
+    // Editor entry belongs to the live session and note in that same vault.
+    const currentNote = captureNote().bind(() => note.value.path, getVaultId);
+    const current = () => generation === recoveryGeneration && currentNote() && canModify.value;
+    const intent = { mode, line, push, current };
+    // This draft starts a new editor at revision zero.
+    const recovered = drafts.captureRecovery(path, 0);
+    if (recovered !== null) {
+      recoveryCandidate = { ...intent, recovery: recovered };
+      isDraftModalVisible.value = true;
+    } else return initializeEditor(intent);
+  }
+  function resumeDraft() {
+    const candidate = recoveryCandidate;
+    if (!candidate?.current()) { cancelDraftRecovery(); return; }
+    recoveryCandidate = null;
+    isDraftModalVisible.value = false;
+    return initializeEditor(candidate, candidate.recovery);
+  }
+  function discardRecoveredDraft() {
+    const candidate = recoveryCandidate;
+    if (!candidate?.current()) { cancelDraftRecovery(); return; }
+    candidate.recovery.clear();
+    recoveryCandidate = null;
+    isDraftModalVisible.value = false;
+    return initializeEditor(candidate);
   }
   function enterEditFromFragment(frag = parseFragment(getLocation().hash)) {
     const target = editorStateFromFragment(frag);
     if (!target || !canModify.value) return;
-    pendingEditorMode = target.mode; pendingInitialLine = target.line; editHandler();
+    return applyCommittedEditFragment(target);
+  }
+  function applyCommittedEditFragment({ mode, line }) {
+    if (!recoveryCandidate) return editHandler(false, mode, line);
+    // History now owns the editor target. Keep the candidate's original
+    // note binding and recovered bytes and base.
+    if (recoveryCandidate.current()) Object.assign(recoveryCandidate, { mode, line, push: false });
   }
   function captureDeparture() {
     const queueCurrent = saveOwner.captureDeparture();
@@ -388,7 +429,7 @@ export function createNoteController({
     if (action.type === "acknowledge") return urlSync.consumeAcknowledgementGuard(to);
     if (action.type === "allow") return true;
     if (action.type === "enter-edit") {
-      return urlSync.stageRouteEffect(to, () => { pendingEditorMode = action.mode; pendingInitialLine = action.line; editHandler(); }, captureEditorIntent());
+      return urlSync.stageRouteEffect(to, () => applyCommittedEditFragment(action), captureEditorIntent());
     }
     if (action.type === "view-line") { urlSync.stageRouteEffect(to, () => { viewLine.value = action.line; }); return true; }
     if (action.type === "sync-editor") {
@@ -469,21 +510,27 @@ export function createNoteController({
       exitEditState(); clearDraft(); router.push({ name: "home" });
     }
   }
-  function setEditMode() {
-    if (!canModify.value) return;
-    const mode = pendingEditorMode || getEditorPreference();
-    const line = pendingInitialLine;
-    const push = pendingPush;
-    pendingEditorMode = null; pendingInitialLine = null; pendingPush = false;
-    if (push) return urlSync.changeFragment({ mode: mode === "wysiwyg" ? "edit" : "source", line }, () => enterEditMode(mode, line), captureEditorIntent());
-    return enterEditMode(mode, line);
+  function initializeEditor(initial, recoveredDraft) {
+    if (!initial.current()) return;
+    if (initial.push) return publishEditEntry(initial, recoveredDraft);
+    return enterEditMode(initial, recoveredDraft);
   }
-  function enterEditMode(mode, line) {
-    if (!canModify.value || editMode.value) return;
+  async function publishEditEntry(initial, recoveredDraft) {
+    const { mode, line, current } = initial;
+    pendingEditEntry = initial;
+    try {
+      return await urlSync.changeFragment({ mode: mode === "wysiwyg" ? "edit" : "source", line }, () => enterEditMode(initial, recoveredDraft), current);
+    } finally {
+      if (pendingEditEntry === initial) pendingEditEntry = null;
+    }
+  }
+  function enterEditMode({ mode, line, current }, recoveredDraft) {
+    if (!current() || editMode.value) return;
+    const { content, base } = recoveredDraft ?? { content: note.value.content ?? "", base: note.value.content };
     newPath.value = note.value.path;
     editBasename.value = basenameOf(newPath.value || ""); editFolder.value = directoryFromPath(newPath.value);
-    unsavedChanges.value = false; editorInitialValue.value = getInitialEditorValue();
-    contentRevision.value = 0; pathRevision.value = 0; saveOwner.start(drafts.base?.(newPath.value));
+    unsavedChanges.value = false; editorInitialValue.value = content;
+    contentRevision.value = 0; pathRevision.value = 0; saveOwner.start(base);
     editorMode.value = mode;
     editorInitialLine.value = line; editorLine.value = line || null;
     editMode.value = true; refreshDirtyState();
@@ -509,7 +556,6 @@ export function createNoteController({
   }
   function onTitleInput() { titleTouched.value = true; syncTitle(); }
   function applyRename() { return !editorReadOnly.value && (!editMode.value || saveOwner.rename()); }
-  function getInitialEditorValue() { const draftContent = loadDraft(); return draftContent !== null ? draftContent : note.value.content ?? ""; }
   let deleteIntent = null;
   function captureDeletion() {
     return captureNote().bind(() => canModify.value, () => note.value.path);
@@ -611,7 +657,6 @@ export function createNoteController({
     } else { unsavedChanges.value = false; setUnload(false); (drafts.clearClean ?? clearDraft)(); }
   }
   function clearDraft() { drafts.clear(); }
-  function loadDraft() { return drafts.load(newPath.value, contentRevision.value); }
   function openConflictOriginal() {
     const original = conflictOriginal.value;
     if (original) return router.push({ path: notePath(original), hash: "" });
@@ -723,11 +768,17 @@ export function createNoteController({
     if (!editMode.value) return false;
     return queueState.value.unresolved || saveOwner.contentNeedsSave();
   }
-  function routeHashChanged(hash) { if (!editMode.value) viewLine.value = viewLineFromFragment(parseFragment(hash), viewLine.value); }
+  function routeHashChanged(hash) {
+    if (editMode.value) return;
+    const fragment = parseFragment(hash);
+    if (recoveryCandidate && !editorStateFromFragment(fragment)) cancelDraftRecovery();
+    viewLine.value = viewLineFromFragment(fragment, viewLine.value);
+  }
   function captureEditorForRemount() { if (editMode.value && editorMode.value === "wysiwyg" && editor) editorInitialValue.value = currentBuffer(); }
   function dispose() {
+    cancelDraftRecovery();
     lifetime.dispose();
-    stopIdentity(); stopReload(); stopPreviewPath();
+    stopIdentity(); stopReload(); stopPreviewPath(); stopRecovery();
     urlSync.dispose();
     admittedDeparture = null;
     vaultRefreshPending = false;
@@ -741,6 +792,7 @@ export function createNoteController({
     return Promise.all([reads.dispose(), saving]);
   }
   const stopIdentity = watch(sessionKey, () => {
+    cancelDraftRecovery();
     lifetime.advanceProjection(); externalRead = null; clearEditTimers();
     saveOwner.revokeRenamePrompt();
     pendingVaultEntry = null; pendingVaultReset = false;
@@ -753,14 +805,16 @@ export function createNoteController({
   }, { flush: "sync" });
   const stopReload = watch(editorReadOnly, retired => {
     if (!retired) return;
+    cancelDraftRecovery();
     clearEditTimers();
     saveOwner.revokeRenamePrompt();
-    isSaveChangesModalVisible.value = isDeleteModalVisible.value = isDraftModalVisible.value = false;
+    isSaveChangesModalVisible.value = isDeleteModalVisible.value = false;
     if (pendingSessionDecision) { pendingSessionDecision("cancel"); pendingSessionDecision = null; }
     refreshDirtyState();
   }, { flush: "sync" });
   // Retire the old path's render before its next promise continuation.
   const stopPreviewPath = watch(previewPath, refreshPreviewPath, { flush: "sync" });
+  const stopRecovery = watch([resourceIdentity, getVaultId, canModify], cancelDraftRecovery, { flush: "sync" });
   const state = readonly(reactive({
     canModify, editorReadOnly, isNewNote, editMode, isSaveChangesModalVisible, isDeleteModalVisible, isDraftModalVisible,
     isNoteNotFound, loadStatus, note, editBasename, editFolder, folderDatalistOptions,
@@ -771,14 +825,16 @@ export function createNoteController({
   }));
   return { state, mount, init, dispose, registerEditor, isDirty, currentBuffer, gateNavigation,
     routeHashChanged, captureEditorForRemount, addImageBlobHook,
-    toggleEditModeHandler, setEditorMode, onEditorInput, onSourceSelection, setEditMode,
+    toggleEditModeHandler, setEditorMode, onEditorInput, onSourceSelection, setEditMode: editHandler,
     syncTitle, onTitleInput, applyRename, deleteHandler, deleteConfirmedHandler, saveHandler, onSaveChoice,
-    clearDraft, createFromWikilink,
+    clearDraft, createFromWikilink, resumeDraft, discardRecoveredDraft, cancelDraftRecovery,
     openConflictOriginal, reviewConflict,
     confirmRename: saveOwner.confirmRename, cancelRename: saveOwner.cancelRename,
     setBasename: value => { editBasename.value = value; },
     setFolder: value => { editFolder.value = value; },
     setDecisionVisible(kind, value) {
+      // ConfirmModal hides before emitting its decision. Visibility alone
+      // does not consume the recovery candidate.
       const decisions = { save: isSaveChangesModalVisible, delete: isDeleteModalVisible, draft: isDraftModalVisible };
       decisions[kind].value = value;
     },

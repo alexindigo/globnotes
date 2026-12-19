@@ -1,16 +1,33 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createConflictResolutionController } from "../conflictResolutionController.js";
+import { createConflictResolutionController, createIdentityConflictResolutionController } from "../conflictResolutionController.js";
 import { TOPICS } from "../bus/index.js";
 import { reactive } from "vue";
 import { registerSessionParticipant, resolveParticipants } from "../sessionActions.js";
-vi.mock("../api.js", () => ({ getConflict: vi.fn(), resolveConflict: vi.fn() }));
+import { conflictIdentity } from "./helpers/conflict-identity.js";
+import { accountProjection } from "./helpers/account-projection.js";
+import { createReauthentication } from "../reauthentication.js";
 const flush = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const member = (path, content = "\uFEFF# original\r\n", version = path) => ({ path, content, version, preview: "text" });
 const pair = (id = "a") => ({ id, revision: 2, state: "open", original: member("A.md"), copy: member("A.conflict.md", "copy") });
 const receipt = action => ({ id: "a", revision: 3, status: "settled", action, remaining: [{ path: "A.md", version: "saved" }], removed: action === "both" ? [] : ["A.conflict.md"] });
+const storedMergeDrafts = () => Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
+  .filter(key => key.startsWith("globnotes:conflict-draft:")).map(key => [key, localStorage.getItem(key)]);
 const owners = [];
-afterEach(() => { owners.splice(0).forEach(owner => owner.dispose()); vi.useRealTimers(); });
+afterEach(() => { owners.splice(0).forEach(owner => owner.dispose()); localStorage.clear(); sessionStorage.clear(); vi.useRealTimers(); });
+const refused = () => ({ response: { status: 401, data: { code: "credentials_refused", detail: "Invalid authentication credentials." } } });
+function identityFixture(options = {}) {
+  const get = vi.fn(async () => ({ data: pair() })), request = options.request ?? vi.fn(async () => ({ data: receipt("merge") }));
+  const identity = conflictIdentity({ get, ...options, request });
+  const navigate = vi.fn(), inbox = { resolved: vi.fn(), refresh: vi.fn() };
+  const controller = createIdentityConflictResolutionController({ session: identity.session, inbox, navigate,
+    subscribe: () => () => {}, registerParticipant: () => () => {}, unload: { set() {}, dispose() {} } });
+  owners.push(controller); return { ...identity, controller, request, get, navigate, inbox };
+}
+function submitMerge(controller, text = "\uFEFFexact merge\r\n") {
+  controller.editMerge(); controller.setDraft(text); controller.choose("merge");
+  return controller.confirmResolution(controller.state.confirmation.identity);
+}
 function fixture(overrides = {}) {
   const handlers = new Map(), drafts = { load: vi.fn(() => null), save: vi.fn(), clear: vi.fn(), clearAcknowledged: vi.fn(), release: vi.fn() };
   let participant;
@@ -22,6 +39,252 @@ function fixture(overrides = {}) {
   owners.push(controller); return { controller, send: overrides.send ?? send, navigate, read, drafts, handlers, participant: () => participant };
 }
 describe("explicit conflict resolution and retained work", () => {
+  it("releases a retired editor while reporting that its stored draft remains", async () => {
+    const f = identityFixture();
+    const original = f.state.projection;
+    await f.controller.mount("a");
+    f.controller.editMerge();
+    f.controller.setDraft("retained merge");
+    const stored = storedMergeDrafts();
+    expect(stored).toHaveLength(1);
+    expect(JSON.parse(stored[0][1]).content).toBe("retained merge");
+    const departure = f.controller.gateNavigation();
+    await flush();
+    expect(f.controller.state.decision.canSave).toBe(true);
+    f.renew(accountProjection({ login: "bob" }));
+    expect(f.controller.state.decision).toMatchObject({ canSave: false, discardLabel: "Close merge editor",
+      message: "Close the merge editor and leave the browser draft stored, or cancel? Vault files will not be changed." });
+    f.controller.setDraft("must be ignored");
+    expect(f.controller.state.draft).toBe("retained merge");
+    f.controller.onDecision("discard");
+    expect(await departure).toBe(true);
+    expect(f.controller.state).toMatchObject({ merge: false, draft: "", message: "The merge editor was closed. The browser draft remains stored." });
+    expect(f.controller.hasUnsavedChanges()).toBe(false);
+    expect(storedMergeDrafts()).toEqual(stored);
+
+    const returning = identityFixture({ projection: original });
+    await returning.controller.mount("a");
+    expect(returning.controller.state.recovered).toBe(true);
+    expect(returning.controller.discard()).toBe(true);
+    expect(storedMergeDrafts()).toEqual([]);
+  });
+  it.each(["open", "missing"])("closing a retired merge replaces A's comparison with B's %s comparison", async status => {
+    const f = identityFixture();
+    const { controller } = f;
+    await controller.mount("a");
+    controller.editMerge();
+    controller.setDraft("vault A retained merge");
+    const stored = storedMergeDrafts();
+    const replacement = { ...pair(), original: member("Other.md", "vault B original") };
+    if (status === "open") f.get.mockResolvedValue({ data: replacement });
+    else f.get.mockRejectedValue({ response: { status: 404 } });
+    f.renew({ ...accountProjection(), vaultId: "other_vault" });
+
+    const closing = controller.cancelMerge();
+    await flush();
+    expect(controller.state.decision).toMatchObject({ canSave: false, discardLabel: "Close merge editor" });
+    expect(f.get.mock.calls.map(([, request]) => request.params.vault)).toEqual(["fixture"]);
+    controller.onDecision("discard");
+    expect(await closing).toBe(true);
+    await flush();
+
+    expect(f.get.mock.calls.map(([, request]) => request.params.vault)).toEqual(["fixture", "other_vault"]);
+    expect(controller.state).toMatchObject({ status, pair: status === "open" ? replacement : null,
+      canKeep: status === "open", originalHref: status === "open" ? "/_/api/files/Other.md" : "", draft: "", merge: false });
+    expect(storedMergeDrafts()).toEqual(stored);
+    expect(f.request).not.toHaveBeenCalled();
+  });
+  it("an unknown resolution still blocks closing its retired merge", async () => {
+    const f = identityFixture({ request: vi.fn(async () => { throw Error("lost response"); }) });
+    const { controller } = f;
+    await controller.mount("a");
+    expect(await submitMerge(controller, "vault A draft with unobserved resolution")).toBe(false);
+    const stored = storedMergeDrafts();
+    f.renew({ ...accountProjection(), vaultId: "other_vault" });
+    expect(await controller.cancelMerge()).toBe(false);
+    expect(controller.discard()).toBe(false);
+    expect(controller.state).toMatchObject({ unknown: true, merge: true, decision: null });
+    expect(storedMergeDrafts()).toEqual(stored);
+    expect(f.get.mock.calls.map(([, request]) => request.params.vault)).toEqual(["fixture"]);
+    expect(f.request).toHaveBeenCalledOnce();
+  });
+  it("retires a pending resolution at the observation deadline after a vault change", async () => {
+    vi.useFakeTimers();
+    const held = deferred(), request = vi.fn(() => held.promise), authenticate = vi.fn();
+    const f = identityFixture({ request, authenticate });
+    const original = f.state.projection;
+    await f.controller.mount("a");
+    const writing = submitMerge(f.controller, "retained");
+    const stored = storedMergeDrafts();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(f.controller.state.message).toBe("Resolving...");
+
+    f.renew({ ...accountProjection(), vaultId: "other-vault" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await writing).toBe(false);
+    expect(f.controller.state).toMatchObject({ busy: false, retainedFailure: true, draft: "retained" });
+    expect(f.controller.state.message).toContain("Your choice and merge draft are retained");
+    expect(await f.controller.settlePending()).toBe(true);
+
+    f.renew(original);
+    await f.controller.reviewCurrent();
+    expect(f.controller.state.reviewRequired).toBe(false);
+    expect(f.controller.choose("merge")).toBe(false);
+    held.reject(refused());
+    await flush();
+    expect(f.controller.state.busy).toBe(false);
+    expect(f.controller.state.draft).toBe("retained");
+    expect(storedMergeDrafts()).toEqual(stored);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(authenticate).not.toHaveBeenCalled();
+    expect(f.navigate).not.toHaveBeenCalled();
+    expect(f.inbox.resolved).not.toHaveBeenCalled();
+  });
+  it("rebinds a closed retired editor without releasing the old conflict's resend barrier", async () => {
+    vi.useFakeTimers();
+    const held = deferred(), f = identityFixture({ request: vi.fn(() => held.promise) });
+    const original = f.state.projection, { controller } = f;
+    await controller.mount("a");
+    const writing = submitMerge(controller, "retained across the switch");
+    f.renew({ ...accountProjection(), vaultId: "other_vault" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await writing).toBe(false);
+
+    const closing = controller.cancelMerge();
+    await flush();
+    controller.onDecision("discard");
+    expect(await closing).toBe(true);
+    await flush();
+    expect(controller.state).toMatchObject({ canKeep: true, resolutionRetired: false });
+
+    f.renew(original);
+    await flush();
+    expect(controller.state.recovered).toBe(true);
+    controller.resumeDraft();
+    await controller.reviewCurrent();
+    expect(controller.state).toMatchObject({ draft: "retained across the switch", resolutionRetired: true, canSaveMerge: false });
+    expect(controller.choose("merge")).toBe(false);
+    held.resolve({ data: receipt("merge") });
+    await flush();
+    expect(controller.state.draft).toBe("retained across the switch");
+    expect(f.request).toHaveBeenCalledOnce();
+  });
+  it.each([false, true])("confirmed closure rebinds only after the retired guest wire drains (already timed out: %s)", async timedOut => {
+    vi.useFakeTimers(); const held = deferred();
+    const guest = accountProjection({ guest: true });
+    const f = identityFixture({ projection: guest, request: vi.fn(() => held.promise) });
+    const { controller } = f, closed = { id: "a", revision: 3, state: "resolved" };
+    const replacement = { ...pair(), original: member("Other.md", "account original") };
+    await controller.mount("a"); const writing = controller.choose("both"); await flush();
+    if (timedOut) { await vi.advanceTimersByTimeAsync(60_000); expect(await writing).toBe(false); }
+    f.get.mockResolvedValueOnce({ data: closed }); await controller.refresh();
+    expect(controller.state).toMatchObject({ status: "resolved", unknown: false, retainedFailure: false });
+    f.get.mockResolvedValueOnce({ data: replacement });
+    f.retire(); f.renew(accountProjection()); await flush();
+    if (!timedOut) { await vi.advanceTimersByTimeAsync(60_000); expect(await writing).toBe(false); }
+    expect(f.get).toHaveBeenCalledTimes(2); expect(f.request).toHaveBeenCalledTimes(1);
+    expect(controller.state).toMatchObject({ status: "resolved", retainedFailure: false, resolutionRetired: false });
+    held.resolve({ data: receipt("both") }); await flush();
+    expect(f.get).toHaveBeenCalledTimes(3);
+    expect(controller.state).toMatchObject({ status: "open", pair: replacement, canKeep: true, retainedFailure: false, resolutionRetired: false });
+    expect(controller.hasUnsavedChanges()).toBe(false);
+    f.get.mockResolvedValueOnce({ data: closed });
+    f.renew(guest); await flush();
+    expect(f.get).toHaveBeenCalledTimes(4);
+    expect(controller.state).toMatchObject({ status: "resolved", retainedFailure: false, resolutionRetired: false });
+    expect(f.inbox.resolved).not.toHaveBeenCalled(); expect(f.navigate).not.toHaveBeenCalled();
+    controller.dispose(); expect(vi.getTimerCount()).toBe(0);
+  });
+  it("retains a retired merge draft even when a read confirmed closure", async () => {
+    const held = deferred(), f = identityFixture({ request: vi.fn(() => held.promise) });
+    const { controller } = f;
+    await controller.mount("a");
+    const writing = submitMerge(controller, "unacknowledged draft");
+    const stored = storedMergeDrafts();
+    f.get.mockResolvedValueOnce({ data: { id: "a", revision: 3, state: "resolved" } });
+    await controller.refresh();
+    f.renew({ ...accountProjection(), vaultId: "other_vault" });
+
+    held.resolve({ data: receipt("merge") });
+    expect(await writing).toBe(false);
+    expect(controller.state).toMatchObject({ status: "resolved", draft: "unacknowledged draft",
+      busy: false, unknown: false, retainedFailure: true, resolutionRetired: true });
+    expect(controller.hasUnsavedChanges()).toBe(true);
+    expect(storedMergeDrafts()).toEqual(stored);
+    expect(f.get.mock.calls.map(([, request]) => request.params.vault)).toEqual(["fixture", "fixture"]);
+    expect(f.request).toHaveBeenCalledOnce();
+  });
+  it("real identity wire retries exact captured bytes only after same-owner renewal", async () => {
+    const auth = deferred(), authenticate = vi.fn(() => auth.promise);
+    const request = vi.fn().mockRejectedValueOnce(refused()).mockResolvedValueOnce({ data: receipt("merge") });
+    const f = identityFixture({ request, authenticate }); await f.controller.mount("a");
+    const writing = submitMerge(f.controller); await flush();
+    expect(f.state.live).toBeNull(); expect(f.controller.state.authenticationRequired).toBe(true);
+    f.controller.contextChanged(); f.controller.select(null); f.controller.setDraft("cannot replace captured payload");
+    f.renew(); auth.resolve(true); expect(await writing).toBe(true);
+    expect(request).toHaveBeenCalledTimes(2); expect(authenticate).toHaveBeenCalledTimes(1);
+    const [first, second] = request.mock.calls.map(([request]) => request);
+    expect(first.data).toBe(second.data); expect(second.data.content).toBe("\uFEFFexact merge\r\n");
+    expect(first.headers.Authorization).toBe("Bearer first-token"); expect(second.headers.Authorization).toBe("Bearer renewed-token");
+    expect([f.get.mock.calls[0][1].params, first.params, second.params]).toEqual([
+      { vault: "fixture" }, { vault: "fixture" }, { vault: "fixture" },
+    ]);
+    expect(f.controller.state.status).toBe("resolved"); expect(f.controller.hasUnsavedChanges()).toBe(false);
+    expect(f.inbox.resolved).toHaveBeenCalledTimes(1); expect(f.navigate).toHaveBeenCalledTimes(1);
+  });
+  it.each(["cancel", "account", "vault", "closed", "dispose"])("%s during captured authentication never resends and finishes custody", async change => {
+    vi.useFakeTimers(); const auth = deferred(), request = vi.fn().mockRejectedValue(refused());
+    const f = identityFixture({ request, authenticate: () => auth.promise }); await f.controller.mount("a");
+    const writing = submitMerge(f.controller, "retained"); await flush();
+    if (change === "account") f.renew(accountProjection({ login: "bob" }));
+    if (change === "vault") f.renew({ ...accountProjection(), vaultId: "other-vault" });
+    if (change === "dispose") f.controller.dispose();
+    if (change === "closed") {
+      f.get.mockResolvedValue({ data: { id: "a", revision: 3, state: "resolved" } }); f.renew(); await f.controller.refresh();
+    }
+    auth.resolve(change !== "cancel"); expect(await writing).toBe(false); await flush();
+    expect(request).toHaveBeenCalledTimes(1); expect(f.navigate).not.toHaveBeenCalled(); expect(f.inbox.resolved).not.toHaveBeenCalled();
+    expect(f.controller.state.draft).toBe("retained"); f.controller.dispose(); expect(vi.getTimerCount()).toBe(0);
+  });
+  it("a captured refusal cannot reopen automatic authentication cancelled after admission", async () => {
+    const held = deferred(); let presentation;
+    const auth = createReauthentication({ changed: value => { presentation = value; } }), owner = Object.freeze({});
+    const request = vi.fn(() => held.promise);
+    const f = identityFixture({ request, authenticate: () => auth.request({ owner }), captureAuthentication: () => auth.captureAutomatic({ owner }) });
+    await f.controller.mount("a"); const writing = submitMerge(f.controller); await flush();
+    const explicit = auth.request({ owner }); await flush(); presentation.cancel(); expect(await explicit).toBe(false);
+    held.reject(refused()); expect(await writing).toBe(false); await flush();
+    expect(presentation).toBeNull(); expect(request).toHaveBeenCalledTimes(1); expect(f.controller.state.draft).toBe("\uFEFFexact merge\r\n");
+  });
+  it.each(["retire", "renew", "account", "dispose"])("a real admitted receipt drains after %s without old live effects", async change => {
+    vi.useFakeTimers(); const held = deferred(), f = identityFixture({ request: vi.fn(() => held.promise) });
+    await f.controller.mount("a"); const writing = submitMerge(f.controller); await flush(); f.retire();
+    if (change === "renew") f.renew();
+    if (change === "account") f.renew(accountProjection({ login: "bob" }));
+    if (change === "dispose") f.controller.dispose();
+    const before = [f.controller.state.busy, f.controller.state.retainedFailure, f.controller.state.draft];
+    held.resolve({ data: receipt("merge") }); expect(await writing).toBe(false); await flush();
+    expect(f.request).toHaveBeenCalledTimes(1); expect(f.navigate).not.toHaveBeenCalled(); expect(f.inbox.resolved).not.toHaveBeenCalled();
+    if (change === "retire" || change === "renew") {
+      expect(f.controller.state.status).toBe("resolved"); expect(f.controller.state.draft).toBe("");
+    } else expect(f.controller.state.draft).toBe("\uFEFFexact merge\r\n");
+    if (change === "dispose") {
+      f.controller.setDraft("stale editor callback");
+      expect([f.controller.state.busy, f.controller.state.retainedFailure, f.controller.state.draft]).toEqual(before);
+    }
+    f.controller.dispose(); expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each(["bare", "prose", "partial", "timeout"])("%s cannot authenticate and replay an identity wire", async kind => {
+    vi.useFakeTimers(); const held = deferred(), authenticate = vi.fn(async () => true);
+    const request = vi.fn(() => held.promise), f = identityFixture({ request, authenticate }); await f.controller.mount("a");
+    const writing = submitMerge(f.controller); await flush();
+    if (kind === "timeout") await vi.advanceTimersByTimeAsync(60_000);
+    held.reject(kind === "timeout" ? refused() : { response: { status: 401,
+      data: kind === "partial" ? { code: "operation_partial" } : kind === "prose" ? { detail: "Invalid authentication credentials" } : {} } });
+    expect(await writing).toBe(false); await flush();
+    expect(f.controller.state.unknown).toBe(true); expect(authenticate).not.toHaveBeenCalled(); expect(request).toHaveBeenCalledTimes(1);
+    f.controller.dispose(); expect(vi.getTimerCount()).toBe(0);
+  });
   it("captures both shown bases/revision, confirms filenames, and sends only one wire", async () => {
     const held = deferred(), f = fixture({ send: vi.fn(() => held.promise) }); await f.controller.mount("a");
     f.controller.choose("copy"); expect(f.send).not.toHaveBeenCalled();
@@ -133,14 +396,14 @@ describe("explicit conflict resolution and retained work", () => {
     expect(f.controller.state.status).toBe("resolved"); expect(f.controller.state.canKeep).toBe(false);
   });
   it("only exact sent middleware authentication rejection retries the same captured request", async () => {
-    const auth = deferred(), send = vi.fn().mockRejectedValueOnce({ response: { status: 401, data: { detail: "Invalid authentication credentials" } } }).mockResolvedValue(receipt("merge"));
+    const auth = deferred(), send = vi.fn().mockRejectedValueOnce({ response: { status: 401, data: { code: "credentials_refused", detail: "Invalid authentication credentials." } } }).mockResolvedValue(receipt("merge"));
     const f = fixture({ send, requestAuthentication: () => auth.promise }); await f.controller.mount("a"); f.controller.editMerge(); f.controller.setDraft("captured"); f.controller.choose("merge");
     const attempt = f.controller.confirmResolution(f.controller.state.confirmation.identity); await flush();
     expect(f.controller.state.message).toContain("Sign in"); expect(f.controller.discard()).toBe(false); auth.resolve(true); await attempt; await flush();
     expect(send).toHaveBeenCalledTimes(2); expect(send.mock.calls[0][1]).toBe(send.mock.calls[1][1]); expect(f.controller.hasUnsavedChanges()).toBe(false);
   });
   it("cancelled sign-in retains text and requires review before another explicit choice", async () => {
-    const send = vi.fn().mockRejectedValue({ response: { status: 401, data: { detail: "Invalid authentication credentials" } } });
+    const send = vi.fn().mockRejectedValue({ response: { status: 401, data: { code: "credentials_refused", detail: "Invalid authentication credentials." } } });
     const f = fixture({ send, requestAuthentication: async () => false }); await f.controller.mount("a"); f.controller.editMerge(); f.controller.setDraft("retained"); f.controller.choose("merge");
     expect(await f.controller.confirmResolution(f.controller.state.confirmation.identity)).toBe(false); await flush();
     expect(f.controller.state.reviewRequired).toBe(true); expect(f.controller.state.draft).toBe("retained"); expect(f.controller.state.unknown).toBe(false);
@@ -153,7 +416,7 @@ describe("explicit conflict resolution and retained work", () => {
     expect(f.controller.state.status).toBe("open"); expect(read).toHaveBeenCalledTimes(2); expect(f.drafts.clearAcknowledged).not.toHaveBeenCalled();
   });
   it("waiting for sign-in is known-unsent, and an expired departure never revives after recovery", async () => {
-    vi.useFakeTimers(); const auth = deferred(), send = vi.fn().mockRejectedValueOnce({ response: { status: 401, data: { detail: "Invalid authentication credentials" } } }).mockResolvedValue(receipt("both"));
+    vi.useFakeTimers(); const auth = deferred(), send = vi.fn().mockRejectedValueOnce({ response: { status: 401, data: { code: "credentials_refused", detail: "Invalid authentication credentials." } } }).mockResolvedValue(receipt("both"));
     const f = fixture({ send, requestAuthentication: () => auth.promise }); await f.controller.mount("a"); f.controller.choose("both"); await flush();
     const departure = f.controller.gateNavigation(); await flush(); await vi.advanceTimersByTimeAsync(60_000);
     expect(await departure).toBe(false); expect(f.controller.state.unknown).toBe(false); auth.resolve(true); await flush();

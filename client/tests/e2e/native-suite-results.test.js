@@ -56,11 +56,12 @@ describe("native suite child result ownership", () => {
     }
   });
   it("uses the canonical complete fixture inventory for native scheduling and CLI admission", () => {
-    const identity = ["identity-session-native", "identity-account-native", "identity-access-native"];
+    const identity = ["identity-session-native", "identity-account-native", "identity-access-native", "note-recovery-native"];
     expect(selectCases(identity.join(","))).toEqual([
       ["native-ownership-control"], ["native-actions-control"], ...identity.map(name => [name]),
     ]);
     expect(FILE_CASES["client/tests/e2e/identity-fixture.mjs"]).toEqual(identity);
+    expect(FILE_CASES["client/tests/helpers/native-note-recovery.mjs"]).toEqual(["note-recovery-native"]);
     expect(identity.filter(name => Object.hasOwn(SERIAL_CASES, name))).toEqual(["identity-account-native"]);
     for (const name of identity) expect(nativeChildArguments(name, [], "/owned")).toEqual(["--artifacts", "/owned/consumers"]);
     for (const [driver, cases] of Object.entries(MATRIX_CASES)) {

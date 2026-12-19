@@ -139,4 +139,44 @@ describe("note draft ownership", () => {
     createNoteDraftStore().clear();
     expect(sessionStorage.getItem(key("Note"))).toBe("work");
   });
+
+  it.each(["", "draft"])("captures exact legacy selection %j without clearing other claims", content => {
+    localStorage.setItem(key("Note"), content);
+    sessionStorage.setItem(key("Note"), "session copy");
+    drafts.save("Other", "other work", 1);
+    const captured = drafts.captureRecovery("Note", 2);
+    expect(captured).toMatchObject({ path: "Note", content, base: undefined });
+    expect(drafts.captureRecovery("Absent", 2)).toBeNull();
+    drafts.release();
+    captured.clear();
+    expect([localStorage.getItem(key("Note")), sessionStorage.getItem(key("Note")), sessionStorage.getItem(key("Other"))])
+      .toEqual([null, "session copy", "other work"]);
+  });
+
+  it("a captured legacy clear preserves replacement bytes and selects session after local removal", () => {
+    localStorage.setItem(key("Note"), "old local");
+    const first = drafts.captureRecovery("Note", 0);
+    localStorage.setItem(key("Note"), "new local");
+    first.clear();
+    expect(localStorage.getItem(key("Note"))).toBe("new local");
+    localStorage.removeItem(key("Note"));
+    sessionStorage.setItem(key("Note"), "session selection");
+    const second = drafts.captureRecovery("Note", 1);
+    expect(second.content).toBe("session selection");
+    second.clear();
+    expect(sessionStorage.getItem(key("Note"))).toBeNull();
+  });
+
+  it("a captured legacy clear preserves a newer claim with identical bytes", () => {
+    drafts.save("Note", "same", 1);
+    const captured = drafts.captureRecovery("Note", 1);
+    drafts.save("Note", "same", 2);
+    captured.clear();
+    expect(sessionStorage.getItem(key("Note"))).toBe("same");
+
+    const latest = drafts.captureRecovery("Note", 2);
+    drafts.release();
+    latest.clear();
+    expect(sessionStorage.getItem(key("Note"))).toBeNull();
+  });
 });
