@@ -13,6 +13,17 @@ import {
   ValueError,
 } from "./file_serving.ts";
 
+/** Keep the ASCII quoted-string fallback separate from the RFC 5987 name. */
+export function serializeDownloadDisposition(filename: string): string {
+  const fallback = filename.replace(/[^\x20-\x7e]/gu, "_")
+    .replace(/["\\]/g, "\\$&");
+  const extended = encodeURIComponent(filename).replace(
+    /['()*]/g,
+    (character) => "%" + character.charCodeAt(0).toString(16).toUpperCase(),
+  );
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${extended}`;
+}
+
 export function servedFileResponse(
   served: ServedFile,
   request: Request,
@@ -26,7 +37,7 @@ export function servedFileResponse(
   if (served.downloadName !== null) {
     response.headers.set(
       "content-disposition",
-      `attachment; filename="${served.downloadName}"`,
+      serializeDownloadDisposition(served.downloadName),
     );
   }
   return lease ? protectVaultResponse(lease, response) : response;

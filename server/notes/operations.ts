@@ -556,7 +556,9 @@ export class NoteOperations {
             fresh.sourceFile !== prepared.sourceFile ||
             fresh.targetFile !== prepared.targetFile ||
             JSON.stringify(fresh.attachments) !==
-              JSON.stringify(prepared.attachments)
+              JSON.stringify(prepared.attachments) ||
+            JSON.stringify(fresh.referenceMoves) !==
+              JSON.stringify(prepared.referenceMoves)
           ) throw new Error("canonical effects changed");
           const current = this.adapters.notes.get(notePath);
           assertExpected(notePath, current, expect);
@@ -784,16 +786,6 @@ export class NoteOperations {
         }
         return relative.slice(0, -MARKDOWN_EXT.length);
       };
-      const originals = new Map<string, string>();
-      for (const change of changes) {
-        originals.set(
-          change.path,
-          this.adapters.notes.fs.readText(
-            toNotePath(change.path) + MARKDOWN_EXT,
-            "content",
-          ).text,
-        );
-      }
       const changedPaths = changes.map((c) => toNotePath(c.path));
       const deadline = processClock.now() +
         this.adapters.runtime()!.limits.preOperationMs;
@@ -822,7 +814,7 @@ export class NoteOperations {
               path: notePath,
               before: {
                 path: notePath,
-                content: originals.get(change.path),
+                content: change.originalContent,
                 contentAvailable: true,
               },
               proposed: {
@@ -843,14 +835,14 @@ export class NoteOperations {
         guards,
         () => {
           for (const change of changes) {
-            if (
-              this.adapters.notes.fs.readText(
-                toNotePath(change.path) + MARKDOWN_EXT,
-                "content",
-              ).text !==
-                originals.get(change.path)
-            ) {
-              throw new Error(`'${toNotePath(change.path)}' changed on disk`);
+            const notePath = toNotePath(change.path);
+            const { bytes } = this.adapters.notes.fs.readBytes(
+              notePath + MARKDOWN_EXT,
+              {},
+              "content",
+            );
+            if (versionOf(bytes) !== change.baseVersion) {
+              throw new Error(`'${notePath}' changed on disk`);
             }
           }
         },
@@ -877,18 +869,19 @@ export class NoteOperations {
       // Truthful accounting: publish only verified completed writes.
       for (const written of applied.written) {
         const notePath = toNotePath(written);
+        const change = changes.find((candidate) => candidate.path === written)!;
         this.#recordManaged(notePath);
         this.adapters.lifecycle.observe(
           this.#fact(operationId, "save", ctx, {
             path: notePath,
             before: {
               path: notePath,
-              content: originals.get(written),
+              content: change.originalContent,
               contentAvailable: true,
             },
             after: {
               path: notePath,
-              content: changes.find((c) => c.path === written)!.content,
+              content: change.content,
               contentAvailable: true,
             },
             contentChanged: true,

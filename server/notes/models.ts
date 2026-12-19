@@ -105,7 +105,9 @@ export interface FileRef {
   url: string;
   path: string;
   kind: "absolute" | "relative" | "same-folder";
-  /** The path was found by percent-decoding `url`. */
+  /** The query and/or fragment exactly as spelled in the Markdown URL. */
+  suffix?: string;
+  /** The path was found by percent-decoding the URL pathname. */
   decoded?: boolean;
 }
 

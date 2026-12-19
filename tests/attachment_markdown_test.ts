@@ -104,7 +104,7 @@ Deno.test("attachment Markdown: rewritten destinations render and resolve after 
             : source;
           const prefix = target.includes("/")
             ? (strategy === "move" ? "assets/" : `../${source}/assets/`)
-            : `/${owner ? owner + "/" : ""}assets/`;
+            : `./${owner ? owner + "/" : ""}assets/`;
           await checkRendered(
             note.content,
             target,
@@ -135,7 +135,7 @@ Deno.test("attachment Markdown: rewritten destinations render and resolve after 
         await checkRendered(
           saved.content,
           current,
-          encoded.map((url) => `/${owner}assets/${url}`),
+          encoded.map((url) => `./${owner}assets/${url}`),
         );
       });
     }
