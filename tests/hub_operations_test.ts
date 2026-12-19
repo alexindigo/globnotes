@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { currentBase } from "./helpers/storage.ts";
-import { assert, assertEquals, assertRejects } from "@std/assert";
-import { NoteExistsError } from "../server/notes/models.ts";
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
+import { InvalidPathError, NoteExistsError } from "../server/notes/models.ts";
+import { OperationError } from "../server/plugins/errors.ts";
 import { requesterAuthority } from "../server/plugins/lifecycle.ts";
 import { readManifest } from "../server/plugins/manifest.ts";
 import { hubOperationsFixture } from "./helpers/hub_fixture.ts";
@@ -162,6 +163,201 @@ Deno.test("hub operations: attachment moves and reference rewrites record all ac
     await f.close();
   }
 });
+
+Deno.test("hub moves: a linked directory owns its children; a self-link follows the note", async () => {
+  const f = await hubOperationsFixture();
+  try {
+    const child = new Uint8Array([1, 2]);
+    const existing = new Uint8Array([9]);
+    await f.operations.uploadFile("old/assets", "child.txt", child, f.api());
+    await f.operations.uploadFile("new/assets", "keep.txt", existing, f.api());
+    await f.operations.createNote({
+      path: "old/Note",
+      content: "[child](assets/child.txt?x#y) [dir](assets) " +
+        "[again](./assets/child.txt) [self](Note.md#heading)",
+    }, f.api());
+    const before = f.batches.length;
+    const moved = await f.operations.updateNote(
+      "old/Note",
+      { base: currentBase("old/Note"), newPath: "new/Renamed" },
+      "move",
+      f.api(),
+    );
+    const expected = "[child](assets%201/child.txt?x#y) [dir](assets%201) " +
+      "[again](assets%201/child.txt) [self](Renamed.md#heading)";
+    assertEquals(moved.content, expected);
+    assertEquals(f.notes.get("new/Renamed").content, expected);
+    assertEquals(moved.movedFiles, [
+      { oldPath: "old/assets", newPath: "new/assets 1", renamed: true },
+    ]);
+    assertEquals(f.files.get("new/assets 1/child.txt").body, child);
+    assertEquals(f.files.get("new/assets/keep.txt").body, existing);
+    assertThrows(() => Deno.statSync(`${f.vault}/old`), Deno.errors.NotFound);
+    assertEquals(
+      f.batches.slice(before).flat().map(({ kind, path }) => [kind, path])
+        .sort(),
+      [["renamed", "new/Renamed.md"], ["renamed", "new/assets 1/child.txt"]],
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+for (const overlap of ["own-destination", "note-target"] as const) {
+  Deno.test(`hub moves: ${overlap} overlap is refused before any effect`, async () => {
+    const f = await hubOperationsFixture();
+    try {
+      const bytes = new Uint8Array([3]);
+      await f.operations.uploadFile("", "unrelated.bin", bytes, f.api());
+      const directory = overlap === "own-destination" ? "assets" : "Other.md";
+      await f.operations.uploadFile(directory, "child.txt", bytes, f.api());
+      const url = overlap === "own-destination"
+        ? directory
+        : `${directory}/child.txt`;
+      const content = `[first](unrelated.bin) [attachment](${url})`;
+      await f.operations.createNote({ path: "Note", content }, f.api());
+      const target = overlap === "own-destination"
+        ? "assets/nested/Note"
+        : "new/Other";
+      const before = f.batches.length;
+      const commit = f.notes.commitUpdate.bind(f.notes);
+      let commits = 0;
+      f.notes.commitUpdate = (...args) => {
+        commits++;
+        return commit(...args);
+      };
+      await assertRejects(
+        () =>
+          f.operations.updateNote(
+            "Note",
+            { base: currentBase("Note"), newPath: target },
+            "move",
+            f.api(),
+          ),
+        InvalidPathError,
+        overlap === "own-destination"
+          ? "A move cannot contain its own destination or source."
+          : "Move sources and destinations must not overlap.",
+      );
+      assertEquals(commits, 0);
+      assertEquals(f.batches.slice(before).flat(), []);
+      assertEquals(f.notes.get("Note").content, content);
+      assertEquals(f.files.get("unrelated.bin").body, bytes);
+      assertEquals(f.files.get(`${directory}/child.txt`).body, bytes);
+      assertThrows(
+        () => Deno.statSync(`${f.vault}/${target}.md`),
+        Deno.errors.NotFound,
+      );
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+Deno.test("hub moves: a new child reference invalidates an otherwise identical directory move", async () => {
+  const f = await hubOperationsFixture();
+  try {
+    await f.operations.uploadFile(
+      "old/assets",
+      "child.txt",
+      new Uint8Array([1]),
+      f.api(),
+    );
+    const content = "[directory](assets) [late](./assets/late.txt)";
+    await f.operations.createNote({ path: "old/Note", content }, f.api());
+    const prepare = f.notes.prepareUpdate.bind(f.notes);
+    const plans: ReturnType<typeof prepare>[] = [];
+    f.notes.prepareUpdate = (...args) => {
+      const plan = prepare(...args);
+      plans.push(plan);
+      if (plans.length === 1) {
+        Deno.writeTextFileSync(`${f.vault}/old/assets/late.txt`, "outside");
+      }
+      return plan;
+    };
+    const before = f.batches.length;
+    const error = await assertRejects(
+      () =>
+        f.operations.updateNote(
+          "old/Note",
+          { base: currentBase("old/Note"), newPath: "new/Note" },
+          "move",
+          f.api(),
+        ),
+      OperationError,
+      "The vault changed while this operation was pending: canonical effects changed",
+    );
+    assertEquals([error.status, error.code], [409, "operation_conflict"]);
+    assertEquals(plans.length, 2);
+    assertEquals(plans[0].attachments, plans[1].attachments);
+    assertEquals(
+      plans.map(({ referenceMoves }) => Object.entries(referenceMoves)),
+      [
+        [["old/assets", "new/assets"]],
+        [["old/assets", "new/assets"], [
+          "old/assets/late.txt",
+          "new/assets/late.txt",
+        ]],
+      ],
+    );
+    assertEquals(f.notes.get("old/Note").content, content);
+    assertEquals(
+      Deno.readTextFileSync(`${f.vault}/old/assets/late.txt`),
+      "outside",
+    );
+    assertThrows(() => Deno.statSync(`${f.vault}/new`), Deno.errors.NotFound);
+    assertEquals(f.batches.slice(before).flat(), []);
+  } finally {
+    await f.close();
+  }
+});
+
+for (const sameText of [false, true]) {
+  Deno.test(`hub rewrites: refuse an edit after preparation (${sameText ? "same text, different bytes" : "different text"})`, async () => {
+    const f = await hubOperationsFixture();
+    try {
+      const original = "![asset](old.png) ";
+      const initial = new Uint8Array([
+        ...new TextEncoder().encode(original),
+        0xff,
+      ]);
+      const outside = new Uint8Array([
+        ...new TextEncoder().encode(sameText ? original : original + "edited "),
+        0xfe,
+      ]);
+      await f.operations.createNote(
+        { path: "other", content: original },
+        f.api(),
+      );
+      const file = `${f.vault}/snapshot.md`;
+      Deno.writeFileSync(file, initial);
+      const prepare = f.notes.prepareRefsRewrite.bind(f.notes);
+      let preparedPaths: string[] = [];
+      f.notes.prepareRefsRewrite = async (...args) => {
+        const changes = await prepare(...args);
+        preparedPaths = changes.map(({ path }) => path).sort();
+        Deno.writeFileSync(file, outside);
+        return changes;
+      };
+      const before = f.batches.length;
+      const error = await assertRejects(
+        () => f.operations.rewriteRefs("old.png", "new.png", f.api()),
+        OperationError,
+        "The vault changed while this operation was pending: 'snapshot' changed on disk",
+      );
+      assertEquals([error.status, error.code], [409, "operation_conflict"]);
+      assertEquals(preparedPaths, [
+        `${f.hub.root}/other.md`,
+        `${f.hub.root}/snapshot.md`,
+      ]);
+      assertEquals(Deno.readFileSync(file), outside);
+      assertEquals(f.notes.get("other").content, original);
+      assertEquals(f.batches.slice(before).flat(), []);
+    } finally {
+      await f.close();
+    }
+  });
+}
 
 Deno.test("hub operations: requester identity attributes plugin notes and mediated non-note writes", async () => {
   const f = await hubOperationsFixture();

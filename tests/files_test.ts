@@ -19,11 +19,41 @@ import {
 } from "@std/assert";
 import * as path from "@std/path";
 import { FileServing, ValueError } from "../server/files/file_serving.ts";
+import { serializeDownloadDisposition } from "../server/files/response.ts";
 import { rewriteIndexHtml } from "../server/helpers.ts";
 import { VaultStorageIoError } from "../server/hub/vault_fs.ts";
 import { bootServer, type TestServer } from "./helpers/boot.ts";
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+
+Deno.test("files: download disposition quotes fallback and encodes control bytes", () => {
+  for (
+    const [filename, expected] of [
+      [
+        'a"b\\c.zip',
+        String
+          .raw`attachment; filename="a\"b\\c.zip"; filename*=UTF-8''a%22b%5Cc.zip`,
+      ],
+      [
+        "a\r\n\t\0\x1f\x7fb.zip",
+        `attachment; filename="a______b.zip"; filename*=UTF-8''a%0D%0A%09%00%1F%7Fb.zip`,
+      ],
+      [
+        "a '()*;=?.zip",
+        `attachment; filename="a '()*;=?.zip"; filename*=UTF-8''a%20%27%28%29%2A%3B%3D%3F.zip`,
+      ],
+    ]
+  ) {
+    const disposition = serializeDownloadDisposition(filename);
+    assertEquals(
+      new Headers({ "content-disposition": disposition }).get(
+        "content-disposition",
+      ),
+      expected,
+    );
+    assertEquals(decodeURIComponent(disposition.split("UTF-8''")[1]), filename);
+  }
+});
 
 Deno.test("HTTP file and note routes refuse both metadata and ordinary aliases", async () => {
   const server = await bootWithApp();
@@ -215,7 +245,7 @@ Deno.test("files: API get", async (t) => {
       assertEquals(res.status, 200);
       assertEquals(
         res.headers.get("content-disposition"),
-        'attachment; filename="script.html"',
+        `attachment; filename="script.html"; filename*=UTF-8''script.html`,
       );
     });
 
@@ -229,7 +259,7 @@ Deno.test("files: API get", async (t) => {
       );
       assertEquals(
         res.headers.get("content-disposition"),
-        'attachment; filename="blob.xyz"',
+        `attachment; filename="blob.xyz"; filename*=UTF-8''blob.xyz`,
       );
     });
 
@@ -353,6 +383,52 @@ Deno.test("files: upload", async (t) => {
       assertEquals(res.status, 200);
       assertEquals((await res.json()).filename, "ok note.md");
     });
+  } finally {
+    await cleanup(server);
+  }
+});
+
+Deno.test("files: uploaded Unicode names survive GET and HEAD on both download routes", async () => {
+  const server = await bootWithApp();
+  const bytes = new Uint8Array([0x50, 0x4b, 3, 4, 0, 128, 255]);
+  const names = [
+    ["資料.zip", "__.zip", "%E8%B3%87%E6%96%99.zip"],
+    ["тест.zip", "____.zip", "%D1%82%D0%B5%D1%81%D1%82.zip"],
+    ["📦.zip", "_.zip", "%F0%9F%93%A6.zip"],
+  ] as const;
+  try {
+    for (const [filename, fallback, extended] of names) {
+      const form = new FormData();
+      form.set("file", new File([bytes], filename));
+      const upload = await fetch(`${server.baseUrl}/_/api/files`, {
+        method: "POST",
+        body: form,
+      });
+      const target = "/" + encodeURIComponent(filename);
+      assertEquals(upload.status, 200, filename);
+      assertEquals(await upload.json(), {
+        filename,
+        url: target,
+        markdownUrl: target,
+      });
+      for (const prefix of ["/_/api/files", ""]) {
+        for (const method of ["GET", "HEAD"]) {
+          const response = await fetch(server.baseUrl + prefix + target, {
+            method,
+          });
+          const body = new Uint8Array(await response.arrayBuffer());
+          assertEquals(response.status, 200, `${method} ${prefix}${target}`);
+          assertEquals(
+            response.headers.get("content-disposition"),
+            `attachment; filename="${fallback}"; filename*=UTF-8''${extended}`,
+          );
+          assertEquals(
+            body,
+            method === "HEAD" ? new Uint8Array() : bytes,
+          );
+        }
+      }
+    }
   } finally {
     await cleanup(server);
   }

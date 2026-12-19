@@ -30,6 +30,7 @@ import {
   VaultEffects,
 } from "../hub/effects.ts";
 import { freeName, occupied } from "../hub/gate.ts";
+import { within } from "../hub/paths.ts";
 export type { StorageEffect } from "../hub/effects.ts";
 import { versionOf } from "../hub/merge.ts";
 import { ReservedRoots } from "../hub/reserved_roots.ts";
@@ -44,12 +45,35 @@ import {
 
 const MARKDOWN_EXT = ".md";
 
-// Regex patterns ported from file_system.py.
-const LOCAL_REF_MD = /(!?\[[^\]]*\])\(\s*([^)\s]+)\s*\)/g;
-const LOCAL_REF_HTML = /src="([^"]+)"/g;
+const LOCAL_REF_MD = /!?\[[^\]]*\]\(\s*([^)\s]+)\s*\)/dg;
+const LOCAL_REF_HTML = /src="([^"]+)"/dg;
 
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function* localDestinations(
+  content: string,
+): IterableIterator<{ url: string; start: number; end: number }> {
+  const destinations = [];
+  for (const pattern of [LOCAL_REF_MD, LOCAL_REF_HTML]) {
+    for (const match of content.matchAll(pattern)) {
+      const range = match.indices?.[1];
+      if (!range) continue;
+      const [start, end] = range;
+      destinations.push({ url: match[1], start, end });
+    }
+  }
+  // A destination may contain text that resembles another syntax's URL.
+  // Actual destinations in Markdown labels have their own disjoint spans.
+  let cursor = 0;
+  for (const destination of destinations.sort((a, b) => a.start - b.start)) {
+    if (destination.start < cursor) continue;
+    yield destination;
+    cursor = destination.end;
+  }
+}
+
+/** Markdown resolves relative links against the logical note route. */
+function referenceDirectory(notePath: string): string {
+  const directory = nodePath.dirname(notePath).replace(/\\/g, "/");
+  return directory === "." ? "" : directory;
 }
 
 /** H1 → basename sync resolution, shared by storage and the guarded
@@ -100,6 +124,7 @@ export interface PreparedNoteUpdate {
     destination: string;
     directory: boolean;
   }[];
+  referenceMoves: Record<string, string>;
   requiredPaths: string[];
   refs: FileRef[];
 }
@@ -108,6 +133,46 @@ export interface PreparedNoteCreate {
   filename: string;
   content: string;
   requiredPaths: string[];
+}
+
+/** The proposed rewrite and its exact preimage come from one vault read. */
+export interface PreparedRefsRewrite {
+  path: string;
+  content: string;
+  originalContent: string;
+  baseVersion: string;
+}
+
+/** Validate resolved filesystem effects, including the note itself. */
+export function validateNoteMovePlan(
+  plan: Pick<PreparedNoteUpdate, "sourceFile" | "targetFile" | "attachments">,
+): void {
+  const moves = [
+    { source: plan.sourceFile, destination: plan.targetFile },
+    ...plan.attachments,
+  ];
+  const endpoints: string[] = [];
+  for (const { source, destination } of moves) {
+    if (
+      source !== destination &&
+      (within(source, destination) || within(destination, source))
+    ) {
+      throw new InvalidPathError(
+        "A move cannot contain its own destination or source.",
+      );
+    }
+    if (
+      endpoints.some((previous) =>
+        within(previous, source) || within(source, previous) ||
+        within(previous, destination) || within(destination, previous)
+      )
+    ) {
+      throw new InvalidPathError(
+        "Move sources and destinations must not overlap.",
+      );
+    }
+    endpoints.push(source, destination);
+  }
 }
 
 export class FileSystemNotes {
@@ -220,76 +285,27 @@ export class FileSystemNotes {
         : this.#pathFromPath(targetPath);
     const renaming = targetPath !== path;
     let content = saving ? data.newContent! : before.content ?? "";
-    const attachments: PreparedNoteUpdate["attachments"] = [];
+    let attachments: PreparedNoteUpdate["attachments"] = [];
+    let referenceMoves: Record<string, string> = {};
     let refs: FileRef[] = [];
-    const oldDir = nodePath.dirname(sourceFile),
-      newDir = nodePath.dirname(targetFile);
     if (renaming && (fileRefs === "move" || fileRefs === "relink")) {
+      const oldDir = referenceDirectory(path);
+      const newDir = referenceDirectory(targetPath);
       refs = this.#scanLocalRefs(content, oldDir);
-      const oldRel = nodePath.relative(this.fs.root.canonical, oldDir).replace(
-        /\\/g,
-        "/",
+      ({ attachments, referenceMoves } = this.#prepareAttachmentMoves(
+        path,
+        targetPath,
+        sourceFile,
+        targetFile,
+        refs,
+        fileRefs === "move",
+      ));
+      content = FileSystemNotes.#rewriteLocalRefs(
+        content,
+        refs,
+        newDir,
+        referenceMoves,
       );
-      const newRel = nodePath.relative(this.fs.root.canonical, newDir).replace(
-        /\\/g,
-        "/",
-      );
-      const predicted: Record<string, string> = {};
-      const claimed = new Set<string>();
-      for (const ref of refs) {
-        if (
-          fileRefs === "move" &&
-          (ref.kind === "same-folder" ||
-            (ref.kind === "absolute" &&
-              ref.path.startsWith(oldRel ? oldRel + "/" : "")))
-        ) {
-          if (ref.path in predicted) continue; // Referenced more than once.
-          const sub = oldRel
-            ? ref.path.slice(oldRel.length).replace(/^\//, "")
-            : ref.path;
-          let destinationPath = newRel ? newRel + "/" + sub : sub;
-          if (destinationPath === ref.path) continue; // Already in place.
-          // An occupied destination gets the next free "name N.ext" (never
-          // overwritten); the note's link follows the new name.
-          destinationPath = freeName(
-            destinationPath,
-            (candidate) =>
-              claimed.has(candidate) ||
-              occupied(nodePath.join(this.fs.root.canonical, candidate)),
-          );
-          claimed.add(destinationPath);
-          const source = this.fs.resolveWriteTarget(ref.path),
-            destination = this.fs.resolveWriteTarget(destinationPath);
-          attachments.push({
-            oldPath: ref.path,
-            newPath: destinationPath,
-            source,
-            destination,
-            directory: this.#checkAttachmentMove(ref.path),
-          });
-          predicted[ref.path] = destinationPath;
-        }
-      }
-      for (const ref of refs) {
-        const url = FileSystemNotes.#rebaseUrl(
-          ref.url,
-          oldRel,
-          newRel,
-          predicted,
-        );
-        if (url !== ref.url) {
-          content = content.replace(
-            new RegExp(
-              `(!?\\[[^\\]]*\\])\\(\\s*${escapeRegex(ref.url)}\\s*\\)`,
-              "g",
-            ),
-            `$1(${url})`,
-          ).replace(
-            new RegExp(`src="${escapeRegex(ref.url)}"`, "g"),
-            `src="${url}"`,
-          );
-        }
-      }
     }
     if (renaming) {
       const info = resolveTitleInfo(nodePath.basename(path), content);
@@ -297,6 +313,7 @@ export class FileSystemNotes {
         !info.fmTitle && info.h1 && info.h1 !== nodePath.basename(targetPath)
       ) content = rewriteFirstH1(content, nodePath.basename(targetPath));
     }
+    validateNoteMovePlan({ sourceFile, targetFile, attachments });
     return {
       sourcePath: path,
       targetPath,
@@ -309,6 +326,7 @@ export class FileSystemNotes {
       renaming,
       fileRefs,
       attachments,
+      referenceMoves,
       refs,
       requiredPaths: [
         ...new Set([
@@ -334,6 +352,10 @@ export class FileSystemNotes {
     prepared: PreparedNoteUpdate,
     canPrune?: (path: string) => boolean,
   ): Note {
+    validateNoteMovePlan(prepared);
+    for (const file of prepared.attachments) {
+      this.#checkAttachmentMove(file.oldPath);
+    }
     // Consume canonical target from the shared resolver. An explicit equal
     // target prevents storage from deriving a second, different H1 operation.
     return this.update(
@@ -363,7 +385,7 @@ export class FileSystemNotes {
     const oldPath = path;
     let filepath = prepared?.sourceFile ?? this.#readablePath(path);
     const oldDir = nodePath.dirname(filepath);
-    const movedFiles: Record<string, string> = {};
+    const movedFiles: Record<string, string> = Object.create(null);
     let contentWritten: string | null = null;
 
     // H1 → basename sync: a content-only edit whose first H1 changed
@@ -390,7 +412,6 @@ export class FileSystemNotes {
       if (!newPath) throw new InvalidPathError("path cannot be empty");
       this.#validateNotePath(newPath);
       const newFilepath = prepared?.targetFile ?? this.#pathFromPath(newPath);
-      const newDir = nodePath.dirname(newFilepath);
 
       if (
         filepath !== newFilepath &&
@@ -403,64 +424,20 @@ export class FileSystemNotes {
 
       const actionRefs = fileRefs === "move" || fileRefs === "relink";
       if (actionRefs) {
-        let currentContent: string;
-        if (data.newContent !== undefined && data.newContent !== null) {
-          currentContent = data.newContent;
-        } else {
-          currentContent = this.#readFile(filepath);
+        contentWritten = FileSystemNotes.#rewriteLocalRefs(
+          data.newContent ?? this.#readFile(filepath),
+          prepared.refs,
+          referenceDirectory(newPath),
+          prepared.referenceMoves,
+        );
+        // The complete set has already been validated before the first effect.
+        for (const planned of prepared.attachments) {
+          this.#mkdirParents(planned.destination);
+          this.effects.move(planned.source, planned.destination);
+          movedFiles[planned.oldPath] = planned.newPath;
         }
-        contentWritten = currentContent;
-        const refs = prepared?.refs ??
-          this.#scanLocalRefs(currentContent, oldDir);
-
-        if (refs.length > 0) {
-          const root = this.fs.root.canonical;
-          let oldRelDir = nodePath.relative(root, oldDir).replace(/\\/g, "/");
-          let newRelDir = nodePath.relative(root, newDir).replace(/\\/g, "/");
-          if (oldRelDir === ".") oldRelDir = "";
-          if (newRelDir === ".") newRelDir = "";
-
-          if (fileRefs === "move") {
-            // Exactly the moves prepared (and revalidated) for this commit;
-            // destinations are free names, so nothing is overwritten.
-            for (const planned of prepared!.attachments) {
-              this.#checkAttachmentMove(planned.oldPath);
-            }
-            for (const planned of prepared!.attachments) {
-              this.#mkdirParents(planned.destination);
-              this.effects.move(planned.source, planned.destination);
-              movedFiles[planned.oldPath] = planned.newPath;
-            }
-          }
-
-          for (const r of refs) {
-            const newUrl = FileSystemNotes.#rebaseUrl(
-              r.url,
-              oldRelDir,
-              newRelDir,
-              movedFiles,
-            );
-            if (newUrl !== r.url) {
-              contentWritten = contentWritten!
-                .replace(
-                  new RegExp(
-                    `(!?\\[[^\\]]*\\])\\(\\s*${escapeRegex(r.url)}\\s*\\)`,
-                    "g",
-                  ),
-                  `$1(${newUrl})`,
-                )
-                .replace(
-                  new RegExp(`src="${escapeRegex(r.url)}"`, "g"),
-                  `src="${newUrl}"`,
-                );
-            }
-          }
-
-          if (data.newContent !== undefined && data.newContent !== null) {
-            data.newContent = contentWritten!;
-          } else {
-            currentContent = contentWritten!;
-          }
+        if (data.newContent !== undefined && data.newContent !== null) {
+          data.newContent = contentWritten;
         }
       }
 
@@ -538,7 +515,7 @@ export class FileSystemNotes {
       if (e instanceof VaultPathError) throw this.#readPathError(e);
       throw e;
     }
-    return this.#scanLocalRefs(content, nodePath.dirname(filepath));
+    return this.#scanLocalRefs(content, referenceDirectory(path));
   }
 
   /** Pure preparation of the complete reference-rewrite change set: reads
@@ -546,7 +523,7 @@ export class FileSystemNotes {
   prepareRefsRewrite(
     oldPath: string,
     newPath: string,
-  ): Promise<{ path: string; content: string }[]> {
+  ): Promise<PreparedRefsRewrite[]> {
     return Promise.resolve().then(() =>
       this.#collectRefRewrites(oldPath, newPath)
     );
@@ -555,45 +532,34 @@ export class FileSystemNotes {
   #collectRefRewrites(
     oldPath: string,
     newPath: string,
-  ): { path: string; content: string }[] {
-    const root = this.fs.root.canonical;
-    const changes: { path: string; content: string }[] = [];
+  ): PreparedRefsRewrite[] {
+    const changes: PreparedRefsRewrite[] = [];
     const walked = this.fs.walk([""], "content");
     if (walked.unknown.length) throw walked.unknown[0].error;
     for (const entry of walked.entries) {
       if (entry.kind !== "file" || !entry.relative.endsWith(MARKDOWN_EXT)) {
         continue;
       }
-      let content = this.#readFile(entry.absolute);
+      const { bytes } = this.fs.readBytes(entry.relative, {}, "content");
+      const originalContent = decodeVaultText(bytes);
       // URL spelling need not contain the raw filename (including escape case).
-      const noteDir = nodePath.dirname(entry.absolute);
-      const refs = this.#scanLocalRefs(content, noteDir, false);
-      let changed = false;
-      const noteRel = nodePath.relative(root, noteDir).replace(/\\/g, "/");
-      for (const r of refs) {
-        if (r.path !== oldPath) continue;
-        const newUrl = FileSystemNotes.#rebaseUrl(
-          r.url,
-          noteRel,
-          noteRel,
-          { [oldPath]: newPath },
-        );
-        if (newUrl === r.url) continue;
-        content = content
-          .replace(
-            new RegExp(
-              `(!?\\[[^\\]]*\\])\\(\\s*${escapeRegex(r.url)}\\s*\\)`,
-              "g",
-            ),
-            `$1(${newUrl})`,
-          )
-          .replace(
-            new RegExp(`src="${escapeRegex(r.url)}"`, "g"),
-            `src="${newUrl}"`,
-          );
-        changed = true;
+      const noteDir = referenceDirectory(entry.relative);
+      const refs = this.#scanLocalRefs(originalContent, noteDir, false)
+        .filter((ref) => ref.path === oldPath);
+      const content = FileSystemNotes.#rewriteLocalRefs(
+        originalContent,
+        refs,
+        noteDir,
+        { [oldPath]: newPath },
+      );
+      if (content !== originalContent) {
+        changes.push({
+          path: entry.absolute,
+          content,
+          originalContent,
+          baseVersion: versionOf(bytes),
+        });
       }
-      if (changed) changes.push({ path: entry.absolute, content });
     }
     return changes;
   }
@@ -601,7 +567,7 @@ export class FileSystemNotes {
   /** Sequential per-file application. Truthful accounting: returns the
    * paths actually written; on a per-file failure it stops and reports the
    * completed set plus the failing path — never a fabricated aggregate. */
-  applyRefsRewrite(changes: { path: string; content: string }[]): {
+  applyRefsRewrite(changes: PreparedRefsRewrite[]): {
     written: string[];
     failed?: { path: string; error: string };
   } {
@@ -835,6 +801,79 @@ export class FileSystemNotes {
     this.#scanCache = null;
   }
 
+  #prepareAttachmentMoves(
+    sourcePath: string,
+    targetPath: string,
+    sourceFile: string,
+    targetFile: string,
+    refs: FileRef[],
+    moveAttachments: boolean,
+  ): Pick<PreparedNoteUpdate, "attachments" | "referenceMoves"> {
+    const attachments: PreparedNoteUpdate["attachments"] = [];
+    const referenceMoves: Record<string, string> = Object.create(null);
+    const oldDir = referenceDirectory(sourcePath);
+    const newDir = referenceDirectory(targetPath);
+    const root = this.fs.root.canonical;
+    const oldDirectory = nodePath.join(root, oldDir);
+    // Parents must claim descendants before the descendant links are visited.
+    const references = refs.map((ref) => ({
+      ref,
+      source: this.fs.resolveWriteTarget(ref.path),
+    })).sort((a, b) =>
+      a.source.split(nodePath.SEPARATOR).length -
+        b.source.split(nodePath.SEPARATOR).length ||
+      a.source.localeCompare(b.source)
+    );
+    const findOwner = (source: string) =>
+      attachments.find((file) =>
+        file.source === source ||
+        (file.directory && within(file.source, source))
+      );
+    const claimed = new Set([targetFile]);
+    if (moveAttachments) {
+      for (const { ref, source } of references) {
+        if (source === sourceFile || findOwner(source)) continue;
+        if (
+          ref.kind !== "same-folder" &&
+          !(ref.kind === "absolute" &&
+            source !== oldDirectory && within(oldDirectory, source))
+        ) continue;
+        const sub = nodePath.relative(oldDir || ".", ref.path);
+        const proposed = nodePath.join(newDir || ".", sub).replace(/\\/g, "/");
+        if (proposed === ref.path) continue;
+        const newPath = freeName(proposed, (candidate) => {
+          const destination = nodePath.join(root, candidate);
+          return claimed.has(destination) || occupied(destination);
+        });
+        const destination = this.fs.resolveWriteTarget(newPath);
+        claimed.add(destination);
+        attachments.push({
+          oldPath: ref.path,
+          newPath,
+          source,
+          destination,
+          directory: this.#checkAttachmentMove(ref.path),
+        });
+      }
+    }
+
+    // A link can follow a physical move even if it could not initiate one.
+    for (const { ref, source } of references) {
+      if (source === sourceFile) {
+        referenceMoves[ref.path] = targetPath + MARKDOWN_EXT;
+        continue;
+      }
+      const owner = findOwner(source);
+      if (owner) {
+        referenceMoves[ref.path] = nodePath.join(
+          owner.newPath,
+          nodePath.relative(owner.source, source),
+        ).replace(/\\/g, "/");
+      }
+    }
+    return { attachments, referenceMoves };
+  }
+
   #checkAttachmentMove(relative: string): boolean {
     const source = this.fs.inspect(relative, "content");
     if (!source) throw new Deno.errors.NotFound("Attachment not found");
@@ -855,25 +894,8 @@ export class FileSystemNotes {
     checkExistence = true,
   ): FileRef[] {
     const refs: FileRef[] = [];
-    const allMd = content.matchAll(new RegExp(LOCAL_REF_MD.source, "g"));
-    for (const m of allMd) {
-      this.#classifyRef(
-        m[2],
-        oldDir,
-        refs,
-        checkExistence,
-      );
-    }
-    const allHtml = content.matchAll(
-      new RegExp(LOCAL_REF_HTML.source, "g"),
-    );
-    for (const m of allHtml) {
-      this.#classifyRef(
-        m[1],
-        oldDir,
-        refs,
-        checkExistence,
-      );
+    for (const { url } of localDestinations(content)) {
+      this.#classifyRef(url, oldDir, refs, checkExistence);
     }
     return refs;
   }
@@ -884,15 +906,17 @@ export class FileSystemNotes {
     out: FileRef[],
     checkExistence: boolean,
   ): void {
-    const oldRel = nodePath.relative(this.fs.root.canonical, oldDir).replace(
-      /\\/g,
-      "/",
-    );
-    const ref = FileSystemNotes.#localRef(url, oldRel);
+    const ref = FileSystemNotes.#localRef(url, oldDir);
     if (!ref) return;
     try {
-      if (this.fs.inspect(ref.path, "content") === null && checkExistence) {
-        return;
+      const entry = this.fs.inspect(ref.path, "content");
+      if (entry === null && checkExistence) return;
+      // Rebasing to the vault root emits ./ for attachments at any depth.
+      if (
+        !oldDir && (entry?.kind === "file" || entry?.kind === "directory") &&
+        /^\.\/[^/?#]/.test(url)
+      ) {
+        ref.kind = "same-folder";
       }
     } catch (error) {
       if (error instanceof VaultPathError) return;
@@ -902,17 +926,19 @@ export class FileSystemNotes {
   }
 
   /** One URL-to-vault identity boundary for preview, preparation, commit and
-   * global rewriting. Decode exactly once; move maps compare disk filenames. */
+   * global rewriting. Only the pathname is decoded; suffixes are opaque. */
   static #localRef(url: string, oldDir: string): FileRef | null {
     if (
-      url.startsWith("http://") ||
-      url.startsWith("https://") ||
-      url.startsWith("//") ||
-      url.startsWith("#")
+      /^[a-z][a-z0-9+.-]*:/i.test(url) ||
+      url.startsWith("//")
     ) return null;
+    const suffixIndex = url.search(/[?#]/);
+    const pathname = suffixIndex < 0 ? url : url.slice(0, suffixIndex);
+    const suffix = suffixIndex < 0 ? "" : url.slice(suffixIndex);
+    if (!pathname) return null;
     let decoded: string;
     try {
-      decoded = decodeURIComponent(url);
+      decoded = decodeURIComponent(pathname);
     } catch {
       return null;
     }
@@ -922,7 +948,7 @@ export class FileSystemNotes {
       relative = decoded.slice(1);
       kind = "absolute";
     } else {
-      relative = (oldDir && oldDir !== "." ? oldDir + "/" : "") + decoded;
+      relative = (oldDir ? oldDir + "/" : "") + decoded;
       kind = decoded.startsWith("../") || decoded.startsWith("./")
         ? "relative"
         : "same-folder";
@@ -931,26 +957,52 @@ export class FileSystemNotes {
       url,
       path: nodePath.normalize(relative).replace(/\\/g, "/"),
       kind,
-      ...(decoded !== url ? { decoded: true } : {}),
+      ...(suffix ? { suffix } : {}),
+      ...(decoded !== pathname ? { decoded: true } : {}),
     };
+  }
+
+  /** Replace destination spans from the original text, preserving everything
+   * between them. Neither emitted URLs nor their suffixes are rescanned. */
+  static #rewriteLocalRefs(
+    content: string,
+    refs: FileRef[],
+    newDir: string,
+    movedFiles: Record<string, string>,
+  ): string {
+    const urls = new Map<string, string>();
+    for (const ref of refs) {
+      const url = FileSystemNotes.#rebaseUrl(ref, newDir, movedFiles);
+      if (url !== ref.url) urls.set(ref.url, url);
+    }
+    if (urls.size === 0) return content;
+    let result = "";
+    let cursor = 0;
+    for (const { url, start, end } of localDestinations(content)) {
+      const rebased = urls.get(url);
+      if (rebased === undefined) continue;
+      result += content.slice(cursor, start) + rebased;
+      cursor = end;
+    }
+    return result + content.slice(cursor);
   }
 
   /** Serialize decoded filenames as URL path components, never decode twice. */
   static #rebaseUrl(
-    url: string,
-    oldDir: string,
+    ref: FileRef,
     newDir: string,
     movedFiles: Record<string, string>,
   ): string {
-    const ref = FileSystemNotes.#localRef(url, oldDir);
-    if (!ref) return url;
-    const target = movedFiles[ref.path] ?? ref.path;
+    const followsMove = Object.hasOwn(movedFiles, ref.path);
+    const target = followsMove ? movedFiles[ref.path] : ref.path;
+    const suffix = ref.suffix ?? "";
     // Parentheses are URI-safe but delimit bare Markdown destinations.
     const encodePath = (p: string) =>
       p.split("/").map((part) =>
         encodeURIComponent(part).replaceAll("(", "%28").replaceAll(")", "%29")
       ).join("/");
-    if (!newDir) return target ? "/" + encodePath(target) : url;
+    if (target === newDir) return "./" + suffix;
+    if (!newDir) return "./" + encodePath(target) + suffix;
 
     const newParts = newDir.split("/");
     const targetParts = target.split("/");
@@ -961,10 +1013,11 @@ export class FileSystemNotes {
     ) i++;
     const up = newParts.length - i;
     const rest = encodePath(targetParts.slice(i).join("/"));
-    if (up === 0) {
-      return rest && !rest.includes("/") ? "./" + rest : rest;
+    // Rebasing an unmoved link must not make it eligible for the next move.
+    if (up === 0 && !followsMove && ref.kind !== "same-folder") {
+      return "./" + rest + suffix;
     }
-    return "../".repeat(up) + rest;
+    return "../".repeat(up) + rest + suffix;
   }
 
   #stripExt(filename: string): string {

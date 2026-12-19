@@ -16,6 +16,7 @@ import {
   NoteNotFoundError,
 } from "../server/notes/models.ts";
 import { directoryNames } from "./helpers/directory_names.ts";
+import { versionOf } from "../server/hub/merge.ts";
 import {
   awaitIndexReady,
   setupState,
@@ -443,6 +444,307 @@ Deno.test("reserved roots: reference rewriting leaves top-level and nested metad
     );
   }));
 
+Deno.test("prepared rewrites: retain the raw byte version and opaque suffixes", () =>
+  withState(async ({ notes, vault }) => {
+    const original = "[asset](what%3F%23.bin#one?raw=%ZZ) " +
+      '<img src="what%3f%23.bin?literal=$&$1#two"> ';
+    const bytes = new Uint8Array([
+      0xef,
+      0xbb,
+      0xbf,
+      ...new TextEncoder().encode(original),
+      0xff,
+    ]);
+    const filename = path.join(vault, "snapshot.md");
+    Deno.writeFileSync(filename, bytes);
+    const changes = await notes.prepareRefsRewrite("what?#.bin", "next?#.bin");
+    assertEquals(changes, [{
+      path: Deno.realPathSync(filename),
+      originalContent: `\uFEFF${original}\uFFFD`,
+      baseVersion: versionOf(bytes),
+      content: "\uFEFF[asset](./next%3F%23.bin#one?raw=%ZZ) " +
+        '<img src="./next%3F%23.bin?literal=$&$1#two"> \uFFFD',
+    }]);
+    assertEquals(Deno.readFileSync(filename), bytes);
+  }));
+
+Deno.test("rename strategy: a rewritten URL does not replace a different reference", () =>
+  withState(({ notes, vault }) => {
+    Deno.mkdirSync(path.join(vault, "old"));
+    Deno.mkdirSync(path.join(vault, "new"));
+    Deno.writeTextFileSync(path.join(vault, "old", "item.md"), "moved bytes");
+    Deno.writeTextFileSync(
+      path.join(vault, "old", "item 1.png"),
+      "relinked bytes",
+    );
+    Deno.writeTextFileSync(path.join(vault, "new", "item.md"), "occupied");
+    notes.create({
+      path: "old/item 1",
+      content: "[move](item.md) [self](item%201.md) [relink](./item%201.png)",
+    });
+    const moved = notes.update("old/item 1", { newPath: "new/note" }, "move");
+    assertEquals(
+      moved.content,
+      "[move](item%201.md) [self](note.md) [relink](../old/item%201.png)",
+    );
+    assertEquals(
+      Deno.readTextFileSync(path.join(vault, "new", "item 1.md")),
+      "moved bytes",
+    );
+    assertEquals(
+      Deno.readTextFileSync(path.join(vault, "old", "item 1.png")),
+      "relinked bytes",
+    );
+  }));
+
+Deno.test("rename strategy: move relinks an absolute reference to the source folder", () =>
+  withState(({ notes, vault }) => {
+    notes.create({ path: "old/Note", content: "[folder](/old)" });
+    Deno.writeTextFileSync(path.join(vault, "old", "keep.txt"), "keep");
+
+    const note = notes.update("old/Note", { newPath: "new/Note" }, "move");
+
+    assertEquals(note.movedFiles, []);
+    assertEquals(notes.get("new/Note").content, "[folder](../old)");
+    assertEquals(directoryNames(path.join(vault, "old")), ["keep.txt"]);
+    assertEquals(directoryNames(path.join(vault, "new")), ["Note.md"]);
+  }));
+
+Deno.test("rename strategy: move preserves HTML-like text in Markdown suffixes", () =>
+  withState(({ notes, vault }) => {
+    const external = '[external](https://example.test/?raw=src="suffix.png")';
+    notes.create({
+      path: "old/Note",
+      content: '[asset](x.png?raw=src="x.png")\n<img src="x.png">\n' +
+        '[<img src="x.png">](x.png)\n' + external,
+    });
+    Deno.writeTextFileSync(path.join(vault, "old", "x.png"), "image");
+    Deno.writeTextFileSync(path.join(vault, "old", "suffix.png"), "keep");
+
+    const note = notes.update("old/Note", { newPath: "new/Note" }, "move");
+
+    assertEquals(
+      notes.get("new/Note").content,
+      '[asset](x.png?raw=src="x.png")\n<img src="x.png">\n' +
+        '[<img src="x.png">](x.png)\n' + external,
+    );
+    assertEquals(note.movedFiles, [{
+      oldPath: "old/x.png",
+      newPath: "new/x.png",
+    }]);
+    assertEquals(directoryNames(path.join(vault, "old")), ["suffix.png"]);
+  }));
+
+Deno.test("rename strategy: move carries an attachment through three nested folders", () =>
+  withState(({ notes, vault }) => {
+    const filename = "item (1).png";
+    const content = "[asset](item%20%281%29.png?download#image)";
+    notes.create({ path: "a/Note", content });
+    Deno.writeTextFileSync(path.join(vault, "a", filename), "image bytes");
+
+    const firstMove = notes.update("a/Note", { newPath: "b/Note" }, "move");
+    assertEquals(firstMove.movedFiles, [
+      { oldPath: `a/${filename}`, newPath: `b/${filename}` },
+    ]);
+    assertEquals(
+      Deno.readTextFileSync(path.join(vault, "b", filename)),
+      "image bytes",
+    );
+    assertThrows(
+      () => Deno.statSync(path.join(vault, "a", filename)),
+      Deno.errors.NotFound,
+    );
+    const firstContent = notes.get("b/Note").content;
+
+    const secondMove = notes.update("b/Note", { newPath: "c/Note" }, "move");
+    assertEquals(secondMove.movedFiles, [
+      { oldPath: `b/${filename}`, newPath: `c/${filename}` },
+    ]);
+    assertEquals(
+      Deno.readTextFileSync(path.join(vault, "c", filename)),
+      "image bytes",
+    );
+    assertThrows(
+      () => Deno.statSync(path.join(vault, "b", filename)),
+      Deno.errors.NotFound,
+    );
+    assertEquals([firstContent, notes.get("c/Note").content], [
+      content,
+      content,
+    ]);
+  }));
+
+Deno.test("rename strategy: move leaves an explicitly relative attachment in place on a later move", () =>
+  withState(({ notes, vault }) => {
+    const filename = "keep me.txt";
+    const link = "keep%20me.txt?download#asset";
+    const attachment = path.join(vault, "b", filename);
+    Deno.mkdirSync(path.dirname(attachment));
+    Deno.writeTextFileSync(attachment, "keep bytes");
+    notes.create({ path: "a/Note", content: `[asset](./../b/${link})` });
+
+    const firstMove = notes.update("a/Note", { newPath: "b/Note" }, "move");
+    assertEquals(firstMove.movedFiles, []);
+    assertEquals(notes.get("b/Note").content, `[asset](./${link})`);
+
+    const secondMove = notes.update("b/Note", { newPath: "c/Note" }, "move");
+    assertEquals(secondMove.movedFiles, []);
+    assertEquals(notes.get("c/Note").content, `[asset](../b/${link})`);
+    assertEquals(Deno.readTextFileSync(attachment), "keep bytes");
+    assertEquals(directoryNames(path.join(vault, "c")), ["Note.md"]);
+  }));
+
+Deno.test("rename strategy: move carries attachments through a vault-root note", () =>
+  withState(({ notes, vault }) => {
+    const encoded = "scan%281%29%2528.png";
+    const filename = "scan(1)%28.png";
+    notes.create({
+      path: "old/Note",
+      content: `[plain](item.png)\n[encoded](${encoded})`,
+    });
+    Deno.writeTextFileSync(path.join(vault, "old", "item.png"), "plain bytes");
+    Deno.writeTextFileSync(path.join(vault, "old", filename), "encoded bytes");
+
+    const atRoot = notes.update("old/Note", { newPath: "Note" }, "move");
+    assertEquals(
+      notes.get("Note").content,
+      `[plain](./item.png)\n[encoded](./${encoded})`,
+    );
+    assertEquals(atRoot.movedFiles, [
+      { oldPath: "old/item.png", newPath: "item.png" },
+      { oldPath: `old/${filename}`, newPath: filename },
+    ]);
+    assertEquals(
+      Deno.readTextFileSync(path.join(vault, "item.png")),
+      "plain bytes",
+    );
+    assertEquals(
+      Deno.readTextFileSync(path.join(vault, filename)),
+      "encoded bytes",
+    );
+    assertThrows(
+      () => Deno.statSync(path.join(vault, "old")),
+      Deno.errors.NotFound,
+    );
+
+    const nested = notes.update("Note", { newPath: "new/Note" }, "move");
+
+    assertEquals(nested.movedFiles, [
+      { oldPath: "item.png", newPath: "new/item.png" },
+      { oldPath: filename, newPath: `new/${filename}` },
+    ]);
+    assertEquals(
+      notes.get("new/Note").content,
+      `[plain](item.png)\n[encoded](${encoded})`,
+    );
+    assertEquals(
+      Deno.readTextFileSync(path.join(vault, "new", "item.png")),
+      "plain bytes",
+    );
+    assertEquals(
+      Deno.readTextFileSync(path.join(vault, "new", filename)),
+      "encoded bytes",
+    );
+    assertThrows(
+      () => Deno.statSync(path.join(vault, "item.png")),
+      Deno.errors.NotFound,
+    );
+    assertThrows(
+      () => Deno.statSync(path.join(vault, filename)),
+      Deno.errors.NotFound,
+    );
+  }));
+
+Deno.test("rename strategy: move carries a descendant attachment through a vault-root note", () =>
+  withState(({ notes, vault }) => {
+    const content = "[asset](images/item.png)";
+    const oldImages = path.join(vault, "old", "images");
+    const oldAttachment = path.join(oldImages, "item.png");
+    const rootAttachment = path.join(vault, "images", "item.png");
+    Deno.mkdirSync(oldImages, { recursive: true });
+    Deno.writeTextFileSync(oldAttachment, "image bytes");
+    notes.create({ path: "old/Note", content });
+
+    const atRoot = notes.update("old/Note", { newPath: "Note" }, "move");
+    assertEquals(atRoot.movedFiles, [{
+      oldPath: "old/images/item.png",
+      newPath: "images/item.png",
+    }]);
+    assertEquals(notes.get("Note").content, "[asset](./images/item.png)");
+    assertEquals(Deno.readTextFileSync(rootAttachment), "image bytes");
+    assertThrows(() => Deno.statSync(oldAttachment), Deno.errors.NotFound);
+
+    const nested = notes.update("Note", { newPath: "new/Note" }, "move");
+    assertEquals(nested.movedFiles, [{
+      oldPath: "images/item.png",
+      newPath: "new/images/item.png",
+    }]);
+    assertEquals(notes.get("new/Note").content, content);
+    assertEquals(
+      Deno.readTextFileSync(path.join(vault, "new", "images", "item.png")),
+      "image bytes",
+    );
+    assertThrows(() => Deno.statSync(rootAttachment), Deno.errors.NotFound);
+  }));
+
+Deno.test("rename strategy: move carries a directory attachment through a vault-root note", () =>
+  withState(({ notes, vault }) => {
+    const assets = path.join(vault, "old", "assets");
+    Deno.mkdirSync(assets, { recursive: true });
+    Deno.writeTextFileSync(path.join(assets, "child.txt"), "child bytes");
+    const content = "[folder](assets)\n[child](./assets/child.txt)";
+    notes.create({ path: "old/Note", content });
+
+    const atRoot = notes.update("old/Note", { newPath: "Note" }, "move");
+    assertEquals(atRoot.movedFiles, [{
+      oldPath: "old/assets",
+      newPath: "assets",
+    }]);
+    assertEquals(
+      notes.get("Note").content,
+      "[folder](./assets)\n[child](./assets/child.txt)",
+    );
+    assertEquals(
+      Deno.readTextFileSync(path.join(vault, "assets", "child.txt")),
+      "child bytes",
+    );
+
+    const nested = notes.update("Note", { newPath: "new/Note" }, "move");
+    assertEquals(nested.movedFiles, [{
+      oldPath: "assets",
+      newPath: "new/assets",
+    }]);
+    assertEquals(
+      notes.get("new/Note").content,
+      "[folder](assets)\n[child](assets/child.txt)",
+    );
+    assertEquals(
+      Deno.readTextFileSync(path.join(vault, "new", "assets", "child.txt")),
+      "child bytes",
+    );
+    assertThrows(
+      () => Deno.statSync(path.join(vault, "assets")),
+      Deno.errors.NotFound,
+    );
+  }));
+
+Deno.test("rename strategy: relink preserves the destination folder URL and its suffix", () =>
+  withState(({ notes, vault }) => {
+    Deno.mkdirSync(path.join(vault, "new"));
+    notes.create({
+      path: "old/Note",
+      content: "[folder](/new?view=list)\n[plain](/new)",
+    });
+
+    const note = notes.update("old/Note", { newPath: "new/Note" }, "relink");
+
+    assertEquals(note.movedFiles, []);
+    assertEquals(
+      notes.get("new/Note").content,
+      "[folder](./?view=list)\n[plain](./)",
+    );
+  }));
+
 Deno.test("rename is mechanism only: wikilinks untouched", () =>
   withState(({ notes }) => {
     notes.create({
@@ -614,7 +916,7 @@ Deno.test("rename strategy: move never overwrites; taken names get macOS-style f
     );
     assertEquals(
       note.content,
-      "![](./img%202.png) and [doc](./doc%201.pdf) and ![again](./img%202.png)",
+      "![](img%202.png) and [doc](doc%201.pdf) and ![again](img%202.png)",
     );
     assertEquals(
       note.movedFiles.toSorted((x, y) => x.oldPath.localeCompare(y.oldPath)),
