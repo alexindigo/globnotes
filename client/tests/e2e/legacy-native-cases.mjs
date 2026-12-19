@@ -5,6 +5,7 @@ import { assert, copiedText, renamedConsumer, tokenColors } from "./test-outcome
 import { visibleElement } from "./native-actions.mjs";
 import { captureClipboard, prepareClipboardWitness, restoreClipboard } from "./native-clipboard.mjs";
 import { done, pending, waitUntil } from "../../../tests/helpers/wait.ts";
+import { assertEquals } from "@std/assert";
 
 const PALETTES = [
   ["globnotes-light", false, "ffffff", "38bdf8", "2c3139", "eceef0"],
@@ -234,14 +235,40 @@ export const cases = {
   },
   async "client-driven-links"(f) {
     await open(f, "rename-me/moving-note");
+    const start = f.writes.length;
     await rename(f, "rename-me", { target: "archive-client", label: "Move files with the note", fileRefs: "move" });
+    assert(await f.page.evaluate("location.pathname==='/archive-client/moving-note' && isSecureContext===false && location.protocol==='http:'"), "Completed rename did not retain its ordinary HTTP canonical route");
+    const paths = ["readme", "folders/mom/ideas"];
     const outcomes = [];
-    for (const path of ["readme", "folders/mom/ideas"]) {
+    for (const path of paths) {
       await f.page.poll(`fetch('/_/api/notes/${path}').then(r=>r.json()).then(note=>note.content.includes('[[archive-client/moving-note]]'))`);
       const note = await f.api("notes/" + path);
       assert(await Deno.readTextFile(f.vault + "/" + path + ".md") === note.body.content, "Reference rewrite did not reach disk");
       outcomes.push({ path, content: note.body.content });
     }
+    const endpoints = paths.map(path => "/_/api/notes/" + path).sort();
+    const writeEndpoint = row => decodeURIComponent(new URL(row.url).pathname);
+    await waitUntil(() => {
+      const responded = new Set(f.writes.slice(start)
+        .filter(row => row.status !== undefined)
+        .map(writeEndpoint));
+      const missing = endpoints.filter(endpoint => !responded.has(endpoint));
+      return missing.length === 0 ? done() : pending({ missing });
+    }, { label: "Backlink write responses recorded" });
+    const backlinks = f.writes.slice(start)
+      .map(row => ({ ...row, endpoint: writeEndpoint(row) }))
+      .filter(row => endpoints.includes(row.endpoint))
+      .map(row => ({
+        endpoint: row.endpoint, status: row.status,
+        base: row.body.baseContent?.includes("[[rename-me/moving-note]]"),
+        rewritten: row.body.newContent?.includes("[[archive-client/moving-note]]"),
+      }))
+      .sort((a, b) => a.endpoint.localeCompare(b.endpoint));
+    assertEquals(backlinks, endpoints.map(endpoint => ({ endpoint, status: 200, base: true, rewritten: true })));
+    await open(f, "readme");
+    await f.page.poll('!!document.querySelector(\'.toast-viewer a[href="/archive-client/moving-note"]\')');
+    await f.page.click('.toast-viewer a[href="/archive-client/moving-note"]');
+    await f.page.poll("location.pathname==='/archive-client/moving-note' && !!document.querySelector('.toast-viewer')");
     return outcomes;
   },
   async "recent-files"(f) {
