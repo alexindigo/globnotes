@@ -169,6 +169,17 @@ Deno.test("layout review: boot captures options once and concurrent close joins 
       "denoArgs",
       "layout",
     ]);
+    const shell = await fetch(`${server.baseUrl}/`, {
+      headers: { accept: "text/html" },
+    });
+    assertEquals(shell.status, 200);
+    assertEquals(
+      await shell.text(),
+      html.replace(
+        "<title>immutable fixture</title>",
+        "<title>globnotes</title>",
+      ),
+    );
     const closing = server.close();
     assertStrictEquals(server.close(), closing);
     // Close owns its SIGTERM grace and SIGKILL escalation; a generic bound of
@@ -177,10 +188,7 @@ Deno.test("layout review: boot captures options once and concurrent close joins 
     assertEquals(await server.exited, { success: true, code: 0, signal: null });
     assertEquals(
       await Deno.readTextFile(`${layout.cwd}/client/dist/index.html`),
-      html.replace(
-        "<title>immutable fixture</title>",
-        "<title>globnotes</title>",
-      ),
+      html,
     );
   });
 });
