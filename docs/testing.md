@@ -30,15 +30,19 @@ creation, adoption, and vault-scoped browser navigation over ordinary HTTP:
 
 ```sh
 GLOBNOTES_CONTAINER_ENGINE=podman .devcontainer/run.sh -- deno test --allow-all --unstable-worker-options tests/vault_acceptance_test.ts tests/vault_races_test.ts
-GLOBNOTES_CONTAINER_ENGINE=podman GLOBNOTES_CHROMIUM_NO_SANDBOX=0 .devcontainer/run.sh --browser -- bash -c 'set -euo pipefail; deno task build:client; GLOBNOTES_E2E_CASES=vault-creation-native,multi-vault-native GLOBNOTES_E2E_ARTIFACTS=/artifacts/native bash client/tests/e2e/run.sh'
+GLOBNOTES_CONTAINER_ENGINE=podman GLOBNOTES_CHROMIUM_NO_SANDBOX=0 .devcontainer/run.sh --browser -- bash -c 'set -euo pipefail; deno task build:client; GLOBNOTES_E2E_CASES=vault-creation-native,multi-vault-native,vault-picker-native GLOBNOTES_E2E_ARTIFACTS=/artifacts/native bash client/tests/e2e/run.sh'
 ```
 
-Inspect the suite and child exit records, then the two case directories under
+Inspect the suite and child exit records, then the case directories under
 `artifacts/native/`. `vault-creation-native/result.json` records the automatic
 handoff to `/work/` and the desktop light, desktop dark, and narrow phone
 geometry measurements. Its PNGs are working captures for visual review.
 `multi-vault-native/result.json` records path-prefix routing, hidden-vault
 refusals, per-vault persistence, Back/Forward, and held-response outcomes.
+`vault-picker-native/result.json` records the account and guest picker,
+last-vault redirects, Home and navbar switchers, note saves, and Settings
+vault scope handoff. Geometry and working PNGs cover desktop light, desktop
+dark, and phone layouts over ordinary HTTP.
 
 | # | Part | What it is |
 |---|---|---|

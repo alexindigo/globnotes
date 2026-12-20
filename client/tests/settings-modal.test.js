@@ -14,6 +14,7 @@ import { viewLineNumbers, saveViewLineNumbers } from "../pluginSettings.js";
 import { currentLayerId, setLayer } from "../keybindings/store.js";
 import { debugEnabled } from "../debug.js";
 import Toggle from "../components/Toggle.vue";
+import { settingsVaultScopePresentation } from "../vaultPickerState.js";
 
 
 vi.mock("primevue/usetoast", () => ({ useToast: () => ({ add: vi.fn() }) }));
@@ -50,6 +51,109 @@ async function open(id, writable = true) {
 }
 
 describe("actual retained Settings entry and inline pages", () => {
+  const work = { id: "work", name: "work", status: "active", capabilities: { canManageVault: true } };
+  const recipes = { ...work, id: "recipes", name: "recipes" };
+  const named = { layout: { mode: "named" }, vaults: [work, recipes] };
+  const scopeTrigger = "[data-settings-vault-scope]";
+
+  it("shows a quiet label instead of a vault menu for a single managed vault", async () => {
+    await open("core:branding");
+    await wrapper.setProps({ vaultScope: settingsVaultScopePresentation({ ...named, vaults: [work] }, work.id) });
+    const label = document.querySelector("[data-settings-vault-label]");
+    expect([label.textContent, label.previousElementSibling.textContent, document.querySelector(scopeTrigger)])
+      .toEqual(["work", "This vault", null]);
+  });
+
+  it("keeps only the scope selector in This vault while editing a third vault", async () => {
+    const publicNotes = { ...work, id: "public_notes", name: "public_notes", capabilities: { canEdit: true } };
+    useGlobalStore().config = { ...accountProjection({ level: "edit" }), vaultId: publicNotes.id };
+    await open("core:appearance", false);
+    expect([...document.querySelectorAll(".settings-nav h3")].map(heading => heading.textContent))
+      .toEqual(["Your account", "This browser"]);
+
+    const vaultScope = settingsVaultScopePresentation({ ...named, vaults: [...named.vaults, publicNotes] }, publicNotes.id);
+    await wrapper.setProps({ vaultScope });
+    const trigger = document.querySelector(scopeTrigger);
+    const group = trigger.closest(".settings-nav-group");
+    expect([group.querySelector("h3").textContent, trigger.textContent.trim(), group.querySelectorAll("[data-settings-nav-id]").length])
+      .toEqual(["This vault", "public_notes", 0]);
+    trigger.click(); await flushPromises();
+    expect([...group.querySelectorAll("[role=menuitem]")].map(row => [row.firstElementChild.textContent, row.getAttribute("aria-current")]))
+      .toEqual([["work", null], ["recipes", null]]);
+    await wrapper.setProps({ vaultScope: settingsVaultScopePresentation({ ...named, vaults: [work, publicNotes] }, publicNotes.id) });
+    expect([...document.querySelectorAll(".settings-nav h3")].map(heading => heading.textContent))
+      .toEqual(["Your account", "This browser"]);
+  });
+
+  it("Escape closes only the open vault scope menu and keeps a dirty Settings draft", async () => {
+    await open("core:branding");
+    await wrapper.setProps({ vaultScope: settingsVaultScopePresentation(named, work.id) });
+    await wrapper.get("#brand-name").setValue("unsaved branding");
+    const trigger = document.querySelector(scopeTrigger);
+    trigger.click();
+    await flushPromises();
+    expect(document.activeElement).toBe(document.querySelector('[role="menuitem"]'));
+
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(document.querySelector('[data-modal-top="true"] h2').textContent).toBe("Settings");
+    expect(wrapper.get("#brand-name").element.value).toBe("unsaved branding");
+
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(document.querySelector('[data-modal-top="true"] h2').textContent).toBe("Unsaved changes");
+  });
+
+  it.each([false, true])("Tab dismisses the vault scope menu without canceling focus traversal (Shift: %s)", async shiftKey => {
+    await open("core:branding");
+    await wrapper.setProps({ vaultScope: settingsVaultScopePresentation(named, work.id) });
+    const trigger = document.querySelector(scopeTrigger);
+    trigger.click();
+    await flushPromises();
+    expect(document.activeElement).toBe(document.querySelector('[role="menuitem"]'));
+
+    const tab = new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+    document.activeElement.dispatchEvent(tab);
+    await flushPromises();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    expect(tab.defaultPrevented).toBe(false);
+    // jsdom has no native Tab action; the trigger is the browser's traversal origin.
+    expect(document.activeElement).toBe(trigger);
+    expect(document.querySelector('[data-modal-top="true"] h2').textContent).toBe("Settings");
+  });
+
+  it.each(["Keep editing", "Discard", "Save"])("settles a Settings draft before switching: %s", async decision => {
+    useGlobalStore().config = { ...useGlobalStore().config, vaultId: work.id };
+    await open("core:branding");
+    const vaultScope = settingsVaultScopePresentation(named, work.id);
+    await wrapper.setProps({ vaultScope });
+    document.querySelector(scopeTrigger).click(); await flushPromises();
+    const menu = document.querySelector('[role="menu"][aria-label="Manage vault settings"]');
+    const rows = [...menu.querySelectorAll("[role=menuitem]")];
+    expect(rows.map(row => [row.firstElementChild.textContent, row.getAttribute("aria-current")]))
+      .toEqual([["work", "true"], ["recipes", null]]);
+    rows[0].click(); await flushPromises();
+    expect(wrapper.emitted("select-vault")).toBeUndefined();
+
+    await wrapper.get("#brand-name").setValue("unsaved branding");
+    document.querySelector(scopeTrigger).click(); await flushPromises();
+    document.querySelector('[role="menu"] [role="menuitem"]:last-child').click(); await flushPromises();
+    expect(document.querySelector('[data-modal-top="true"]').textContent).toContain("before switching vaults");
+    expect(wrapper.emitted("select-vault")).toBeUndefined();
+    button(decision, document.querySelector('[data-modal-top="true"]')).click(); await flushPromises();
+    if (decision === "Keep editing") {
+      expect([document.querySelector("#brand-name").value, wrapper.emitted("select-vault")])
+        .toEqual(["unsaved branding", undefined]);
+    } else {
+      expect([document.querySelector("#settings-modal-title"), wrapper.emitted("update:modelValue"), wrapper.emitted("select-vault")])
+        .toEqual([null, [[false]], [[vaultScope.menu.items[1], "core:branding"]]]);
+    }
+    expect(postBrand.mock.calls.map(([form]) => form.get("name")))
+      .toEqual(decision === "Save" ? ["unsaved branding"] : []);
+  });
+
   it("offers Create vault to a non-admin account only when the app allows it", async () => {
     useGlobalStore().config = accountProjection({ level: "view" });
     await open("core:appearance", false);

@@ -18,7 +18,8 @@ import { createVaultCreationState } from "./vaultCreationState.js";
 import { bindVaultTransport } from "./api.js";
 import { appRelativePath, bindVaultPaths, notePath, vaultPageTarget } from "./notePath.js";
 import { bindVaultPreferences } from "./vaultPreferenceScope.js";
-import { showVaultLanding, vaultPickerPresentation, vaultSwitcherPresentation, visibleVaultEntries } from "./vaultPickerState.js";
+import { settingsVaultScopePresentation, showVaultLanding, vaultPickerPresentation, vaultSwitcherPresentation, visibleVaultEntries } from "./vaultPickerState.js";
+import { navigationCommitted } from "./routeCommitChecks.js";
 
 export const IDENTITY_APPLICATION = Symbol("identity application");
 
@@ -28,7 +29,7 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
   navigate, navigateVault, toast, loaded = () => {}, failed = () => {}, outage = () => {}, currentRoute = () => null,
   reauthenticate, resolve = resolveParticipants, settle = resolve === resolveParticipants ? resolveParticipantSettlement : resolve, applyBrand,
   index: indexAdapters, runtime: runtimeAdapters, changes: changesAdapters,
-  setup: setupAdapters, account, access, confirmDeparture, setSettingsVisible = () => {}, vaults: vaultAdapters } = {}) {
+  setup: setupAdapters, account, access, confirmDeparture, setSettingsVisible = () => {}, openSettings = () => {}, vaults: vaultAdapters } = {}) {
   const custody = createOwnershipScope(), signInVisible = ref(false);
   let index, runtime, changes, vaults, closing, startup;
   const session = createIdentityAppSession({ config, setConfig, tokens, transport, navigate, failed, outage, currentRoute,
@@ -73,6 +74,10 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
     return vaultSwitcherPresentation(registry, registry?.selected?.id, {
       signedIn: pickerPrincipal.value?.kind === "account", canCreateVault: canCreateVault.value,
     });
+  });
+  const settingsVaultScope = computed(() => {
+    const currentVaultId = config()?.vaultId;
+    return settingsVaultScopePresentation(vaults?.snapshot(), currentVaultId);
   });
   const retiringCreations = new Set();
   let creationCredential;
@@ -127,6 +132,15 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
   }
   function switchVault(vault) {
     return navigate(notePath("", { ...vault, layout: vaults.snapshot().layout }));
+  }
+  async function switchVaultForSettings(vault, pageId) {
+    const credential = session.captureCredential();
+    const scope = settingsVaultScope.value;
+    if (!scope.menu?.items.find(item => item.id === vault.id && item.name === vault.name && !item.active)) return false;
+    if (!navigationCommitted(await switchVault(vault)) || !credential() ||
+      vaults.latestTarget()?.id !== vault.id || config()?.capabilities?.canManageVault !== true) return false;
+    await openSettings(pageId);
+    return true;
   }
   function openVaultPicker() {
     return navigate({ path: "/", query: { choose: "1" } });
@@ -207,9 +221,9 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
       return custody.defer(bindVaultTransport(captureVault));
     },
     state: readonly(reactive({ configReady: computed(() => session.state.ready), hasLiveConfig, signInVisible,
-      canCreateVault, vaultCreationVisible, vaultCreation: vaultCreationController, noteShell, visibleVaults, vaultPicker, vaultSwitcher,
+       canCreateVault, vaultCreationVisible, vaultCreation: vaultCreationController, noteShell, visibleVaults, vaultPicker, vaultSwitcher, settingsVaultScope,
       showVaultLanding: computed(() => showVaultLanding(currentRoute(), noteShell.value, pickerPrincipal.value)) })),
-    openVaultCreation, closeVaultCreation, switchVault, openVaultPicker,
+    openVaultCreation, closeVaultCreation, switchVault, switchVaultForSettings, openVaultPicker,
     createLogin({ redirect, authenticated, isCurrent }) {
       const recovery = matchReauthentication(authenticated, isCurrent);
       async function canReadLanding(path) {

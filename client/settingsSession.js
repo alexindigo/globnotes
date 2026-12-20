@@ -34,6 +34,7 @@ const defaultRegistry = {
 export function createSettingsSession({
   config, applyBrand, writable, isVisible, setVisible, focus,
   canCreateVault = () => false, onCreateVault = () => {},
+  showVaultScope = () => false, onSelectVault = () => {},
   permissionController,
   catalog = pluginCatalog, pages = settingsPages, registry = defaultRegistry,
   refreshCatalog: refreshRuntimeCatalog = refreshPluginRuntimeCatalog,
@@ -164,7 +165,7 @@ export function createSettingsSession({
     }
     return byOwner;
   });
-  const groupedPages = computed(() => settingsNavigation(projectedPages.value, currentPageId.value));
+  const groupedPages = computed(() => settingsNavigation(projectedPages.value, currentPageId.value, showVaultScope()));
   const currentSnapshot = computed(() => {
     const projected = pageState.snapshot(currentPageId.value, writable());
     return { ...(projected.page ? projected : pageState.snapshot("core:appearance", writable())), writable: writable() };
@@ -312,6 +313,20 @@ export function createSettingsSession({
       return true;
     } finally { openingVaultCreation = false; }
   }
+  let selectingVault = false;
+  async function requestSelectVault(vault) {
+    const currentVaultId = config()?.vaultId;
+    if (selectingVault || !isVisible() || vault.id === currentVaultId) return false;
+    const credential = identityControllers?.captureCredential?.() ?? (() => true);
+    const current = () => credential() && config()?.vaultId === currentVaultId && isVisible();
+    const targetPage = isPluginSettingsPage(currentPage.value) ? "core:plugins" : currentPageId.value;
+    selectingVault = true;
+    try {
+      if (!await closeSettings("switching vaults", current)) return false;
+      onSelectVault(vault, targetPage);
+      return true;
+    } finally { selectingVault = false; }
+  }
   async function reloadCurrentPage() {
     if (!await pageState.resolveDeparture([currentPageId.value], "reloading")) return;
     await pageState.load(currentPageId.value);
@@ -427,7 +442,7 @@ export function createSettingsSession({
     core, permissions, pageState, inventory, drivers, identityControllers, confirmDeparture: askDeparture,
     setRiskVisible: value => { riskVisible.value = value; },
     setDepartureVisible: value => { departureVisible.value = value; },
-    openSettings, selectPage, requestClose, requestCreateVault, reloadCurrentPage, decideDeparture,
+    openSettings, selectPage, requestClose, requestCreateVault, requestSelectVault, reloadCurrentPage, decideDeparture,
     togglePlugin, togglePluginRow, toggleAutoEnable, toggleLineNumbers, toggleDebug, discardInventoryChoice, managePlugin, toggleExpansion,
     approveScope, deleteScope, togglePermissionMaster, permissionHostAction, discardPermission, resolveRisk,
     cancelBranding, discardDriverDraft, cancelDriverAdd, resetCoreBranding, parentPath, closePathChoice, browseField, loadPathChoices, selectPath, choosePathEntry, dispose,

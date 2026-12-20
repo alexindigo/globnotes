@@ -50,7 +50,7 @@ unchanged and account requests do not select a vault.
 In named layouts, the instance root reopens the last vault you visited when it
 is still active and readable. The browser remembers it separately for each
 instance prefix and signed-in account, with a separate choice for guests.
-Choose **All vaults** in the navbar vault switcher or visit `/?choose=1`
+Choose **All vaults** in the vault switcher or visit `/?choose=1`
 to open the **Vaults** picker directly.
 
 The picker shows signed-in users their access level on active vaults and marks
@@ -59,9 +59,15 @@ with no visible vaults sees **No vault access**. Guests see public readable
 vaults and **Sign in**, or go directly to sign-in when no public vaults are
 readable. Hidden vault names and counts do not appear.
 
-In the named-vault navbar, select `/<vault name>` to switch vaults, open
-**All vaults**, or choose **Create vault** when allowed. Switching settles
-unsaved work through the usual **Save Changes** dialog.
+In a named vault, select `/<vault name>` on Home or in the navbar to switch
+vaults, open **All vaults**, or choose **Create vault** when allowed.
+
+Under **Settings -> This vault**, the active vault is named. When you
+administer two or more available vaults, select the name to switch to another
+vault you administer. Settings settles its own drafts first, then asks about
+unsaved note changes if needed. After the switch, Settings reopens on the
+same vault page (Plugins, Sync, Branding, or Access). Plugin-specific pages
+reopen at Plugins because the selected vault may not have that plugin.
 
 Back and Forward restore the outgoing entry before settling note or settings
 work. A rename can update that entry before a successful departure replays the

@@ -4,9 +4,13 @@ import { expect, it, vi } from "vitest";
 import { createPinia } from "pinia";
 import { createMemoryHistory, createRouter } from "vue-router";
 import VaultPicker from "../components/VaultPicker.vue";
-import { isReadableVault, resolveLastVaultRedirect, showVaultLanding, vaultPickerPresentation,
+import { IDENTITY_APPLICATION } from "../identityApplication.js";
+import Home from "../views/Home.vue";
+import { isReadableVault, resolveLastVaultRedirect, settingsVaultScopePresentation, showVaultLanding, vaultPickerPresentation,
   vaultRoleLabel, visibleVaultEntries } from "../vaultPickerState.js";
 import { clearLastVault, lastVaultStorageKey, readLastVault, writeLastVault } from "../vaultPreferenceScope.js";
+
+vi.mock("primevue/usetoast", () => ({ useToast: () => ({ add: vi.fn() }) }));
 
 const account = { kind: "account", login: "alex" };
 const guest = { kind: "guest" };
@@ -98,6 +102,24 @@ it("preserves the zero-vault copy whether or not creation is available", () => {
     .toBe("You're signed in as alex.");
 });
 
+it("projects the Settings vault selector from the active manageable vaults only", () => {
+  const recipesAdmin = { ...entries[2], capabilities: admin };
+  const twoAdmins = { ...registry, vaults: [entries[0], entries[1], recipesAdmin, ...entries.slice(3)] };
+  expect(settingsVaultScopePresentation({ ...twoAdmins, layout: { mode: "root" } }, "w"))
+    .toEqual({ vaultName: "", showSelector: false, menu: null });
+  expect(settingsVaultScopePresentation(registry, "w"))
+    .toEqual({ vaultName: "work", showSelector: false, menu: null });
+  expect(settingsVaultScopePresentation(registry, "r"))
+    .toEqual({ vaultName: "recipes", showSelector: false, menu: null });
+  expect(settingsVaultScopePresentation(twoAdmins, "r")).toEqual({
+    vaultName: "recipes", showSelector: true,
+    menu: { title: "Manage vault settings", showAllVaults: false, canCreateVault: false, items: [
+      { id: "w", name: "work", active: false, available: true, role: "Admin", statusLabel: "" },
+      { id: "r", name: "recipes", active: true, available: true, role: "Admin", statusLabel: "" },
+    ] },
+  });
+});
+
 it("renders the landing for accepted picker routes and the signed-in root fallback", () => {
   const home = { name: "home" };
   const picker = { ...home, meta: { vaultRoute: { kind: "picker" } } };
@@ -108,6 +130,24 @@ it("renders the landing for accepted picker routes and the signed-in root fallba
     showVaultLanding(home, false, guest),
     showVaultLanding({ name: "login" }, false, guest),
   ]).toEqual([true, true, false, false, false]);
+});
+
+it("renders the Home vault switcher with no desktop override of the hero anchor", async () => {
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: "/work/", name: "home", component: Home },
+  ] });
+  await router.push("/work/");
+  const vaults = { snapshot: () => ({ layout: registry.layout, selected: entries[0] }), latestTarget: () => null };
+  const wrapper = mount(Home, {
+    global: { plugins: [createPinia(), router], provide: { [IDENTITY_APPLICATION]: { vaults } } },
+  });
+  try {
+    const hero = wrapper.get("[data-home-vault-switcher]");
+    expect(hero.classes()).toEqual(expect.arrayContaining(["absolute", "bottom-full"]));
+    expect(hero.classes()).not.toContain("sm:relative");
+  } finally {
+    wrapper.unmount();
+  }
 });
 
 it("renders picker rows and forwards the presentation's account and guest actions", async () => {

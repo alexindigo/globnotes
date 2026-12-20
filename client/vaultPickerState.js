@@ -64,6 +64,25 @@ export function vaultSwitcherPresentation(registry, currentVaultId, { signedIn =
   return { items, showAllVaults, canCreateVault: Boolean(canCreateVault) };
 }
 
+export function settingsVaultScopePresentation(registry, currentVaultId) {
+  if (registry?.layout?.mode !== "named") return { vaultName: "", showSelector: false, menu: null };
+  const manageable = registry.vaults.filter(vault =>
+    vault.status === "active" && vault.capabilities?.canManageVault === true);
+  const current = registry.vaults.find(vault => vault.id === currentVaultId);
+  if (manageable.length < 2) return { vaultName: current?.name ?? "", showSelector: false, menu: null };
+  return {
+    vaultName: current?.name ?? manageable[0].name,
+    showSelector: true,
+    menu: {
+      title: "Manage vault settings", showAllVaults: false, canCreateVault: false,
+      items: manageable.map(vault => ({
+        id: vault.id, name: vault.name, active: vault.id === currentVaultId,
+        available: true, role: "Admin", statusLabel: "",
+      })),
+    },
+  };
+}
+
 export function resolveLastVaultRedirect(to, registry, savedVaultId, prefix = "") {
   if (registry?.layout?.mode !== "named" || to.query?.choose === "1" || !savedVaultId) return null;
   const match = registry.vaults.find(vault => vault.id === savedVaultId && isReadableVault(vault));

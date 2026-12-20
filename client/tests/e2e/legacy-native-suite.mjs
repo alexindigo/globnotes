@@ -14,7 +14,7 @@ export const SELECTION = [
   ["quick-switcher"], ["test-quality-geometry"],
   ["native-ownership-control"], ["native-actions-control"], ["button-icons"], ["save-preview"],
   ["identity-session-native"], ["identity-account-native"], ["identity-access-native"],
-  ["vault-creation-native"], ["multi-vault-native"], ["note-recovery-native"],
+  ["vault-creation-native"], ["multi-vault-native"], ["vault-picker-native"], ["note-recovery-native"],
   ["line-wrap"], ["ctrl-f-search"], ["anchor-history"], ["setup-wizard"], ["setup-totp-desktop"], ["layered-config-native"],
   ["autosave-timer"], ["hub-safe-saves-native"], ["hub-writers-gate-native"], ["html-safety"], ["background-connections-native"], ["reauthentication-native"], ["account-reload-native"],
   ["conflict-inbox-native"], ["conflict-inbox-native", "narrow-status"], ["conflict-resolution-native"], ["conflict-review-native"],
@@ -121,6 +121,8 @@ export const CASE_DURATION_MS = {
   // Step 9 capped Ark Podman run, concurrency 2, from successful child exits.
   "vault-creation-native": 18999,
   "multi-vault-native": 27847,
+  // Measured on Ark with sandboxed Chromium and native concurrency 2.
+  "vault-picker-native": 15443,
   // Measured on Ark with the Chromium sidecar and native concurrency 2.
   "note-recovery-native": 37032,
   "layered-config-native": 25113,

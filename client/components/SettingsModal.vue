@@ -10,7 +10,7 @@
     class="!mx-1 !w-full [--settings-inline-inset:1rem] sm:!mx-4 sm:!w-[80dvw]"
     labelledby="settings-modal-title"
     trap-focus
-    :keydown-handler="core.captureKey"
+    :keydown-handler="captureKey"
     :close-handler-override="requestClose"
   >
     <div class="settings-text flex min-h-0 flex-1 flex-col">
@@ -38,8 +38,9 @@
         />
       </div>
       <div class="flex min-h-0 flex-1 flex-col sm:flex-row">
-        <SettingsNav :groups="groupedPages" :attention-items="attentionItems" :on-select="selectPage"
-          :can-create-vault="canCreateVault" :on-create-vault="requestCreateVault" />
+        <SettingsNav ref="settingsNav" :groups="groupedPages" :attention-items="attentionItems" :on-select="selectPage"
+          :can-create-vault="canCreateVault" :on-create-vault="requestCreateVault"
+          :vault-scope="vaultScope" :on-select-vault="requestSelectVault" />
         <div class="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6" data-settings-content :data-settings-current-page="currentPageId">
           <SettingsPage v-if="currentPage?.kind === 'unsupported'" :title="pluginPageHeader.title" :description="pluginPageHeader.description">
             <template #action><CustomButton size="settings" type="button" label="Manage in Plugins" variant="secondary" @click="managePlugin(currentPage.owner)" /></template>
@@ -150,11 +151,12 @@ import BrandingSettingsPage from "./BrandingSettingsPage.vue";
 import SyncSettingsPage from "./SyncSettingsPage.vue";
 
 const props = defineProps({ permissionController: Object, identityControllers: Object,
-  writable: { type: Boolean, default: false }, canCreateVault: { type: Boolean, default: false } });
+  writable: { type: Boolean, default: false }, canCreateVault: { type: Boolean, default: false }, vaultScope: Object });
 const isVisible = defineModel({ type: Boolean });
-const emit = defineEmits(["logout", "create-vault"]);
+const emit = defineEmits(["logout", "create-vault", "select-vault"]);
 const globalStore = useGlobalStore();
 const modal = ref(null);
+const settingsNav = ref(null);
 const session = createSettingsSession({
   permissionController: props.permissionController,
   identityControllers: props.identityControllers,
@@ -166,9 +168,11 @@ const session = createSettingsSession({
   focus: () => modal.value?.focus(),
   canCreateVault: () => props.canCreateVault,
   onCreateVault: () => emit("create-vault"),
+  showVaultScope: () => props.vaultScope?.showSelector,
+  onSelectVault: (vault, page) => emit("select-vault", vault, page),
 });
 const { core, permissions, pageState, inventory, drivers,
-  openSettings, selectPage, requestClose, requestCreateVault, reloadCurrentPage, decideDeparture,
+  openSettings, selectPage, requestClose, requestCreateVault, requestSelectVault, reloadCurrentPage, decideDeparture,
    togglePluginRow, toggleAutoEnable, discardInventoryChoice, managePlugin, toggleExpansion,
    discardPermission, resolveRisk,
   resetCoreBranding, parentPath, closePathChoice, browseField, loadPathChoices, selectPath,
@@ -179,6 +183,15 @@ const { brandingSnapshot, keybindingSnapshot, appearanceSnapshot, driverSnapshot
     groupedPages, currentSnapshot, currentPage, currentPageStatus,
    pluginRows, autoEnableView, pluginPageHeader,
 } = toRefs(session.state);
+
+function captureKey(event) {
+  if (settingsNav.value?.dismissVaultMenuOnKey(event)) {
+    // Escape stops here; Tab continues through the modal's normal focus trap.
+    return event.key === "Escape";
+  }
+  return core.captureKey(event);
+}
+
 onBeforeUnmount(session.dispose);
 defineExpose({ openSettings, selectPage, confirmDeparture: session.confirmDeparture });
 </script>

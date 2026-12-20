@@ -33,7 +33,9 @@
         :identity-controllers="identityControllers"
         :writable="permissionsWritable"
         :can-create-vault="app.state.canCreateVault"
+        :vault-scope="app.state.settingsVaultScope"
         @create-vault="app.openVaultCreation"
+        @select-vault="app.switchVaultForSettings"
         @logout="app.logoutFromSettings"
       />
       <PermissionRequestModal :request="activePermissionRequest" :presentation="requestPresentation" :narrow-error="narrowError" :narrow-host-text="narrowHostText" :on-narrow-text="permissionReview.setNarrowHost" :on-narrow-host="permissionReview.selectNarrowHost"
@@ -146,6 +148,7 @@ const app = createIdentityApplication({
   vaults: { prefix: readPathPrefix() },
   confirmDeparture: request => settingsModal.value.confirmDeparture(request),
   setSettingsVisible: value => { isSettingsVisible.value = value; },
+  openSettings: page => settingsModal.value?.openSettings(page),
   navigate: target => router.push(target), navigateVault: (path, options) => navigateCreatedVault(router, path, options), toast,
   loaded: () => loadingIndicator.value.setLoaded(), failed: () => loadingIndicator.value.setFailed(),
 });

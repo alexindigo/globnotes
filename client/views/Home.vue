@@ -5,7 +5,22 @@
          floats above without touching the anchor; quick access flows below
          the input in normal flow and never affects the position. -->
     <div class="absolute left-1/2 top-[calc(50%-var(--switcher-lift))] flex w-full max-w-[500px] -translate-x-1/2 flex-col items-center">
-      <Logo :vault-name="logoVaultName(app?.vaults?.snapshot())" class="absolute inset-x-0 bottom-full mb-5 flex justify-center" />
+      <VaultTitleSwitcher
+        v-if="vaultLogoName"
+        data-home-vault-switcher
+        class="absolute bottom-full mb-5 max-w-full px-2"
+        hero
+        :vault-name="vaultLogoName"
+        :menu="app.state?.vaultSwitcher"
+        @select="app.switchVault"
+        @all-vaults="app.openVaultPicker"
+        @create-vault="app.openVaultCreation"
+      >
+        <Logo />
+      </VaultTitleSwitcher>
+      <template v-else>
+        <Logo class="absolute inset-x-0 bottom-full mb-5 flex justify-center" />
+      </template>
       <!-- Empty vault: search and the quick switcher are meaningless with
            zero notes — the greeting takes the hero slot instead. -->
       <SwitcherInput
@@ -79,6 +94,7 @@ import CustomButton from "../components/CustomButton.vue";
 import CtaButton from "../components/CtaButton.vue";
 import LoadingIndicator from "../components/LoadingIndicator.vue";
 import Logo from "../components/Logo.vue";
+import VaultTitleSwitcher from "../components/VaultTitleSwitcher.vue";
 import { useGlobalStore } from "../globalStore.js";
 import { notePath, vaultPageTarget } from "../notePath.js";
 import { canCreateNote } from "../noteCreation.js";
@@ -89,6 +105,7 @@ import { logoVaultName } from "../vaultState.js";
 
 const globalStore = useGlobalStore();
 const app = inject(IDENTITY_APPLICATION, null);
+const vaultLogoName = computed(() => logoVaultName(app?.vaults?.snapshot()));
 const vaultTarget = computed(() => app?.vaults?.latestTarget());
 const newTarget = computed(() => vaultPageTarget({ name: "new" }, vaultTarget.value));
 const loadingIndicator = ref();

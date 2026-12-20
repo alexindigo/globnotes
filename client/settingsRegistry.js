@@ -66,7 +66,7 @@ export const settingsPages = computed(() => {
 });
 
 /** One navigation entry per owner; retained definitions stay reachable as tabs. */
-export function settingsNavigation(pages, selected) {
+export function settingsNavigation(pages, selected, showVaultScope = false) {
   return [['account', 'Your account'], ['browser', 'This browser'], ['vault', 'This vault'], ['plugin', 'Plugin settings']].map(([id, label]) => {
     const entries = new Map();
     for (const page of pages) {
@@ -76,7 +76,7 @@ export function settingsNavigation(pages, selected) {
       const entry = entries.get(key); entry.pages.push(page); entry.active ||= page.id === selected;
     }
     return { id, label, pages:[...entries.values()] };
-  }).filter(group => group.pages.length);
+  }).filter(group => group.pages.length || group.id === "vault" && showVaultScope);
 }
 
 export function findPage(pageId) {

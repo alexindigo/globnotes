@@ -5,14 +5,16 @@
 - Run zero, one, or many vaults through the same registry. Account-only setup
   lands at the instance root, which offers the **Vaults** picker or shows
   **No vault access**. In named layouts the browser remembers your last
-  readable vault. Choose **All vaults** from the navbar switcher or visit
+  readable vault. Choose **All vaults** from the Home or navbar switcher or visit
   `/?choose=1` to open the picker directly.
 - Create a vault or adopt an existing folder from **Settings -> Your account**
   or the instance landing. Creation settles unsaved work before it sends a
   request, and a committed registration retains its destination if opening fails.
 - Keep sole-`globnotes` URLs at `/`. Named vaults use `/<name>/`, offer a
-  `/<vault name>` switcher in the navbar, and take `?vault=<name>` for
+  `/<vault name>` switcher on Home and in the navbar, and take `?vault=<name>` for
   vault-scoped REST and MCP calls.
+- Switch between vaults you administer under **Settings -> This vault**.
+  Settings settles draft changes and reopens on the same vault page.
 - Block plugin filesystem grants from entering other registered vaults while
   preserving access to external backup folders and the owning vault's tree.
 - Keep vault and instance metadata out of sync, recursive watches, plugin
