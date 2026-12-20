@@ -214,13 +214,12 @@ async function logo(session, suffix) {
     return {
       suffix: node.textContent,
       delta: Math.abs(a.top + a.height / 2 - b.top - b.height / 2),
-      color: font.color.match(/\\d+/g),
-      muted: getComputedStyle(document.documentElement).getPropertyValue("--theme-text-very-muted").match(/\\d+/g),
+      color: font.color,
       brandWidth: b.width,
     };
   })()`).then(facts => {
     assertEquals(facts.suffix, suffix);
-    assertEquals(facts.color, facts.muted);
+    assertEquals(facts.color, "rgba(156, 175, 191, 0.6)");
     assert(facts.delta <= 0.5 && facts.brandWidth > 0, JSON.stringify(facts));
     return facts;
   });
@@ -275,7 +274,7 @@ async function saveAndOpenWork(session, savedPath, edited, traffic) {
 async function exercise(session, server, root, artifacts, result) {
   const url = path => server.baseUrl + path;
   await session.goto(url("/"));
-  await session.poll("!!document.querySelector('#setup-login')");
+  await session.poll("!!document.querySelector('.setup-columns-single #setup-login')");
   const setup = await session.read(".setup-columns", `(() => {
     const columns = document.querySelector(".setup-columns");
     return [columns.children.length, getComputedStyle(columns).gridTemplateColumns.split(" ").length,

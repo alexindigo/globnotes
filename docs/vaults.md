@@ -47,10 +47,21 @@ known stable ID. Bound requests keep the original target, even when a root-layou
 save reaches the server after the layout changes. Instance token storage is
 unchanged and account requests do not select a vault.
 
-At the instance root, named layouts show links to active vaults you can read.
-The full vault picker and switcher are separate work. When you have no readable
-vault, the root shows **No vault access**, **Account**, and **Create vault**
-when your session can create one. Hidden vault names and counts do not appear.
+In named layouts, the instance root reopens the last vault you visited when it
+is still active and readable. The browser remembers it separately for each
+instance prefix and signed-in account, with a separate choice for guests.
+Choose **All vaults** in the navbar vault switcher or visit `/?choose=1`
+to open the **Vaults** picker directly.
+
+The picker shows signed-in users their access level on active vaults and marks
+unavailable vaults they belong to without offering a link. A signed-in account
+with no visible vaults sees **No vault access**. Guests see public readable
+vaults and **Sign in**, or go directly to sign-in when no public vaults are
+readable. Hidden vault names and counts do not appear.
+
+In the named-vault navbar, select `/<vault name>` to switch vaults, open
+**All vaults**, or choose **Create vault** when allowed. Switching settles
+unsaved work through the usual **Save Changes** dialog.
 
 Back and Forward restore the outgoing entry before settling note or settings
 work. A rename can update that entry before a successful departure replays the
@@ -133,9 +144,9 @@ does not run `.obsidian/plugins` code.
 
 ## Create and adopt
 
-Choose **Create vault** under **Settings -> Your account** or on the **No vault
-access** page. Enter a name and choose an **Everybody else** level (initially
-**None**). You receive Admin access. If the folder already exists, review
+Choose **Create vault** under **Settings -> Your account**, in the navbar vault
+switcher, or on the instance landing. Enter a name and choose an **Everybody
+else** level (initially **None**). You receive Admin access. If the folder already exists, review
 **Adopt an existing folder** and explicitly confirm adoption or choose another
 name.
 

@@ -21,7 +21,7 @@
       <span
         v-if="vaultSuffix"
         data-vault-suffix
-        class="inline-block min-w-0 truncate font-normal text-theme-text-very-muted"
+        class="inline-block min-w-0 truncate font-normal text-[#9CAFBF]/60"
         :style="{ fontFamily: 'Poppins, sans-serif', fontSize: '38px', lineHeight: '46px' }"
       >{{ vaultSuffix }}</span>
     </span>

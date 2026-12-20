@@ -67,13 +67,17 @@
           @toggleQuickSwitcher="toggleQuickSwitcher"
           @openSyncSettings="settingsModal?.openSettings('core:sync')"
         />
-        <div class="min-w-0 flex-1 overflow-y-auto py-4">
+        <div
+          class="min-w-0 flex-1 py-4"
+          :class="showVaultLanding ? 'overflow-auto [scrollbar-gutter:stable_both-edges]' : 'overflow-y-auto'"
+        >
           <RouterView v-if="app.state.configReady" v-slot="{ Component, route: destination }">
             <Home v-if="destination.meta.vaultRoute?.kind === 'home'" :key="app.vaults?.latestTarget()?.id ?? 'home'" />
-            <NoVaultAccess
+            <VaultPicker
               v-else-if="showVaultLanding"
-              :login="app.state.rootAccount.login" :vaults="app.state.readableVaults"
-              :can-create-vault="app.state.canCreateVault" :on-create-vault="app.openVaultCreation"
+              :presentation="app.state.vaultPicker"
+              :on-create-vault="app.openVaultCreation"
+              :on-sign-in="app.openSignIn"
             />
             <component :is="Component" v-else />
           </RouterView>
@@ -120,7 +124,7 @@ import { reauthenticationRequest as reauthentication } from "./reauthentication.
 import { CONFLICT_INBOX, createConflictInbox } from "./conflictInbox.js";
 import { SYNC_STATUS, createSyncStatus } from "./syncStatusController.js";
 import VaultCreation from "./components/VaultCreation.vue";
-import NoVaultAccess from "./components/NoVaultAccess.vue";
+import VaultPicker from "./components/VaultPicker.vue";
 import Home from "./views/Home.vue";
 
 const globalStore = useGlobalStore();
@@ -210,8 +214,7 @@ const showNavBar = computed(() => {
   return app.state.noteShell;
 });
 const showSidebar = computed(() => app.state.noteShell || route.name === "login");
-const showVaultLanding = computed(() => app.state.rootAccount &&
-  (route.meta.vaultRoute?.kind === "picker" || (route.name === "home" && !app.state.noteShell)));
+const showVaultLanding = computed(() => app.state.showVaultLanding);
 
 const showNavBarLogo = computed(() => {
   return route.name !== "home" && route.meta.vaultRoute?.kind !== "home";

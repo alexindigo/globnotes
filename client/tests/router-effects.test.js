@@ -8,6 +8,8 @@ import { boundedMilestone as bounded } from "./helpers/bounded-milestone.js";
 import { handleAnchorClick } from "../anchorClicks.js";
 import { normalizeNoteRoute } from "../notePath.js";
 import { createVaultState } from "../vaultState.js";
+import { showVaultLanding, vaultPickerPresentation } from "../vaultPickerState.js";
+import { clearLastVault, readLastVault, writeLastVault } from "../vaultPreferenceScope.js";
 
 vi.mock("vue-router", async importOriginal => {
   const api = await importOriginal();
@@ -97,14 +99,68 @@ it.each([
   const vaultRouter = createClientRouter({ history, prefix, vaults: () => vaults, publishFact });
   const path = `${vaultRoot}/Route%25%3F%23`;
   const suffix = "?option=one&option=two#source:L3";
+  clearLastVault(prefix, null);
   try {
+    const unblock = vaultRouter.beforeResolve(() => false);
+    expect(isNavigationFailure(await vaultRouter.push(path), NavigationFailureType.aborted)).toBe(true);
+    expect(readLastVault(prefix, null)).toBeNull();
+    unblock();
     expect(await vaultRouter.push(`${path}.md${suffix}`)).toBeUndefined();
     const route = vaultRouter.currentRoute.value;
     expect([route.path, route.fullPath, route.href, route.query, route.hash, route.meta.vaultRoute.path]).toEqual([
       path, path + suffix, prefix + path + suffix, { option: ["one", "two"] }, "#source:L3", "Route%?#",
     ]);
     expect(publishFact).toHaveBeenCalledExactlyOnceWith(TOPICS.NOTE_OPEN, { path: "Route%?#", vaultId: "vault-id" });
+    expect(readLastVault(prefix, null)).toBe(mode === "named" ? "vault-id" : null);
   } finally {
+    clearLastVault(prefix, null);
+    history.destroy();
+    await vaults.dispose();
+  }
+});
+
+it.each([false, true])("commits the picker when the remembered vault fails admission (401: %s)", async unauthorized => {
+  const prefix = "/notes";
+  const principal = { kind: "guest" };
+  const capabilities = { canRead: true, canEdit: false, canManageVault: false };
+  const recipes = { id: "recipes-id", name: "recipes", status: "active", capabilities };
+  const work = { ...recipes, id: "work-id", name: "work" };
+  const captureCredential = () => () => true;
+  const identity = {
+    state: { ready: true },
+    captureCredential,
+    routeStatus: () => ({ config: { principal, capabilities }, current: () => true }),
+  };
+  let registry = { layout: { mode: "named", revision: 1 }, vaults: [work, recipes], canCreateVault: false };
+  const getRememberedConfig = vi.fn(async () => {
+    registry = { ...registry, vaults: [{ ...work, status: "unavailable" }, recipes] };
+    await vaults.refresh();
+    if (unauthorized) throw Object.assign(new Error("Vault access refused"), { status: 401 });
+    return { vaultId: work.id, capabilities: { ...capabilities, canRead: false } };
+  });
+  const vaults = createVaultState({
+    prefix,
+    captureCredential,
+    io: {
+      getVaults: () => registry,
+      getStatus: () => ({ principal, capabilities }),
+      bindVault: () => ({ getConfig: getRememberedConfig }),
+    },
+  });
+  const history = createMemoryHistory(prefix);
+  const vaultRouter = createClientRouter({ history, prefix, session: () => identity, vaults: () => vaults });
+  writeLastVault(prefix, null, work.id);
+  try {
+    expect(await vaultRouter.push("/")).toBeUndefined();
+    const route = vaultRouter.currentRoute.value;
+    const picker = vaultPickerPresentation(vaults.snapshot(), principal);
+    expect([route.name, route.fullPath, route.href, route.meta.vaultRoute?.kind, showVaultLanding(route)])
+      .toEqual(["home", "/", `${prefix}/`, "picker", true]);
+    expect(picker.items.map(({ name, available }) => [name, available])).toEqual([["recipes", true]]);
+    expect(vaults.currentScope()?.target).toBeNull();
+    expect(getRememberedConfig).toHaveBeenCalledOnce();
+  } finally {
+    clearLastVault(prefix, null);
     history.destroy();
     await vaults.dispose();
   }

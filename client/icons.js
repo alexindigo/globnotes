@@ -480,6 +480,7 @@ export const ICON_PATHS = {
   ],
   tabChevronDown: ["M6 9l6 6l6 -6"],
   tabChevronRight: ["M9 6l6 6l-6 6"],
+  tabPlus: ["M12 5v14", "M5 12h14"],
   tabArrowUp: ["M12 5l0 14", "M18 11l-6 -6", "M6 11l6 -6"],
   tabFolder: [
     "M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2",
@@ -611,6 +612,7 @@ export const tabLogout = ICON_PATHS.tabLogout;
 export const tabListNumbers = ICON_PATHS.tabListNumbers;
 export const tabChevronDown = ICON_PATHS.tabChevronDown;
 export const tabChevronRight = ICON_PATHS.tabChevronRight;
+export const tabPlus = ICON_PATHS.tabPlus;
 export const tabArrowUp = ICON_PATHS.tabArrowUp;
 export const tabFolder = ICON_PATHS.tabFolder;
 export const tabDots = ICON_PATHS.tabDots;

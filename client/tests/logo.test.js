@@ -60,7 +60,7 @@ it.each([
   const view = mountLogo(brand, { vaultName: "house_projects", responsive: true });
   const suffix = view.get("[data-vault-suffix]");
   expect(suffix.text()).toBe("/house_projects");
-  expect(suffix.classes()).toEqual(expect.arrayContaining(["truncate", "text-theme-text-very-muted"]));
+  expect(suffix.classes()).toEqual(expect.arrayContaining(["truncate", "text-[#9CAFBF]/60"]));
   const row = view.get(".sm\\:flex");
   expect(suffix.element.parentElement).toBe(row.element);
   expect(row.classes()).toEqual(expect.arrayContaining(["flex", "hidden", "min-w-0", "items-center"]));

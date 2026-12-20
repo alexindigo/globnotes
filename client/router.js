@@ -13,11 +13,14 @@ import { canCreateNote } from "./noteCreation.js";
 import { navigationCommitted, stageRouteCommitCheck } from "./routeCommitChecks.js";
 import { createRouteSettlement } from "./routeSettlement.js";
 import { noteRouteHasWork, settleRouteDeparture } from "./sessionActions.js";
+import { readLastVault, writeLastVault } from "./vaultPreferenceScope.js";
+import { isReadableVault, resolveLastVaultRedirect } from "./vaultPickerState.js";
 
 const pathPrefix = readPathPrefix();
 
 /** Prepared guard; explicit sign-in and own-account never require vault read. */
-export function createIdentityRouteGuard({ status, credentials, session = () => null, stage = () => {}, signIn = to => ({ name: "login", query: { redirect: to.fullPath } }) }) {
+export function createIdentityRouteGuard({ status, credentials, session = () => null, vaults = () => null,
+  stage = () => {}, signIn = to => ({ name: "login", query: { redirect: to.fullPath } }) }) {
   return async (to, from, prepared = undefined) => {
     const owner = session();
     if (owner?.state.reloadRequired) return false;
@@ -57,6 +60,10 @@ export function createIdentityRouteGuard({ status, credentials, session = () => 
     if (to.name === "setup") return { name: "home" };
     if (current.principal?.passwordChangeRequired) return { name: "account" };
     if (to.name === "home" && current.principal?.kind === "account") return allow();
+    if (to.name === "home" && admission?.route?.kind === "picker" && current.principal?.kind === "guest") {
+      const registry = vaults()?.snapshot();
+      return registry?.layout?.mode === "named" && registry.vaults.some(isReadableVault) ? allow() : signIn(to);
+    }
     if (to.name === "new" && current.capabilities.canRead && !canCreateNote(current)) return { name: "home" };
     return current.capabilities.canRead ? allow() : current.principal?.kind === "account" ? { name: "account" } : signIn(to);
   };
@@ -150,9 +157,11 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
   const router = createRouter({ history: departure.history, routes: routeTable });
   departure.bind(router);
   const stages = new WeakMap();
-  const identityGuard = createIdentityRouteGuard({ status: () => getConfig(), credentials: () => activeTokenStorage(), session,
+  const identityGuard = createIdentityRouteGuard({ status: () => getConfig(), credentials: () => activeTokenStorage(), session, vaults,
     stage: (to, current) => stageRouteCommitCheck(router, to, current) });
+  let preparingRoute;
   router.beforeEach(async (to, from) => {
+    preparingRoute = to;
     const owner = vaults();
     if (owner) {
       const identity = session();
@@ -176,11 +185,32 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
         const canonicalPath = vaultUrls(prefix, layout, name).note(route.path.slice(0, -3));
         return { path: appRelativePath(canonicalPath, history.base), query: to.query, hash: to.hash, replace: true };
       }
-      if (identity) {
-        const result = await identityGuard(to, from, { config: admitted.projection, current: admitted.current });
-        if (result !== true || !admitted.current()) return result === true ? false : result;
+      function checkIdentity() {
+        if (!identity) return true;
+        return identityGuard(to, from, {
+          config: admitted.projection, current: () => admitted.current(), route: admitted.route,
+        });
       }
-      to.meta.vaultRoute = route;
+      const result = await checkIdentity();
+      if (result !== true) return result;
+      if (!admitted.current()) return false;
+      if (route.kind === "picker") {
+        const accountId = admitted.projection?.principal?.kind === "account" ? admitted.projection.accountId : null;
+        const rememberedId = readLastVault(prefix, accountId);
+        const redirect = resolveLastVaultRedirect(to, owner.snapshot(), rememberedId, prefix);
+        if (redirect) {
+          const credential = identity?.captureCredential();
+          const candidate = await owner.prepare(prefix + redirect.path, options);
+          if (preparingRoute !== to || vaults() !== owner || session() !== identity || credential && !credential()) return false;
+          if (candidate?.target?.id === rememberedId && candidate.current()) return redirect;
+          // Preparing the candidate retired the original picker admission.
+          admitted = await owner.prepare(href, options);
+          if (vaults() !== owner || admitted?.route?.kind !== "picker" || !admitted.current()) return false;
+          const fallback = await checkIdentity();
+          if (fallback !== true) return fallback;
+        }
+      }
+      to.meta.vaultRoute = admitted.route;
       stages.set(to, admitted);
       stageRouteCommitCheck(router, to, () => vaults() === owner && admitted.current());
       return true;
@@ -195,6 +225,10 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
     const admission = stages.get(to);
     stages.delete(to);
     if (!navigationCommitted(failure) || admission && !admission.commit()) return;
+    if (admission?.target?.id && admission.target.layout?.mode === "named") {
+      const accountId = admission.projection?.principal?.kind === "account" ? admission.projection.accountId : null;
+      writeLastVault(prefix, accountId, admission.target.id);
+    }
     if (admission && Number.isInteger(history.state.position)) {
       visited.set(history.state.position, { id: admission.target?.id ?? null, href: to.fullPath });
     }

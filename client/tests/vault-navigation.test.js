@@ -7,6 +7,7 @@ import { decideNavigation, noteResourceIdentity } from "../noteNavigationGate.js
 import { createNoteUrlSync } from "../noteUrlSync.js";
 import { registerSessionParticipant } from "../sessionActions.js";
 import { boundedMilestone } from "./helpers/bounded-milestone.js";
+import { clearLastVault, readLastVault } from "../vaultPreferenceScope.js";
 
 async function fixture(holdRestore) {
   const events = [];
@@ -162,4 +163,23 @@ it("does not dispatch to another vault when the existing settings participant ca
     expect(await result).toMatchObject({ departureCancelled: true });
     expect([location.pathname, vaults.snapshot().selected.id, events.length]).toEqual(["/b/Same", "B", 2]);
   } finally { unregister(); await close(); }
+});
+
+it("cancels a dirty switch to another vault without replacing the committed last vault", async () => {
+  const { router, vaults, close } = await fixture();
+  const decisions = [];
+  const unregister = registerSessionParticipant("note", {
+    hasUnsavedChanges: () => true,
+    requestDecision() { decisions.push("cancel"); return "cancel"; },
+  });
+  try {
+    const result = await router.push("/a/");
+    expect(result).toMatchObject({ departureCancelled: true });
+    expect([decisions, router.currentRoute.value.fullPath, vaults.snapshot().selected.id, readLastVault("", null)])
+      .toEqual([["cancel"], "/b/Same", "B", "B"]);
+  } finally {
+    unregister();
+    clearLastVault("", null);
+    await close();
+  }
 });

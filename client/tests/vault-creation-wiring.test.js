@@ -8,6 +8,7 @@ import { createClientRouter, navigateCreatedVault } from "../router.js";
 import { createIdentityTokenStorage } from "../tokenStorage.js";
 import { accountProjection, identityFixtureIO, instanceProjection } from "./helpers/account-projection.js";
 import { boundedMilestone } from "./helpers/bounded-milestone.js";
+import { readLastVault, writeLastVault } from "../vaultPreferenceScope.js";
 
 const prefix = "/instance";
 const cleanups = [];
@@ -22,7 +23,7 @@ afterEach(async () => {
   sessionStorage.clear();
 });
 
-async function fixture({ principal, canCreateVault = true, entries = [], mode = "named" } = {}) {
+async function fixture({ principal, canCreateVault = true, entries = [], mode = "named", landing = "/" } = {}) {
   let registry = { layout: { mode, revision: 1 }, vaults: entries, canCreateVault };
   let projection = { ...instanceProjection(principal ?? accountProjection()), layout: registry.layout };
   const config = ref(projection), setSettingsVisible = vi.fn();
@@ -60,7 +61,7 @@ async function fixture({ principal, canCreateVault = true, entries = [], mode = 
     applyBrand() {}, toast: { add() {} }, setSettingsVisible,
   });
   cleanups.push(async () => { history.destroy(); (await app.dispose()).throwIfFailed(); });
-  await router.push("/");
+  await router.push(landing);
   return {
     app, getVaults: io.getVaults, postVault, router, tokens, setSettingsVisible,
     receipt(payload, { availability = "active", layout = "named" } = {}) {
@@ -91,6 +92,7 @@ it.each([
     window.history.length - before, f.app.vaults.snapshot().selected?.id]).toEqual([path, "home", addedEntries, `${name}-id`]);
   expect([f.app.state.vaultCreationVisible, f.app.state.vaultCreation, f.app.state.noteShell,
     f.setSettingsVisible.mock.calls]).toEqual([false, null, true, [[false]]]);
+  expect(readLastVault(prefix, "alice")).toBe(layout === "named" ? `${name}-id` : null);
   expect(f.postVault.mock.calls).toEqual([[{
     name, action: "create", operationId: expect.any(String), everybodyElse: "none",
   }, undefined]]);
@@ -198,18 +200,49 @@ it("retires a form when sign-in replaces its credential with the same token byte
 
 it.each([
   ["no vault access", accountProjection(), [], "home", true, []],
-  ["active, readable vaults only", accountProjection(), [entry("work"), entry("offline", "unavailable"), entry("private", "active", false)], "home", true, ["work"]],
-  ["guest", accountProjection({ guest: true }), [], "login", false, []],
+  ["readable and unavailable member vaults", accountProjection(), [entry("work"), entry("offline", "unavailable"), entry("private", "active", false)], "home", true, ["work", "offline"]],
+  ["guest without public vaults", accountProjection({ guest: true }), [entry("offline", "unavailable"), entry("private", "active", false)], "login", false, []],
+  ["guest with public vaults", accountProjection({ guest: true }), [entry("work"), entry("offline", "unavailable")], "home", false, ["work"]],
   ["restricted", { ...accountProjection(), principal: { ...accountProjection().principal, passwordChangeRequired: true } }, [], "account", false, []],
-])("admits the right landing and account capability for %s", async (_label, principal, entries, route, canCreateVault, readable) => {
+])("admits the right landing and account capability for %s", async (_label, principal, entries, route, canCreateVault, visible) => {
   const { app, router } = await fixture({ principal, entries, canCreateVault: principal.principal.kind === "account" });
   expect([router.currentRoute.value.name, app.state.noteShell, app.state.canCreateVault,
-    app.state.readableVaults.map(vault => vault.name)]).toEqual([route, false, canCreateVault, readable]);
+    app.state.visibleVaults.map(vault => vault.name)]).toEqual([route, false, canCreateVault, visible]);
   expect(app.openVaultCreation()).toBe(canCreateVault);
 });
 
 it("admits root for an unrestricted account without read access to sole globnotes", async () => {
   const { app, router } = await fixture({ mode: "root" });
   expect([router.currentRoute.value.name, router.currentRoute.value.meta.vaultRoute?.kind,
-    app.state.noteShell, app.state.readableVaults]).toEqual(["home", "picker", false, []]);
+    app.state.noteShell, app.state.visibleVaults]).toEqual(["home", "picker", false, []]);
+});
+
+it.each([["account", false, "alice"], ["guest", true, null]])("reopens a %s vault, bypasses with All vaults, and remembers the next selection", async (_label, guest, accountId) => {
+  writeLastVault(prefix, accountId, "work-id");
+  const principal = accountProjection({ guest });
+  const { app, router } = await fixture({ principal, entries: [entry("work"), entry("recipes")] });
+  expect([router.currentRoute.value.fullPath, router.currentRoute.value.href, window.history.state.back])
+    .toEqual(["/work/", `${prefix}/work/`, null]);
+  expect(await app.openVaultPicker()).toBeUndefined();
+  expect([router.currentRoute.value.fullPath, app.state.showVaultLanding, readLastVault(prefix, accountId)])
+    .toEqual(["/?choose=1", true, "work-id"]);
+  expect(await app.switchVault(app.state.visibleVaults[1])).toBeUndefined();
+  expect([router.currentRoute.value.fullPath, app.state.showVaultLanding, readLastVault(prefix, accountId)])
+    .toEqual(["/recipes/", false, "recipes-id"]);
+  expect(readLastVault(prefix, guest ? "alice" : null)).toBeNull();
+});
+
+it.each([
+  ["/", "offline-id", "/"],
+  ["/", "private-id", "/"],
+  ["/?choose=1", "work-id", "/?choose=1"],
+])("keeps a guest at the picker for %s with %s remembered", async (landing, saved, expected) => {
+  writeLastVault(prefix, null, saved);
+  const { app, router } = await fixture({
+    principal: accountProjection({ guest: true }), landing,
+    entries: [entry("work"), entry("offline", "unavailable"), entry("private", "active", false)],
+  });
+  expect([router.currentRoute.value.fullPath, app.state.showVaultLanding,
+    app.state.vaultPicker.items.map(vault => vault.name), app.state.vaultPicker.showSignIn])
+    .toEqual([expected, true, ["work"], true]);
 });

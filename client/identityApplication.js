@@ -16,8 +16,9 @@ import { canCreateNote } from "./noteCreation.js";
 import { createVaultState } from "./vaultState.js";
 import { createVaultCreationState } from "./vaultCreationState.js";
 import { bindVaultTransport } from "./api.js";
-import { appRelativePath, bindVaultPaths, vaultPageTarget } from "./notePath.js";
+import { appRelativePath, bindVaultPaths, notePath, vaultPageTarget } from "./notePath.js";
 import { bindVaultPreferences } from "./vaultPreferenceScope.js";
+import { showVaultLanding, vaultPickerPresentation, vaultSwitcherPresentation, visibleVaultEntries } from "./vaultPickerState.js";
 
 export const IDENTITY_APPLICATION = Symbol("identity application");
 
@@ -54,12 +55,25 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
   const vaultCreationVisible = ref(false), vaultCreationController = shallowRef(null);
   const canCreateVault = computed(() => Boolean(vaults && session.state.ready && !config()?.setupRequired &&
     !config()?.principal?.passwordChangeRequired && vaults.snapshot().canCreateVault));
-  const rootAccount = computed(() => {
+  const pickerPrincipal = computed(() => {
     const principal = config()?.principal;
-    return hasLiveConfig.value && principal?.kind === "account" && !principal.passwordChangeRequired ? principal : null;
+    return hasLiveConfig.value && !principal?.passwordChangeRequired ? principal : null;
   });
-  const readableVaults = computed(() => vaults?.snapshot().vaults.filter(vault =>
-    vault.status === "active" && vault.capabilities.canRead) ?? []);
+  const noteShell = computed(() => hasLiveConfig.value && config().capabilities?.canRead === true &&
+    (!vaults || Boolean(vaults.snapshot().selected)) && !["account", "login", "setup"].includes(currentRoute()?.name));
+  const visibleVaults = computed(() => {
+    const principal = pickerPrincipal.value;
+    return principal ? visibleVaultEntries(vaults?.snapshot(), principal.kind === "account") : [];
+  });
+  const vaultPicker = computed(() => vaultPickerPresentation({
+    layout: vaults?.snapshot().layout, vaults: visibleVaults.value, canCreateVault: canCreateVault.value,
+  }, pickerPrincipal.value));
+  const vaultSwitcher = computed(() => {
+    const registry = vaults?.snapshot();
+    return vaultSwitcherPresentation(registry, registry?.selected?.id, {
+      signedIn: pickerPrincipal.value?.kind === "account", canCreateVault: canCreateVault.value,
+    });
+  });
   const retiringCreations = new Set();
   let creationCredential;
 
@@ -110,6 +124,12 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
     }
     vaultCreationVisible.value = true;
     return true;
+  }
+  function switchVault(vault) {
+    return navigate(notePath("", { ...vault, layout: vaults.snapshot().layout }));
+  }
+  function openVaultPicker() {
+    return navigate({ path: "/", query: { choose: "1" } });
   }
   async function readVaultConfig(io, options) {
     const retained = vaults.retainedTarget();
@@ -187,10 +207,9 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
       return custody.defer(bindVaultTransport(captureVault));
     },
     state: readonly(reactive({ configReady: computed(() => session.state.ready), hasLiveConfig, signInVisible,
-      canCreateVault, vaultCreationVisible, vaultCreation: vaultCreationController, rootAccount, readableVaults,
-      noteShell: computed(() => hasLiveConfig.value && config().capabilities?.canRead === true &&
-        (!vaults || Boolean(vaults.snapshot().selected)) && !["account", "login", "setup"].includes(currentRoute()?.name)) })),
-    openVaultCreation, closeVaultCreation,
+      canCreateVault, vaultCreationVisible, vaultCreation: vaultCreationController, noteShell, visibleVaults, vaultPicker, vaultSwitcher,
+      showVaultLanding: computed(() => showVaultLanding(currentRoute(), noteShell.value, pickerPrincipal.value)) })),
+    openVaultCreation, closeVaultCreation, switchVault, openVaultPicker,
     createLogin({ redirect, authenticated, isCurrent }) {
       const recovery = matchReauthentication(authenticated, isCurrent);
       async function canReadLanding(path) {

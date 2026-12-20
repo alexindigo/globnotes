@@ -89,12 +89,13 @@ beforeEach(() => {
     grants: { alice: "admin" }, named: [{ id: "alice", login: "alice", level: "admin" }], declaredAdmin: { accountId: null, pinned: false } });
   putIdentityAccess.mockImplementation(async ({ updateId }) => ({ committed: true, updateId }));
 });
-async function mountApp({ projection = accountProjection(), path = "/NoteA", webHistory = false } = {}) {
+async function mountApp({ projection = accountProjection(), path = "/NoteA", webHistory = false, coldStart = false } = {}) {
   if (projection.principal.kind === "account") storeToken(accountToken, true);
   getConfig.mockImplementation(async () =>
     projection.principal.kind === "guest" || getStoredToken() === accountToken ? projection : guestView());
   const pinia = createPinia();
   setActivePinia(pinia);
+  if (coldStart) window.history.replaceState(null, "", path);
   const history = webHistory ? createWebHistory() : createMemoryHistory();
   const routes = [
     { path: "/", name: "home", component: { template: "<p>Home</p>" } },
@@ -110,13 +111,16 @@ async function mountApp({ projection = accountProjection(), path = "/NoteA", web
     const { createClientRouter } = await vi.importActual("../router.js");
     state.router = createClientRouter({ history, routeTable: routes, session: () => state.session, vaults: () => state.vaults });
   } else state.router = createRouter({ history, routes });
-  await state.router.push(path);
-  await state.router.isReady();
+  if (!coldStart) {
+    await state.router.push(path);
+    await state.router.isReady();
+  }
   wrapper = mount(App, { attachTo: document.body, global: {
     plugins: [pinia, state.router], directives: { focus: { mounted: el => el.focus() } },
     stubs,
   } });
   app = wrapper.vm.$.provides[IDENTITY_APPLICATION];
+  await state.router.isReady();
   await flushPromises();
 }
 afterEach(async () => {
@@ -731,20 +735,23 @@ describe("real App permission prompt ownership", () => {
     expect(document.querySelector('[data-modal-top="true"]').textContent).toContain("Create a vault");
   });
 
-  it("renders only active readable links at named root and dispatches vault home instead of the note view", async () => {
+  it("renders readable links and unavailable rows on a cold named picker, then dispatches vault home", async () => {
     const caps = { canRead: true, canEdit: true, canManageVault: false };
     state.registry = { layout: { mode: "named", revision: 3 }, canCreateVault: true, vaults: [
       { id: "fixture", name: "work", status: "active", capabilities: caps },
       { id: "unavailable", name: "offline", status: "unavailable", capabilities: caps },
       { id: "hidden", name: "private", status: "active", capabilities: { ...caps, canRead: false } },
     ] };
-    await mountApp({ path: "/", webHistory: true });
+    await mountApp({ path: "/?choose=1", webHistory: true, coldStart: true });
     const landing = document.querySelector('[aria-labelledby="vault-landing-title"]');
-    expect([...landing.querySelectorAll("a")].map(link => [link.textContent.trim(), link.getAttribute("href")])).toEqual([
-      ["work", "/work/"], ["Account", "/_/account"],
-    ]);
+    expect([...landing.querySelectorAll("a")].map(link => link.getAttribute("href"))).toEqual(["/work/", "/_/account"]);
+    const work = landing.querySelector('a[href="/work/"]');
+    expect([work.textContent.includes("work"), work.textContent.includes("Edit")]).toEqual([true, true]);
+    const offline = landing.querySelector("li button:disabled");
+    expect([offline.textContent.includes("offline"), offline.textContent.includes("Storage unavailable")]).toEqual([true, true]);
+    expect(landing.querySelectorAll("li")).toHaveLength(2);
     expect(getPluginHostCatalog).not.toHaveBeenCalled();
-    landing.querySelector('a[href="/work/"]').click(); await flushPromises();
+    work.click(); await flushPromises();
     expect([state.router.currentRoute.value.meta.vaultRoute.kind, document.querySelector('[aria-labelledby="vault-landing-title"]'),
       document.querySelector(".content-column [data-vault-suffix]").textContent]).toEqual(["home", null, "/work"]);
   });
