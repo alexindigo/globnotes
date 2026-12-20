@@ -1,5 +1,18 @@
 # Changelog
 
+## v3.1.1 (2026-12-20)
+
+Fixes a startup crash in non-root Docker and rootless Podman containers
+introduced in `v3.1.0`.
+
+### Fixes
+
+- Render `client/dist/index.html` in memory (stamping `globnotes-prefix`,
+  prefixed asset URLs, and the neutral title) instead of rewriting the built
+  file on disk at startup. Containers running as a non-root UID/GID (Docker
+  `su-exec`, rootless Podman, and read-only root filesystems) now boot cleanly
+  both at `/` and under `GLOBNOTES__SERVER_PATHPREFIX`.
+
 ## v3.1.0 (2026-12-20)
 
 globnotes v3.1.0 adds multiple vaults per instance, a `/` vault picker and
