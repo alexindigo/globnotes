@@ -183,6 +183,8 @@ export async function verifyPassword(
 
 // endregion
 
+const INDEX_PREFIX_META = /<meta name="globnotes-prefix" content="([^"]*)"/;
+
 /** Publish the path prefix to the client (meta tag) and point the built
  * asset references at it when one is configured. With a brand name set,
  * the <title> is swapped too so first paint is already branded (the
@@ -194,47 +196,54 @@ export async function verifyPassword(
  * before applying the new one, so prefixed → plain → prefixed boot
  * sequences never compound (/notes/notes/…) — the hazard that bit the
  * v2.0.0 publish twice. A fresh vite build (no meta) just gets stamped. */
-export function rewriteIndexHtml(
-  htmlFile: string,
+export function renderIndexHtml(
+  html: string,
   pathPrefix: string,
   brandName?: string | null,
-): void {
-  let html = Deno.readTextFileSync(htmlFile);
+): string {
   const title = brandName === null ? "globnotes" : brandName;
-  const stampedPrefix = /<meta name="globnotes-prefix" content="([^"]*)"/
-    .exec(html)?.[1];
+  const stampedPrefix = INDEX_PREFIX_META.exec(html)?.[1];
 
-  if (stampedPrefix !== undefined && stampedPrefix === pathPrefix) {
-    // Same prefix — only the brand title can change between boots.
-    if (title) {
-      const escaped = title.replaceAll("&", "&amp;")
-        .replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-      html = html.replace(/<title>[^<]*<\/title>/, `<title>${escaped}</title>`);
-      Deno.writeTextFileSync(htmlFile, html);
+  if (stampedPrefix !== pathPrefix) {
+    // Strip a previously-stamped URL prefix (prefixed → plain / other).
+    if (stampedPrefix) {
+      html = html.replaceAll(`"${stampedPrefix}/_/`, '"/_/');
     }
-    return;
+    if (pathPrefix) {
+      html = html.replaceAll('"/_/', `"${pathPrefix}/_/`);
+    }
+    if (stampedPrefix === undefined) {
+      const meta = `<meta name="globnotes-prefix" content="${pathPrefix}">`;
+      html = html.replace("<head>", `<head>\n    ${meta}`);
+    } else {
+      html = html.replace(
+        /(<meta name="globnotes-prefix" content=")[^"]*/,
+        `$1${pathPrefix}`,
+      );
+    }
   }
 
-  // Strip a previously-stamped URL prefix (prefixed → plain / other).
-  if (stampedPrefix) {
-    html = html.replaceAll(`"${stampedPrefix}/_/`, '"/_/');
-  }
-  if (pathPrefix) {
-    html = html.replaceAll('"/_/', `"${pathPrefix}/_/`);
-  }
-  if (stampedPrefix === undefined) {
-    const meta = `<meta name="globnotes-prefix" content="${pathPrefix}">`;
-    html = html.replace("<head>", `<head>\n    ${meta}`);
-  } else {
-    html = html.replace(
-      /(<meta name="globnotes-prefix" content=")[^"]*/,
-      `$1${pathPrefix}`,
-    );
-  }
   if (title) {
     const escaped = title.replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;").replaceAll(">", "&gt;");
     html = html.replace(/<title>[^<]*<\/title>/, `<title>${escaped}</title>`);
   }
+  return html;
+}
+
+export function rewriteIndexHtml(
+  htmlFile: string,
+  pathPrefix: string,
+  brandName?: string | null,
+): void {
+  const raw = Deno.readTextFileSync(htmlFile);
+  // An already-stamped prefix with no title override has never needed a write.
+  if (
+    brandName !== null && !brandName &&
+    INDEX_PREFIX_META.exec(raw)?.[1] === pathPrefix
+  ) {
+    return;
+  }
+  const html = renderIndexHtml(raw, pathPrefix, brandName);
   Deno.writeTextFileSync(htmlFile, html);
 }

@@ -214,6 +214,55 @@ Deno.test("vault cutover: sole globnotes setup binds the creator and keeps root 
     assertStringIncludes(await render.text(), 'href="/Two"');
   }));
 
+for (const prefix of ["", "/notes"]) {
+  Deno.test(`vault cutover: serves the neutral shell at ${prefix}/ from a read-only client build`, () =>
+    withFixtureDirectory(async (root, scope) => {
+      const cwd = `${root}/app`;
+      const dist = `${cwd}/client/dist`;
+      const index = `${dist}/index.html`;
+      await Deno.mkdir(dist, { recursive: true });
+      await Deno.writeTextFile(
+        index,
+        "<!doctype html><html><head><title>Old Brand</title>" +
+          '<script type="module" src="/_/assets/app.js"></script>' +
+          '<link rel="stylesheet" href="/_/assets/app.css"></head></html>',
+        { mode: 0o444 },
+      );
+      scope.defer(() => Deno.chmod(dist, 0o755));
+      await Deno.chmod(dist, 0o555);
+      const original = await Deno.readFile(index);
+      const { mtime } = await Deno.stat(index);
+
+      const server = await start(
+        scope,
+        root,
+        prefix ? { GLOBNOTES__SERVER_PATHPREFIX: prefix } : {},
+        cwd,
+      );
+      const response = await fetch(`${server.baseUrl}${prefix}/`, {
+        headers: { accept: "text/html" },
+      });
+      const html = await response.text();
+      assertEquals(response.status, 200);
+      assertEquals(
+        response.headers.get("content-type"),
+        "text/html; charset=utf-8",
+      );
+      assertEquals(
+        html,
+        "<!doctype html><html><head>\n" +
+          `    <meta name="globnotes-prefix" content="${prefix}">` +
+          "<title>globnotes</title>" +
+          `<script type="module" src="${prefix}/_/assets/app.js"></script>` +
+          `<link rel="stylesheet" href="${prefix}/_/assets/app.css"></head></html>`,
+      );
+      await server.close();
+      assertEquals(server.status()?.code, 0);
+      assertEquals(await Deno.readFile(index), original);
+      assertEquals((await Deno.stat(index)).mtime, mtime);
+    }));
+}
+
 Deno.test("vault cutover: unavailable declaration leaves sibling notes, shell, and health live across restart", () =>
   withFixtureDirectory(async (root, scope) => {
     const alpha = `${root}/alpha`,

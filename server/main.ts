@@ -13,7 +13,7 @@ import { openRegistryIdentity } from "./auth/instance.ts";
 import { serveIndex } from "./catchall.ts";
 import { config } from "./config/loader.ts";
 import { snapshotEnvironment } from "./environment.ts";
-import { rewriteIndexHtml } from "./helpers.ts";
+import { renderIndexHtml } from "./helpers.ts";
 import {
   admitHost,
   createRebindingWarner,
@@ -140,6 +140,16 @@ async function start() {
     }
     observeExposure = true;
     updateExposure();
+    let shellHtml: string | null = null;
+    try {
+      const raw = Deno.readTextFileSync("client/dist/index.html");
+      shellHtml = renderIndexHtml(raw, prefix, null);
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) throw error;
+      logger.debug(
+        "client/dist/index.html not present; skipping shell rendering.",
+      );
+    }
     const routes = createVaultRoutes({
       registry,
       services,
@@ -148,7 +158,12 @@ async function start() {
       release,
       instance: { sessions, lifetime, bootstrap, account },
       provisioning: registry.provisioning,
-      shell: serveIndex,
+      shell: shellHtml !== null
+        ? () =>
+          new Response(shellHtml, {
+            headers: { "content-type": "text/html; charset=utf-8" },
+          })
+        : serveIndex,
     });
     const mcp = instance.mcp.enabled
       ? createVaultMcpEndpoint(routes, {
@@ -157,12 +172,6 @@ async function start() {
       })
       : null;
     if (mcp) custody.defer(mcp.close);
-    try {
-      rewriteIndexHtml("client/dist/index.html", prefix, null);
-    } catch (error) {
-      if (!(error instanceof Deno.errors.NotFound)) throw error;
-      logger.debug("client/dist/index.html not present; skipping rewrite.");
-    }
     const app = await pathfinder({
       roots: [new URL("./api/endpoints/", import.meta.url)],
       app: Object.freeze({ vaultRoutes: routes, vaultMcp: mcp }),

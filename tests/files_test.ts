@@ -20,7 +20,7 @@ import {
 import * as path from "@std/path";
 import { FileServing, ValueError } from "../server/files/file_serving.ts";
 import { serializeDownloadDisposition } from "../server/files/response.ts";
-import { rewriteIndexHtml } from "../server/helpers.ts";
+import { renderIndexHtml, rewriteIndexHtml } from "../server/helpers.ts";
 import { VaultStorageIoError } from "../server/hub/vault_fs.ts";
 import { bootServer, type TestServer } from "./helpers/boot.ts";
 
@@ -570,6 +570,41 @@ Deno.test("files: catch-all requires auth for vault files", async () => {
       Deno.remove(appDir, { recursive: true }).catch(() => {}),
     ]);
   }
+});
+
+Deno.test("files: renderIndexHtml stamps and replaces the asset prefix", () => {
+  const fresh = "<html><head><title>Original</title>" +
+    '<script src="/_/assets/app.js"></script>' +
+    '<link href="/_/assets/app.css"></head></html>';
+  const plain = '<html><head>\n    <meta name="globnotes-prefix" content="">' +
+    '<title>Original</title><script src="/_/assets/app.js"></script>' +
+    '<link href="/_/assets/app.css"></head></html>';
+  const prefixed =
+    '<html><head>\n    <meta name="globnotes-prefix" content="/notes">' +
+    '<title>Original</title><script src="/notes/_/assets/app.js"></script>' +
+    '<link href="/notes/_/assets/app.css"></head></html>';
+  const reprefixed =
+    '<html><head>\n    <meta name="globnotes-prefix" content="/base">' +
+    '<title>Original</title><script src="/base/_/assets/app.js"></script>' +
+    '<link href="/base/_/assets/app.css"></head></html>';
+
+  assertEquals(renderIndexHtml(fresh, ""), plain);
+  assertEquals(renderIndexHtml(fresh, "/notes"), prefixed);
+  assertEquals(renderIndexHtml(prefixed, "/notes"), prefixed);
+  assertEquals(renderIndexHtml(prefixed, "/base"), reprefixed);
+  assertEquals(renderIndexHtml(prefixed, ""), plain);
+  assertEquals(renderIndexHtml(plain, "/notes"), prefixed);
+});
+
+Deno.test("files: renderIndexHtml applies neutral and escaped custom titles", () => {
+  const stamped = '<html><head><meta name="globnotes-prefix" content="/notes">';
+  const original = `${stamped}<title>Old Brand</title></head></html>`;
+  const neutral = `${stamped}<title>globnotes</title></head></html>`;
+  const branded =
+    `${stamped}<title>Notes &amp; &lt;More&gt;</title></head></html>`;
+  assertEquals(renderIndexHtml(original, "/notes", null), neutral);
+  assertEquals(renderIndexHtml(neutral, "/notes", "Notes & <More>"), branded);
+  assertEquals(renderIndexHtml(branded, "/notes", "Notes & <More>"), branded);
 });
 
 Deno.test("files: rewriteIndexHtml", async () => {
