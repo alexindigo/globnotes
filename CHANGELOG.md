@@ -1,49 +1,75 @@
 # Changelog
 
-## Unreleased
+## v3.1.0 (2026-12-20)
 
-- Run zero, one, or many vaults through the same registry. Account-only setup
-  lands at the instance root, which offers the **Vaults** picker or shows
-  **No vault access**. In named layouts the browser remembers your last
-  readable vault. Choose **All vaults** from the Home or navbar switcher or visit
-  `/?choose=1` to open the picker directly.
-- Create a vault or adopt an existing folder from **Settings -> Your account**
-  or the instance landing. Creation settles unsaved work before it sends a
-  request, and a committed registration retains its destination if opening fails.
-- Keep sole-`globnotes` URLs at `/`. Named vaults use `/<name>/`, offer a
-  `/<vault name>` switcher on Home and in the navbar, and take `?vault=<name>` for
-  vault-scoped REST and MCP calls.
-- Switch between vaults you administer under **Settings -> This vault**.
-  Settings settles draft changes and reopens on the same vault page.
-- Block plugin filesystem grants from entering other registered vaults while
-  preserving access to external backup folders and the owning vault's tree.
-- Keep vault and instance metadata out of sync, recursive watches, plugin
-  grants, and note reference rewrites, including nested `.globnotes` folders.
-  A `.globnotes` folder above a vault or a plugin's granted root does not by
-  itself reserve the files inside that root.
-- Drive startup and incremental search from the hub inventory. Keep existing
-  index entries when a vault root disappears or changes identity, and restore
-  its root watch when the original directory returns.
-- Refuse descendant symlinks in vault reads and writes, while allowing a
-  symlinked vault root and bind mounts. Exclude dot-paths and the app's `_`
-  directory from notes and search; ordinary dotfiles stay tracked for sync.
-- Keep stable vault registrations and validate that vault folders and
-  metadata roots can safely share an instance.
-- Run vault services and background work independently for each vault.
-- Use one filesystem reader for tracked vault paths. Browser change notices
-  no longer report a deletion when a rename target cannot be inspected.
-- Share installed plugin code across the instance; keep consent per vault and
-  code fingerprint. There is no downloader.
-- Bind browser navigation, requests, drafts, and plugin readers to the selected
-  vault. Track creation and adoption outcomes under the initiating account.
-- Keep Back and Forward on their original entries when leaving a note saves a rename.
+globnotes v3.1.0 adds multiple vaults per instance, a `/` vault picker and
+in-app `/<vault name>` switcher, Settings vault scope switching, and a broad
+round of filesystem, rendering, editor, sync, and reliability fixes.
+
+### Features
+
+- Run zero, one, or many vaults through a single registry (`vaults.json`) with
+  independent services, search indexes, sync drivers, plugins, and access
+  lists per vault. Existing v3.0.x `single-vault.json` bindings import
+  automatically keeping their vault ID and access list.
+- Create new vaults or explicitly adopt existing folders from **Settings ->
+  Your account** or the `/` landing page. Account-only setup works cleanly on
+  zero- and multi-vault instances, and creation settles unsaved work before
+  submitting.
+- Keep sole-`globnotes` URLs at `/`. Named vaults live at `/<name>/`, accept
+  `?vault=<name>` on REST and MCP calls, remember the last-used readable vault
+  in `localStorage` when revisiting `/`, and offer a dimmed `/<vault name>`
+  switcher on Home and in the navbar (with **All vaults** at `/?choose=1`).
+- Switch between vaults you administer under **Settings -> This vault** (reusing
+  the same vault switcher menu and settling unsaved drafts before switching).
+- Share installed plugin code once across the instance while keeping enablement,
+  settings, data, and code-fingerprint consent per vault. Block plugin external
+  filesystem grants from entering other registered vaults while preserving
+  external backup folders and parent-to-nested-vault access.
+
+### Fixes
+
+- Preserve untouched YAML bytes, comments, flow maps, block scalars, and key
+  types when editing note properties, and refresh Properties tag suggestions
+  from the active vault instead of caching stale lists.
+- Route vault content reads, sync scans, and hub-driven FTS5 search through one
+  `VaultFs` reader; reserve `.globnotes` metadata roots across nested vaults,
+  refuse descendant symlinks inside vaults, and retry failed per-vault index
+  projections automatically.
+- Serialize attachment download headers with RFC 5987 UTF-8 `filename*` and an
+  ASCII fallback; preserve query/fragment suffixes and `./` root rebasing across
+  repeated note moves; verify prepared reference-rewrite snapshots and complete
+  attachment move plans before writing.
+- Render complete `%%comments%%` and `==highlights==` inline spans across nested
+  formatting and active-vault links, and retain source-line identities through
+  nested blocks and plugin output.
+- Support `sort=title` consistently across Home, Search, and server search API;
+  derive folder breadcrumbs from note paths rather than display titles; and
+  immediately clear private Home and Search projections when access is retired.
+- Fix deployment `pathPrefix` duplication on internal link clicks, cross-origin
+  link classification, same-note `[[#Section]]` heading anchors, and percent-encoded
+  `.md` redirect handling.
+- Preserve `known-committed` note save receipts, await vault- and session-fenced
+  rename backlink updates, make note draft recovery explicit, isolate conflict
+  merge drafts by account and vault, and retry conflict resolution on typed
+  `credentials_refused` responses.
+- Page wide WebDAV `PROPFIND` inventories within metadata limits without losing
+  child files, drain in-flight plugin reconciliation cleanly on `SIGTERM`
+  shutdown, skip redundant Access Settings reload flashes, and release identity
+  locks explicitly before closing.
+- Require exact-commit CI verification before publishing release Docker images,
+  and mount `./vaults:/data` in `docker-compose.yml` so instance metadata and
+  UI-created vaults persist on the host.
 
 ### Tests
 
-- Cover multi-vault isolation, concurrent writes, and interrupted registration
-  recovery with real server fixtures.
-- Exercise vault creation, folder adoption, and vault-scoped Back/Forward in
-  sandboxed Chromium over ordinary HTTP.
+- Add real-server multi-vault isolation, concurrency/race, and interrupted
+  registration recovery suites (`tests/vault_acceptance_test.ts`,
+  `tests/vault_races_test.ts`).
+- Add sandboxed ordinary-HTTP Chromium acceptance suites for vault creation,
+  adoption, multi-vault Back/Forward, vault picker/switcher, Settings vault
+  scopes, note draft recovery, attachment representations, and Compose
+  persistence.
 
 ## v3.0.1 (2026-12-03)
 
