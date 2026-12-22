@@ -16,18 +16,44 @@ untouched. Stay on v2 until the migration tool ships. See [MIGRATION.md](MIGRATI
 
 ## Getting started
 
-For a released v3 install, use `alexindigo/globnotes:3` from
-[Docker Hub](https://hub.docker.com/r/alexindigo/globnotes) or
-`ghcr.io/alexindigo/globnotes:3` from
-[GHCR](https://github.com/alexindigo/globnotes/pkgs/container/globnotes).
-`3` follows v3 releases; an exact version such as `3.0.1` pins one release. `latest` is now v3 and
-follows the highest stable major. See the [tag guide](docs/releasing.md).
+### Proxmox VE LXC (recommended)
 
-The examples below use a multi-vault image built from this checkout:
+The recommended way to run globnotes on Proxmox VE is the
+[scripts-underground Globnotes LXC script](https://scripts-underground.org/lxc/globnotes/)
+([source](https://github.com/scripts-underground/proxmox/blob/main/scripts/lxc/globnotes.sh)).
+Review the script before running it on your Proxmox VE host shell:
 
-```sh
-docker build -t globnotes:v3-dev .
+```bash
+REPO_BASE='https://raw.githubusercontent.com/scripts-underground/proxmox/main' bash -c 'run_installer() { local installer; installer=$(curl -fsSL -- "$REPO_BASE/$1") && [ -n "$installer" ] && exec bash -c "$installer"; }; run_installer "$1"' bash 'scripts/lxc/globnotes.sh'
 ```
+
+By default, it creates an unprivileged Debian 13 LXC (2 vCPU, 2048 MB RAM, 8 GB
+disk; `amd64` and `arm64`) running the latest stable v3 release natively on its
+source-pinned Deno runtime as the `globnotes` systemd service on port **80**
+over plain HTTP:
+
+- **First run:** Open `http://<LXC-IP>/` and finish **Set up globnotes** before
+  letting anyone else reach it. No default password is installed.
+- **Paths and config:** Notes default to `/var/lib/globnotes/notes`,
+  application state to `/var/lib/globnotes/state`, and service settings to
+  `/etc/globnotes/env` (systemd `EnvironmentFile` syntax; run
+  `systemctl restart globnotes` after edits).
+- **Updates and recovery:** Inside the container as root, run `update` for
+  in-place same-major updates (with automatic rollback on failure), or stop
+  `globnotes.service` and use `globnotes-offline` for offline account recovery.
+
+See the [scripts-underground Globnotes page](https://scripts-underground.org/lxc/globnotes/)
+for resource overrides, custom state paths, backups, and updater notes.
+
+### Docker and Podman
+
+Official multi-arch (`linux/amd64`, `linux/arm64`) v3 images are published to
+[Docker Hub](https://hub.docker.com/r/alexindigo/globnotes)
+(`alexindigo/globnotes:3`) and
+[GHCR](https://github.com/alexindigo/globnotes/pkgs/container/globnotes)
+(`ghcr.io/alexindigo/globnotes:3`). `3` follows v3 releases; an exact version
+such as `3.1.1` pins one release. `latest` is now v3 and follows the highest
+stable major. See the [tag guide](docs/releasing.md).
 
 Create the host directories first, or substitute an existing notes folder and a
 separate state directory. Both must be writable by the non-root application
@@ -46,27 +72,16 @@ docker run -d \
   -v /srv/notes:/data \
   -v /srv/appdata/globnotes:/state \
   -e GLOBNOTES__METADATA_PATH=/state \
-  globnotes:v3-dev
+  alexindigo/globnotes:3
 ```
 
-For a fresh start with the included `docker-compose.yml`, run from the checkout:
-
-```sh
-mkdir -p vaults && sudo chown "$(id -u):$(id -g)" vaults
-docker compose up -d
-```
-
-Create and own `./vaults` before starting Compose. Otherwise Docker creates the
-bind mount as `root:root`, and **Create vault** cannot write to `/data` after the
-container switches to its non-root user.
-
-To use the absolute paths from the `docker run` example, save this as
-`compose.yaml` and run `docker compose up -d` after preparing those directories:
+To use the same mounts with Docker Compose, save this as `compose.yaml` and run
+`docker compose up -d` after preparing those directories:
 
 ```yaml
 services:
   globnotes:
-    image: globnotes:v3-dev
+    image: alexindigo/globnotes:3
     container_name: globnotes
     restart: unless-stopped
     ports:
@@ -85,6 +100,18 @@ declare any named vault using the [configuration guide](docs/configuration.md).
 Keep the notes and state mounts so files, accounts, sessions, and the vault
 registry survive container replacement.
 
+To build and run directly from a checkout with the included
+`docker-compose.yml`:
+
+```sh
+mkdir -p vaults && sudo chown "$(id -u):$(id -g)" vaults
+docker compose up -d
+```
+
+Create and own `./vaults` before starting Compose. Otherwise Docker creates the
+bind mount as `root:root`, and **Create vault** cannot write to `/data` after the
+container switches to its non-root user.
+
 **Rootless Podman:** Make sure your user owns both host directories. Add
 `--userns=keep-id` to both the server and offline `podman run` commands
 (`userns_mode: keep-id` for Compose). Podman ignores the image's health check;
@@ -94,16 +121,16 @@ add `--health-cmd=/healthcheck.sh` if you want one.
 
 Choose one way:
 
-**Setup screen.** Open `http://localhost:8080` (or use the server's address) while
-only you can reach it. In **Set up globnotes**, choose a login and password,
+**Setup screen.** Open `http://<LXC-IP>/` (Proxmox LXC) or `http://localhost:8080`
+(Docker/Podman) while only you can reach it. In **Set up globnotes**, choose a login and password,
 optionally add an authenticator, and select **Finish setup**. With an available,
 sole `globnotes` vault that has no saved access, setup also chooses the
 **Everybody else** fallback and grants you Admin. Otherwise it creates your
 account without changing access. At the root, **No vault access** offers
 **Create vault**. In a vault, find it under **Settings -> Your account**.
 
-**Configured first account.** Pass both variables to the container before first
-startup, for example with a private Docker `--env-file`:
+**Configured first account.** Pass both variables to the service or container before first
+startup (in `/etc/globnotes/env` on LXC, or with a private Docker `--env-file`):
 
 ```dotenv
 GLOBNOTES__ACCOUNTS_FIRST_LOGIN=alex
@@ -113,10 +140,11 @@ GLOBNOTES__ACCOUNTS_FIRST_PASSWORD=<your password>
 1. Start globnotes once. It creates the account without vault access and skips
    the setup screen.
 2. For an existing declared `globnotes` vault, stop the server and grant Admin
-   offline, or use its declared Admin setting. For the offline command, use
-   the same image, user, mounts and vault configuration as the server. With
-   zero vaults, skip the offline grant and create a vault in the app after
-   signing in.
+   offline, or use its declared Admin setting. On the Proxmox LXC, run
+   `systemctl stop globnotes.service && globnotes-offline vault grant-admin --vault globnotes --login alex`.
+   In Docker, use the same image, user, mounts and vault configuration as the
+   server. With zero vaults, skip the offline grant and create a vault in the
+   app after signing in.
 
    ```bash
    docker stop globnotes
@@ -127,14 +155,15 @@ GLOBNOTES__ACCOUNTS_FIRST_PASSWORD=<your password>
      -e GLOBNOTES__METADATA_PATH=/state \
      -e GLOBNOTES_GLOBNOTES_PATH=/data/globnotes \
      --entrypoint deno \
-     globnotes:v3-dev \
+     alexindigo/globnotes:3 \
      run --cached-only --allow-read --allow-write --allow-env --allow-net \
      server/auth/cli.ts vault grant-admin --vault globnotes --login alex
    ```
 
-3. Remove both first-account variables from your run command or Compose file.
-   Remove the stopped container (`docker rm globnotes`) and recreate it with the
-   same mounts. `docker start` would reuse the old environment.
+3. Remove both first-account variables from `/etc/globnotes/env` (and run
+   `systemctl restart globnotes`), or from your Docker run command / Compose
+   file (`docker rm globnotes` and recreate with the same mounts; `docker start`
+   would reuse the old environment).
 4. Sign in. Set **Everybody else** on the **Vault Access** page in Settings; the
    offline grant starts it at No access on a fresh install. Add an authenticator
    in **Your account** if you want one.
