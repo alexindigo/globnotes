@@ -17,6 +17,7 @@ import {
   DEFAULT_LAYER_ID,
   LAYERS,
 } from "./layers.js";
+import { platformKey } from "./keys.js";
 
 const LAYER_STORAGE_KEY = "globnotes-keybindings";
 const CUSTOM_STORAGE_KEY = "globnotes-keybindings-custom";
@@ -47,13 +48,39 @@ export function currentLayer() {
   return LAYERS[currentLayerId.value] ?? LAYERS[DEFAULT_LAYER_ID];
 }
 
+/** The base bindings without the keys that an override uses for something
+ * else: the user's choice wins, also over keys the base gains later. */
+function baseBindingsBeside(overrides) {
+  const keys = (binding) =>
+    [binding, binding.alias].filter(Boolean).map(platformKey);
+  const taken = new Set(Object.values(overrides).flatMap(keys));
+  const free = {};
+  for (
+    const [action, binding] of Object.entries(
+      LAYERS[CUSTOM_BASE_LAYER_ID].bindings,
+    )
+  ) {
+    const { alias, ...primary } = binding;
+    const keepsAlias = alias && !taken.has(platformKey(alias));
+    if (!taken.has(platformKey(primary))) {
+      free[action] = keepsAlias || !alias ? binding : primary;
+    } else if (keepsAlias) {
+      free[action] = { ...primary, ...alias };
+    }
+  }
+  return free;
+}
+
 /** Effective bindings for the active layer. For Custom, the base layer's
  * bindings merged under the persisted per-binding overrides. */
 export function effectiveBindings() {
   if (currentLayerId.value !== CUSTOM_LAYER_ID) {
     return { ...LAYERS[currentLayerId.value].bindings };
   }
-  return { ...LAYERS[CUSTOM_BASE_LAYER_ID].bindings, ...customOverrides.value };
+  return {
+    ...baseBindingsBeside(customOverrides.value),
+    ...customOverrides.value,
+  };
 }
 
 /** Per-binding overrides currently stored for the Custom layer. */

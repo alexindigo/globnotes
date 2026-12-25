@@ -106,6 +106,17 @@ describe("mounted editor action wiring", () => {
     expect(wrapper.emitted("change")).toBeUndefined();
   });
 
+  it.each([["b", "**word**"], ["i", "*word*"]])("Ctrl+%s formats the source selection with the default keymap, and again undoes it", (key, formatted) => {
+    wrapper = mount(MarkdownEditor, { attachTo: document.body, props: { initialValue: "word" } });
+    const view = EditorView.findFromDOM(wrapper.element.querySelector(".cm-editor"));
+    view.dispatch({ selection: EditorSelection.range(0, 4) });
+    const press = () => view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true }));
+    press();
+    expect(wrapper.vm.getMarkdown()).toBe(formatted);
+    press();
+    expect(wrapper.vm.getMarkdown()).toBe("word");
+  });
+
   it("source edits and find reach the mounted editor, respect modal ownership and unsubscribe", () => {
     wrapper = mount(MarkdownEditor, { props: { initialValue: "word" } });
     const view = EditorView.findFromDOM(wrapper.element.querySelector(".cm-editor"));
