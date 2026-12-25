@@ -91,7 +91,7 @@ mistakes are not: a limit that is no number, or below zero, gives a
 | `unsupported`        | The server lacks protocol version 2 or a needed feature, or compresses its answers; or the file is a Git LFS pointer |
 | `refused`            | The server declined and said why                                                                                     |
 | `commit-unavailable` | The server does not offer the requested commit                                                                       |
-| `empty`              | The repository has no commit yet                                                                                     |
+| `empty`              | HEAD names no commit, and `commit` was not given                                                                     |
 | `protocol`           | The answer breaks the git protocol                                                                                   |
 | `bad-object`         | Damaged or malformed data                                                                                            |
 | `limit`              | One of the limits was reached                                                                                        |

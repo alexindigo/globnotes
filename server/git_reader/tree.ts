@@ -290,7 +290,7 @@ export function pathNames(path: string, limits: Limits): string[] {
 const LFS_POINTER = new RegExp(
   [
     "^version (https://(git-lfs|hawser)\\.github\\.com/spec/v1|http://git-media\\.io/v/2)",
-    "(ext-\\d-\\w+ sha256:[0-9a-f]{64}\n)*oid sha256:[0-9a-f]{64}",
+    "(ext-\\d-\\w[\\w.-]* sha256:[0-9a-f]{64}\n)*oid sha256:[0-9a-f]{64}",
     "size \\d+$",
   ].join("\n"),
 );
@@ -298,9 +298,13 @@ const LFS_POINTER = new RegExp(
 /**
  * Whether a file is a Git LFS pointer (docs/spec.md in git-lfs). As in git-lfs
  * itself, CRLF and blank lines do not matter and any other line means that it
- * is not a pointer, so a text that quotes one stays an ordinary file.
+ * is not a pointer, so a text that quotes one stays an ordinary file. Only
+ * ASCII space is trimmed: `trim` would also drop bytes of a binary file.
  */
 export function isLfsPointer(data: Uint8Array): boolean {
   return data.length < 1024 &&
-    LFS_POINTER.test(latin1.decode(data).trim().replace(/[\r\n]+/g, "\n"));
+    LFS_POINTER.test(
+      latin1.decode(data).replace(/^[\t-\r ]+|[\t-\r ]+$/g, "")
+        .replace(/[\r\n]+/g, "\n"),
+    );
 }

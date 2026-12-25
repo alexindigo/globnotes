@@ -48,7 +48,8 @@ export interface ObjectRequest {
 export interface ObjectSource {
   readonly url: string;
   readonly format: ObjectFormat;
-  readonly head: string;
+  /** Null when HEAD names no commit. */
+  readonly head: string | null;
   /** Whether `filter` works, and single objects can be asked for later. */
   readonly partial: boolean;
   /** Objects by the id of their own bytes: what came, not what was wanted. */
@@ -115,6 +116,12 @@ export async function openFrom(
   return await run(options.signal, async (call) => {
     const source = await connectSource(address, call);
     const commit = pinned ?? source.head;
+    if (commit === null) {
+      throw new GitReaderError(
+        "empty",
+        "The repository has no commit at HEAD.",
+      );
+    }
     const store = createStore(source);
     const root = await openCommit(source, store, commit, pinned, call);
     const { format } = source;
@@ -283,23 +290,35 @@ function createStore(source: ObjectSource): ObjectStore {
     }
     return object.data;
   };
-  // What was found under "<folder id>/<name>", or that nothing was. A large
+  // What was found under "<folder id>/<name>", and what was not there. A large
   // folder is read once per name, also when several calls want it at once.
-  const lookups = new Map<string, TreeEntry | undefined>();
+  const lookups = new Map<string, TreeEntry>();
+  const absent = new Set<string>();
   const lookUpInTurn = createQueue();
   const find: ObjectStore["find"] = async (folder, name, call) => {
     const key = `${folder}/${name}`;
-    if (!lookups.has(key)) {
+    if (!lookups.has(key) && !absent.has(key)) {
       await ensureListing(folder, call);
       await lookUpInTurn(call.signal, async () => {
-        if (lookups.has(key)) return;
+        if (lookups.has(key) || absent.has(key)) return;
         const data = get(folder, "tree");
-        lookups.set(key, await findEntry(data, source.format, name, call.work));
+        const found = await findEntry(data, source.format, name, call.work);
+        if (found) lookups.set(key, found);
+        else rememberAbsent(absent, key);
       });
     }
     return lookups.get(key);
   };
   return { ensure, find, get };
+}
+
+/** Any number of names can be asked for, so only the latest are kept. */
+const ABSENT_NAMES = 1000;
+
+function rememberAbsent(absent: Set<string>, key: string): void {
+  absent.add(key);
+  // A set gives its oldest member first.
+  if (absent.size > ABSENT_NAMES) absent.delete(absent.values().next().value!);
 }
 
 const leftOut = (id: string) =>

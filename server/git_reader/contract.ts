@@ -24,7 +24,7 @@ export type GitReaderErrorCode =
   | "refused"
   /** The requested commit is not offered by the server. */
   | "commit-unavailable"
-  /** The repository has no commit yet. */
+  /** HEAD names no commit, and no other was asked for. */
   | "empty"
   /** The answer breaks the git protocol. */
   | "protocol"

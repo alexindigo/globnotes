@@ -583,18 +583,30 @@ for (
   });
 }
 
-const EMPTY = "the repository has no commit at HEAD";
-
 for (
-  const [name, body, code, message] of [
-    ["no references", references(), "empty", EMPTY],
-    ["no HEAD", references(`${SHA1} refs/heads/HEAD`), "empty", EMPTY],
+  const [name, body] of [
+    ["no references", references()],
+    ["no HEAD", references(`${SHA1} refs/heads/HEAD`)],
     [
       "an unborn HEAD",
       references("unborn HEAD symref-target:refs/heads/main"),
-      "empty",
-      EMPTY,
     ],
+  ] as const
+) {
+  fixtureTest(
+    `git HEAD: ${name} means that it names no commit`,
+    async (scope) => {
+      const server = await gitWireServer(scope, [
+        { body: capabilities(...ABLE) },
+        { body },
+      ]);
+      assertEquals((await connect(server.url, contextWith())).head, null);
+    },
+  );
+}
+
+for (
+  const [name, body, code, message] of [
     [
       "more after the end",
       joinBytes(references(`${SHA1} HEAD`), "0000"),

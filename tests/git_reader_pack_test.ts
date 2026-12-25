@@ -555,6 +555,28 @@ for (const format of FORMATS) {
     );
   });
 
+  Deno.test(`git packs (${format}): a waiting delta builds on the copy with fewer deltas`, async () => {
+    const [a, b] = [bytes("a"), bytes("b")];
+    const toA = deltaData(1, 1, [{ insert: "a" }]);
+    const pack = buildPack(format, [
+      entry("blob", a),
+      ref(toA, gitId(format, "blob", b)),
+      ofs(deltaData(1, 2, [{ copy: [0, 1] }, { insert: "!" }]), 1),
+      entry("blob", b),
+    ]);
+    const objects = await read(format, pack, { limits: { deltaDepth: 1 } });
+    assertEquals(
+      new Map([...objects].sort()),
+      new Map(
+        expected(format, [
+          ["blob", a],
+          ["blob", b],
+          ["blob", bytes("a!")],
+        ]).sort(),
+      ),
+    );
+  });
+
   Deno.test(`git packs (${format}): nothing keeps larger buffers alive`, async () => {
     const pack = buildPack(format, [
       entry("blob", "small"),

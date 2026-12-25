@@ -122,6 +122,8 @@ type Reply = (
   | Promise<ReadonlyMap<string, GitObject>>;
 
 interface Setup extends OpenOptions {
+  /** What HEAD names, if not the repository's commit. */
+  readonly head?: string | null;
   /** Without it the server has no `filter`. */
   readonly partial?: boolean;
   /** Replaces what the server sends. */
@@ -131,8 +133,12 @@ interface Setup extends OpenOptions {
 /** Opens a repository whose server is a function, and logs every fetch. */
 async function open(
   repo: GitRepository,
-  { partial = true, reply = (request) => answer(repo, request), ...options }:
-    Setup = {},
+  {
+    head = repo.commit,
+    partial = true,
+    reply = (request) => answer(repo, request),
+    ...options
+  }: Setup = {},
 ) {
   const log: string[] = [];
   const opened = await openFrom(
@@ -140,7 +146,7 @@ async function open(
       Promise.resolve({
         url: `${address}.git`,
         format: repo.format,
-        head: repo.commit,
+        head,
         partial,
         fetch: async (request, call) => {
           const { wants, depth, filter } = request;
@@ -279,6 +285,17 @@ Deno.test("without partial fetch everything comes with the commit", async () => 
   await opened.readFolder("");
   await opened.readFile("README.md");
   assertEquals(log, ["commit depth 1"]);
+});
+
+Deno.test("a pinned commit is read although HEAD names none", async () => {
+  const repo = gitRepository(FILES);
+  await assertFails(
+    open(repo, { head: null }),
+    "empty",
+    "The repository has no commit at HEAD.",
+  );
+  const { opened } = await open(repo, { head: null, commit: repo.commit });
+  assertEquals(await opened.readFile("README.md"), bytes("read me"));
 });
 
 Deno.test("the empty folder needs no object from the server", async () => {
@@ -1179,6 +1196,12 @@ Deno.test("no folder is read twice for the same name", async () => {
   assertEquals(await read(() => single.readFile("p/a")), 0);
   assertEquals(await read(() => single.listFolder("p")), 0);
   const absent = () => assertRejects(() => single.readFile("absent"));
+  assertEquals(await read(absent), once);
+  assertEquals(await read(absent), 0);
+  // Only the latest 1000 absent names are kept, whatever a caller asks for.
+  for (let n = 0; n < 1000; n++) {
+    await assertRejects(() => single.readFile(`absent ${n}`));
+  }
   assertEquals(await read(absent), once);
   assertEquals(await read(absent), 0);
 

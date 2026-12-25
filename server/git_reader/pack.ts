@@ -326,19 +326,19 @@ interface Progress {
 }
 
 /** Records an object under its offset and its id. If the pack repeats an
- * object, the copy made with fewer deltas serves both. */
+ * object, the copy made with fewer deltas serves both, and is given back. */
 function record(
   made: Map<BaseKey, Resolved>,
   offset: number,
   object: Resolved,
   format: ObjectFormat,
-): string {
+): { readonly id: string; readonly kept: Resolved } {
   const id = objectId(format, object.type, object.data);
   const known = made.get(id);
   const kept = known && known.depth <= object.depth ? known : object;
   made.set(offset, kept);
   made.set(id, kept);
-  return id;
+  return { id, kept };
 }
 
 /**
@@ -355,11 +355,11 @@ async function recordWithWaiting(
 ): Promise<void> {
   const next: { entry: Entry; base: Resolved }[] = [];
   for (;;) {
-    const id = record(made, offset, object, options.format);
+    const { id, kept } = record(made, offset, object, options.format);
     await work(object.data.length);
     for (const key of [offset, id]) {
       for (const entry of waiting.get(key) ?? []) {
-        next.push({ entry, base: object });
+        next.push({ entry, base: kept });
       }
       waiting.delete(key);
     }

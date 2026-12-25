@@ -319,6 +319,18 @@ Deno.test("git_reader with real git: servers it cannot read from", () =>
       "static hosting": "not-git",
     });
 
+    // The static server is a test helper, but it listens on every address.
+    const files = await gitHttpServer(scope, join(root, REPOSITORY), {
+      staticFiles: true,
+    });
+    const statuses: number[] = [];
+    for (const path of ["HEAD", "..%2fempty.git%2fHEAD"]) {
+      const response = await fetch(files.url(path));
+      await response.body?.cancel();
+      statuses.push(response.status);
+    }
+    assertEquals(statuses, [200, 404]);
+
     const same = await gitHttpServer(scope, root, { movedTo: "127.0.0.1" });
     const moved = await openRepository(same.url(`moved/${REPOSITORY}`));
     assertEquals([moved.url, moved.commit], [same.url(REPOSITORY), first]);

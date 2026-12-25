@@ -16,8 +16,8 @@ export interface Remote {
   /** The repository address after any redirect. */
   readonly url: string;
   readonly format: ObjectFormat;
-  /** The commit HEAD named when we connected. */
-  readonly head: string;
+  /** The commit HEAD named when we connected, or null if it named none. */
+  readonly head: string | null;
   /** Whether the server can leave out objects (`filter`). */
   readonly partial: boolean;
 }
@@ -169,11 +169,14 @@ function checkAbilities(abilities: ReadonlyMap<string, string>): Abilities {
   return { format, partial: fetch.includes("filter") };
 }
 
-/** gitprotocol-v2, "ls-refs". The server may list more than we asked for. */
+/**
+ * gitprotocol-v2, "ls-refs". The server may list more than we asked for. Null
+ * when HEAD names no commit; others may still be there.
+ */
 async function readHead(
   packets: Packets,
   format: ObjectFormat,
-): Promise<string> {
+): Promise<string | null> {
   let head: string | null = null;
   for await (const line of linesUntil("flush", packets)) {
     const [id, name] = line.split(" ", 2);
@@ -183,9 +186,7 @@ async function readHead(
   }
   await expectEnd(packets);
   // HEAD is missing, or "unborn", while its branch has no commit.
-  if (head === null || head === "unborn") {
-    throw new GitReaderError("empty", "the repository has no commit at HEAD");
-  }
+  if (head === null || head === "unborn") return null;
   if (!isObjectId(format, head)) throw broken("HEAD is not an object id");
   return head;
 }

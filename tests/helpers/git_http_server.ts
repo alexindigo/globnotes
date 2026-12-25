@@ -222,8 +222,10 @@ export async function gitHttpServer(
       return finish(302, none, { location });
     }
     if (options.staticFiles) {
+      const target = join(root, record.path);
+      if (!target.startsWith(`${root}/`)) return finish(404, none);
       try {
-        const file = await Deno.readFile(join(root, record.path));
+        const file = await Deno.readFile(target);
         return finish(200, file, { "content-type": "text/plain" });
       } catch (error) {
         if (!(error instanceof Deno.errors.NotFound)) throw error;

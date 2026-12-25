@@ -467,6 +467,7 @@ Deno.test("isLfsPointer recognizes pointer files", () => {
       LFS.replace(known, "https://hawser.github.com/spec/v1"),
       LFS.replace(known, "http://git-media.io/v/2"),
       LFS.replace("oid", `ext-0-foo sha256:${ID256}\noid`),
+      LFS.replace("oid", `ext-0-foo-bar.v2 sha256:${ID256}\noid`),
       LFS.replace("size 12345", "size 0"),
       LFS.replaceAll("\n", "\n\n"),
       LFS + "\n".repeat(1023 - LFS.length),
@@ -500,6 +501,13 @@ Deno.test("isLfsPointer leaves ordinary files alone", () => {
     ]
   ) {
     assertEquals([text, isLfsPointer(bytes(text))], [text, false]);
+  }
+});
+
+Deno.test("isLfsPointer leaves binary files alone", () => {
+  for (const end of [[0xa0], [0xc2, 0xa0], [0xef, 0xbb, 0xbf]]) {
+    const data = new Uint8Array([...bytes(LFS), ...end]);
+    assertEquals([end, isLfsPointer(data)], [end, false]);
   }
 });
 
