@@ -12,6 +12,7 @@ import { createIdentityApplication } from "../identityApplication.js";
 import { createIdentityTokenStorage } from "../tokenStorage.js";
 import { accountProjection, identityFixtureIO } from "./helpers/account-projection.js";
 import { createCoreSettingsAdapters } from "../coreSettingsAdapters.js";
+import { PROCEED } from "../settingsDeparture.js";
 
 const closes = [];
 afterEach(async () => { for (const close of closes.splice(0).reverse()) await close(); });
@@ -197,7 +198,7 @@ it("dirty Account retains its text until explicit local discard, with no replace
   const f = fixture(), old = f.controllers.account; await old.load(); old.setField("newPassword", "retained");
   f.replace(); await nextTick(); expect(f.controllers.account).toBe(old); expect(await old.load()).toBeNull();
   expect(old.state.newPassword).toBe("retained");
-  expect(await f.controllers.resolveDeparture("changing accounts", "discard")).toBe(true);
+  expect(await f.controllers.resolveDeparture("changing accounts", "discard")).toEqual(PROCEED);
   expect(f.account.read.mock.calls).toEqual([[{ token: "alice-token" }]]);
   expect(f.controllers.account).not.toBe(old); await f.controllers.account.load(); expect(f.controllers.account.state.view.login).toBe("bob");
 });

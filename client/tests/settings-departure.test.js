@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { nextTick, reactive, ref } from "vue";
+import { flushPromises } from "@vue/test-utils";
+import { accountProjection } from "./helpers/account-projection.js";
+import { blocked, canLeave, createSettingsDepartures, departureNotice, KEPT, PROCEED, runDeparture } from "../settingsDeparture.js";
+import { createAccountSettingsState } from "../accountSettingsState.js";
+import { createDriverSettings } from "../driverSettingsController.js";
+import { createIdentityAccessSettingsState } from "../identityAccessSettingsState.js";
+import { createIdentitySettingsControllers } from "../identitySettings.js";
+import { createPluginInventoryController } from "../pluginInventoryController.js";
+import { createSettingsPageState } from "../settingsPageState.js";
+import { createSettingsSession } from "../settingsSession.js";
+import { identitySessionKey } from "../appSessionPolicy.js";
+import * as api from "../api.js";
+
+vi.mock("../pluginRuntime.js", async () => {
+  const { ref } = await import("vue");
+  return { pluginCatalog: ref(null), refreshPluginRuntimeCatalog: vi.fn(async () => ({ status: "error" })),
+    capturePluginCatalogOwnership: vi.fn(() => ({ current: () => true })), acknowledgePluginPolicy: vi.fn() };
+});
+vi.mock("../api.js", () => Object.fromEntries(["brandAssetUrl", "getConfig", "postBrand", "getTree", "getPluginSettings", "putPluginSettings", "putPluginEnabled", "putPluginPolicy",
+  "getPluginPermissions", "putPluginPermissions", "getPluginPermissionRequests", "decidePluginPermissionRequest", "getOwnAccount", "patchOwnAccount", "postAccountTotpEnrolment",
+  "getIdentityAccess", "putIdentityAccess", "getIdentityAccessOutcome", "postIdentityAccount", "getIdentityAccountOutcome", "getDrivers", "postDriver", "putDriver", "deleteDriver",
+  "putDriverSecret", "deleteDriverSecret", "syncDriver", "decideDriver"].map(name => [name, vi.fn()])));
+
+const closes = [];
+afterEach(async () => { for (const close of closes.splice(0).reverse()) await close(); vi.useRealTimers(); vi.resetAllMocks(); });
+const lost = () => Error("Network Error");
+const refused = () => Object.assign(Error("refused"), { response: { status: 409, data: { detail: "changed elsewhere" } } });
+const probe = { id: "plugin:probe:preferences", owner: "probe", pageId: "preferences", group: "plugin", kind: "plugin-page", available: true, label: "Preferences",
+  plugin: { id: "probe", name: "Probe" }, descriptor: { fields: [{ key: "message", label: "Message", type: "text", default: "" }] } };
+const probePage = { id: probe.id, label: "Probe" }, syncPage = { id: "core:sync", label: "Sync" }, pluginsPage = { id: "core:plugins", label: "Plugins" };
+const accessPage = { id: "core:access", label: "Access" }, accountPage = { id: "core:account", label: "Account" };
+const core = (id, group = "vault") => ({ id: `core:${id}`, owner: "core", group, label: id, kind: group === "browser" ? "browser-pref" : id });
+const notice = (title, message, action) => ({ title, message, action, checking: false });
+const closeTitle = "Settings can't close yet";
+
+function pageState(options = {}) {
+  const registry = { find: id => id === probe.id ? probe : null, commit: vi.fn(), read: vi.fn(async () => ({ values: { message: "old" }, revision: 1 })) };
+  const confirm = vi.fn(async () => "cancel"), controller = createSettingsPageState({ registry, confirm, ...options });
+  closes.push(controller.dispose);
+  return { controller, registry, confirm, leave: decision => controller.resolveDeparture([probe.id], "leaving", decision),
+    async type(value) { await controller.load(probe.id); controller.edit(probe.id, "message", value); } };
+}
+function drivers(options = {}) {
+  const instance = { id: "home", label: "Home", plugin: "s", revision: 1, enabled: true, settings: { url: "old" }, secrets: [], status: "idle", attention: null, lastSync: null, nextRetry: null,
+    declaration: { settings: [{ key: "url", label: "URL", type: "text", default: "" }], secrets: [], capabilities: {} } };
+  const read = vi.fn(async () => structuredClone({ revision: 1, plugins: [{ id: "s", name: "S" }], notice: null, instances: [instance] }));
+  const confirm = vi.fn(async () => "cancel"), update = vi.fn(), sync = vi.fn();
+  const controller = createDriverSettings({ read, update, sync, confirm, subscribe: () => () => {}, acquireChanges: () => () => {}, unload: { set() {}, dispose() {} }, ...options });
+  closes.push(controller.dispose);
+  return { controller, read, update, sync, confirm, async open() { controller.activate(); await flushPromises(); } };
+}
+function inventory(options = {}) {
+  const catalog = { policy: { revision: 0, signature: "p" }, plugins: [{ id: "probe" }] };
+  const writePolicy = vi.fn(), refreshCatalog = vi.fn(async () => ({ status: "accepted", catalog })), confirm = vi.fn(async () => "cancel");
+  const controller = createPluginInventoryController({ getCatalog: () => catalog, getSession: () => "s", writable: () => true, captureOwner: () => ({ current: () => true }),
+    acknowledge() {}, writeEnabled: vi.fn(), writePolicy, refreshCatalog, confirm, ...options });
+  closes.push(controller.dispose);
+  return { controller, catalog, writePolicy, refreshCatalog, confirm };
+}
+const accessView = () => ({ revision: 1, signature: "s", everybody: "view", grants: { alice: "admin", sam: "edit" }, named: [], declaredAdmin: null });
+function identity({ access = {}, account = {}, confirmDeparture = vi.fn(async () => "discard") } = {}) {
+  const config = ref({ ...accountProjection({ login: "alice" }), accountId: "alice" }), token = ref("token");
+  const io = { read: vi.fn(async () => accessView()), write: vi.fn(), createAccount: vi.fn(), readCreation: vi.fn(), readStatus: vi.fn(), timeoutMs: 20, ...access };
+  const accountIO = { read: vi.fn(async () => ({ id: "alice", login: "alice", credentialRevision: 0, totpEnabled: false })), write: vi.fn(), timeoutMs: 20, ...account };
+  const session = { key: () => identitySessionKey(config.value), snapshot: () => config.value, tokens: { getStoredToken: () => token.value, clearStoredToken() { token.value = null; } },
+    refresh: vi.fn(async () => true), invalidate() {}, logout() {}, beginCredentialHandoff: () => () => {} };
+  const controllers = createIdentitySettingsControllers({ session, access: io, account: accountIO, navigate() {}, toast: { add() {} }, confirmDeparture, resolve: async () => "proceed" });
+  closes.push(controllers.dispose);
+  return { controllers, config, access: io, account: accountIO, confirmDeparture };
+}
+async function settings(options = {}) {
+  const config = reactive({ ...accountProjection(), brand: { name: "Brand" } }), visible = ref(true);
+  const pages = ref([core("appearance", "browser"), core("branding"), core("plugins"), core("sync"), core("access"), probe]);
+  const registry = { find: id => pages.value.find(page => page.id === id), commit: vi.fn(), read: vi.fn(async () => ({ values: { message: "old" }, revision: 1 })) };
+  const onCreateVault = vi.fn(), onSelectVault = vi.fn();
+  const session = createSettingsSession({ config: () => config, writable: () => true, applyBrand() {}, isVisible: () => visible.value, setVisible: value => { visible.value = value; }, focus() {},
+    catalog: ref({ plugins: [{ id: "probe", name: "Probe", enabled: true, runtime: { server: "s.js" } }], policy: { revision: 0, signature: "p", effectiveAutoEnable: true } }),
+    pages, registry, registerParticipant: () => () => {}, canCreateVault: () => true, onCreateVault, onSelectVault, ...options });
+  closes.push(session.dispose);
+  return { session, config, visible, pages, registry, onCreateVault, onSelectVault, shown: () => session.state.departureNotice };
+}
+async function decide(f, leaving, decision) {
+  await vi.waitFor(() => expect(f.session.state.departureVisible).toBe(true));
+  f.session.decideDeparture(decision);
+  return await leaving;
+}
+const permissionView = { pluginId: "probe", revision: 1, signature: "s", requestSourceKey: "k", requestSourceRevision: 1, source: { key: "k", revision: 1 },
+  allowNetwork: false, approvedNetwork: [], approvedImports: [], rows: [], pendingRequests: [] };
+async function permissionChoice(f) {
+  api.getPluginPermissions.mockResolvedValue(permissionView); api.getPluginPermissionRequests.mockResolvedValue([]);
+  await f.session.permissions.load("probe"); await f.session.selectPage("core:plugins");
+}
+
+describe("one place reads every departure outcome", () => {
+  it("runs the steps in order and stops at the first that does not proceed", async () => {
+    const order = [], step = (name, outcome) => ({ resolve: async reason => { order.push([name, reason]); return outcome; } });
+    const stop = blocked("busy", syncPage);
+    expect(await runDeparture([step("a", PROCEED), step("b", stop), step("c", PROCEED)], "leaving")).toEqual({ outcome: stop, check: undefined });
+    expect(order).toEqual([["a", "leaving"], ["b", "leaving"]]);
+  });
+  it.each([[true], [false], [undefined], [{}], [{ status: "blocked", reason: "because" }]])("a step answering %j is a programming error", async answer => {
+    await expect(runDeparture([{ resolve: async () => answer }], "leaving")).rejects.toThrow("A departure step must return an outcome");
+    expect(() => canLeave(answer)).toThrow("A departure step must return an outcome");
+  });
+  it("an unknown reason cannot be built", () => {
+    expect(() => blocked("because", syncPage)).toThrow("Unknown departure reason: because");
+  });
+  it.each([
+    [blocked("unconfirmed", syncPage), "closing Settings", closeTitle, "It is not known whether your change to Sync was saved.", "check"],
+    [blocked("unconfirmed", syncPage, { saved: true }), "changing pages", "This page can't be left yet", "Your change to Sync was saved, but the result could not be read yet.", "check"],
+    [blocked("busy", syncPage), "creating a vault", "A vault can't be created yet", "Your change to Sync is still being saved or checked.", "check"],
+    [blocked("failed", syncPage), "switching vaults", "The vault can't be switched yet", "Your change to Sync was not saved. Go to Sync to see why.", "page"],
+    [blocked("failed", { id: "here", label: "Here" }), "reloading", "This page can't be reloaded yet", "Your change to Here was not saved. See the message on this page.", null],
+    [blocked("changed", syncPage, { edits: "kept" }), "collapsing plugin permissions", "These permissions can't be closed yet", "Your account, access or vault changed in the meantime. Your edits to Sync are kept.", null],
+    [blocked("changed", syncPage, { edits: "lost" }), "closing Settings", closeTitle, "Your account, access or vault changed in the meantime. Your edits to Sync could not be kept.", null],
+    [blocked("changed"), "closing Settings", closeTitle, "Your account, access or vault changed in the meantime.", null],
+  ])("%j while %s", (outcome, reason, title, message, action) => {
+    expect(departureNotice(outcome, reason, "here")).toEqual({ title, message, action });
+  });
+  it("Check again runs the page's check once, then leaves; Stay here cancels both", async () => {
+    let outcome = blocked("unconfirmed", syncPage);
+    const held = Promise.withResolvers(), check = vi.fn(() => held.promise), commit = vi.fn();
+    const departures = createSettingsDepartures({ currentPageId: () => "here", showPage: vi.fn() });
+    const departure = { reason: "closing Settings", steps: () => [{ resolve: async () => outcome, check }], commit };
+    expect(await departures.leave(departure)).toBe(false);
+    const first = departures.checkAgain();
+    expect([await departures.checkAgain(), departures.notice.value.checking]).toEqual([false, true]);
+    departures.stay(); outcome = PROCEED; held.resolve();
+    expect([await first, commit.mock.calls, departures.notice.value]).toEqual([false, [], null]);
+    outcome = blocked("unconfirmed", syncPage); await departures.leave(departure); outcome = PROCEED;
+    expect([await departures.checkAgain(), commit.mock.calls, check.mock.calls]).toEqual([true, [[]], [[syncPage], [syncPage]]]);
+  });
+});
+
+describe("no controller answers with a boolean", () => {
+  const clean = { pages: () => pageState(), drivers: () => drivers(), inventory: () => inventory(), identity: () => ({ controller: identity().controllers }),
+    access: () => ({ controller: createIdentityAccessSettingsState({ token: () => "t", canManage: () => true, read: async () => accessView() }) }) };
+  it.each(Object.keys(clean))("%s with nothing to resolve", async name => {
+    const { controller } = clean[name]();
+    if (name === "access") closes.push(controller.dispose);
+    expect(await (name === "pages" ? controller.resolveDeparture([], "leaving") : controller.resolveDeparture("leaving"))).toEqual(PROCEED);
+  });
+  it.each([["cancel", KEPT], ["discard", PROCEED]])("%s with unsaved edits in each of them", async (choice, outcome) => {
+    const confirm = async () => choice, results = [];
+    const pages = pageState({ confirm }); await pages.type("draft"); results.push(await pages.leave());
+    const sync = drivers({ confirm }); await sync.open(); sync.controller.edit("home", "url", "draft"); results.push(await sync.controller.resolveDeparture("leaving"));
+    const plugins = inventory({ confirm, writePolicy: vi.fn().mockRejectedValue({ response: { data: { code: "policy_pinned" } } }) });
+    await plugins.controller.setAutoEnable(false); results.push(await plugins.controller.resolveDeparture("leaving"));
+    const account = identity({ confirmDeparture: confirm }); account.controllers.account.setField("newPassword", "draft"); results.push(await account.controllers.resolveDeparture("leaving"));
+    const access = identity({ confirmDeparture: confirm }); await access.controllers.access.load(); access.controllers.access.setLevel("sam", "view"); results.push(await access.controllers.resolveDeparture("leaving"));
+    expect(results).toEqual(Array(5).fill(outcome));
+    // Permissions and Branding live in the session, where `leave` rejects a boolean.
+    const f = await settings(); await permissionChoice(f);
+    api.putPluginPermissions.mockRejectedValue(refused()); await f.session.permissions.setMaster("probe", true);
+    expect(await decide(f, f.session.requestClose(), choice)).toBe(choice === "discard");
+    const branding = await settings(); await branding.session.selectPage("core:branding"); branding.session.core.editBrand("name", "Draft");
+    expect(await decide(branding, branding.session.requestClose(), choice)).toBe(choice === "discard");
+  });
+});
+
+describe("every row of the silent refusals", () => {
+  it("row 1: a lost save is unconfirmed, and a running check is waited for", async () => {
+    const f = pageState(); f.registry.commit.mockRejectedValue(lost()); await f.type("sent"); await f.controller.commit(probe.id);
+    expect(await f.leave()).toEqual(blocked("unconfirmed", probePage));
+    const read = Promise.withResolvers(); f.registry.read.mockReturnValueOnce(read.promise);
+    const checking = f.controller.retry(probe.id), leaving = f.leave();
+    read.resolve({ values: { message: "sent" }, revision: 2 });
+    expect([await leaving, await checking, f.confirm.mock.calls]).toEqual([PROCEED, true, []]);
+  });
+  it("row 1: a check that finds the write missing sends it again, and leaving waits for that too", async () => {
+    const f = pageState(); f.registry.commit.mockRejectedValueOnce(lost()); await f.type("sent"); await f.controller.commit(probe.id);
+    const write = Promise.withResolvers(); f.registry.commit.mockReturnValueOnce(write.promise);
+    const checking = f.controller.retry(probe.id), leaving = f.leave();
+    await vi.waitFor(() => expect(f.registry.commit).toHaveBeenCalledTimes(2));
+    write.resolve({ values: { message: "sent" }, revision: 2 });
+    expect([await leaving, await checking]).toEqual([PROCEED, true]);
+  });
+  it("row 2: a save still running after the wait is busy", async () => {
+    vi.useFakeTimers(); const f = pageState(), wire = Promise.withResolvers(); f.registry.commit.mockReturnValue(wire.promise);
+    await f.type("sent"); void f.controller.commit(probe.id); const leaving = f.leave();
+    await vi.advanceTimersByTimeAsync(10_002);
+    expect(await leaving).toEqual(blocked("busy", probePage));
+    wire.resolve({ values: { message: "sent" }, revision: 2 }); await vi.advanceTimersByTimeAsync(0);
+    expect(await f.leave()).toEqual(PROCEED);
+  });
+  it.each([["kept", "same", "discard"], ["lost", null, "discard"], ["lost", null, "cancel"]])("row 3: a new context says the edits are %s (scope %s, %s)", async (edits, after, choice) => {
+    const session = ref("before"), scope = ref("same"), answer = Promise.withResolvers();
+    const f = pageState({ getSession: () => session.value, getRecoveryScope: () => scope.value, isGuest: () => false, confirm: () => answer.promise });
+    await f.type("typed"); const leaving = f.leave();
+    session.value = "after"; scope.value = after; answer.resolve(choice);
+    expect(await leaving).toEqual(blocked("changed", probePage, { edits }));
+    if (edits === "kept") expect((await f.controller.load(probe.id)).drafts).toEqual({ message: "typed" });
+  });
+  it("row 4: a save chosen in the dialog can be refused or lost", async () => {
+    const f = pageState(); f.registry.commit.mockRejectedValueOnce(refused()); await f.type("sent");
+    expect(await f.leave("save")).toEqual(blocked("failed", probePage));
+    const g = pageState(); g.registry.commit.mockRejectedValueOnce(lost()); await g.type("sent");
+    expect(await g.leave("save")).toEqual(blocked("unconfirmed", probePage));
+  });
+  it("row 5: a lost sync action is unconfirmed until its check answers", async () => {
+    const f = drivers(); await f.open(); f.sync.mockRejectedValue(lost()); await f.controller.syncNow("home"); await flushPromises();
+    expect(await f.controller.resolveDeparture("leaving")).toEqual(blocked("unconfirmed", syncPage));
+    const read = Promise.withResolvers(); f.read.mockReturnValueOnce(read.promise);
+    const review = f.controller.review(), leaving = f.controller.resolveDeparture("leaving"); read.resolve(await drivers().read());
+    expect([await review, await leaving]).toEqual([true, PROCEED]);
+  });
+  it("row 5: a slow sync action is busy, and a refused one can be discarded", async () => {
+    vi.useFakeTimers(); const f = drivers(); f.controller.activate(); await vi.advanceTimersByTimeAsync(0);
+    const wire = Promise.withResolvers(); f.sync.mockReturnValueOnce(wire.promise);
+    const syncing = f.controller.syncNow("home"), leaving = f.controller.resolveDeparture("leaving"); await vi.advanceTimersByTimeAsync(5001);
+    expect([await syncing, await leaving]).toEqual([false, blocked("busy", syncPage)]);
+    wire.reject(refused()); await vi.advanceTimersByTimeAsync(0); await f.controller.review();
+    f.sync.mockRejectedValueOnce(refused()); await f.controller.syncNow("home"); await vi.advanceTimersByTimeAsync(0);
+    expect(await f.controller.resolveDeparture("leaving")).toEqual(KEPT);
+    f.confirm.mockResolvedValue("discard");
+    expect([await f.controller.resolveDeparture("leaving"), f.controller.hasWork()]).toEqual([PROCEED, false]);
+  });
+  it("row 6: a refused sync save failed; a saved one leaves without its fresh read", async () => {
+    const f = drivers(); await f.open(); f.controller.edit("home", "url", "typed"); f.update.mockRejectedValueOnce(refused());
+    expect(await f.controller.resolveDeparture("leaving", "save")).toEqual(blocked("failed", syncPage));
+    const g = drivers(); await g.open(); g.controller.edit("home", "url", "typed");
+    g.update.mockResolvedValue({ id: "home", revision: 2 }); g.read.mockRejectedValue(lost());
+    expect(await g.controller.resolveDeparture("leaving", "save")).toEqual(PROCEED);
+  });
+  it("row 7: a lost plugin switch is unconfirmed, a slow one busy, a refused one can be discarded", async () => {
+    const f = inventory(); f.writePolicy.mockRejectedValueOnce(lost()); await f.controller.setAutoEnable(false);
+    expect(await f.controller.resolveDeparture("leaving")).toEqual(blocked("unconfirmed", pluginsPage));
+    const read = Promise.withResolvers(); f.refreshCatalog.mockReturnValueOnce(read.promise);
+    const review = f.controller.review(), leaving = f.controller.resolveDeparture("leaving"); read.resolve({ status: "accepted", catalog: f.catalog });
+    expect([await review, await leaving]).toEqual([true, KEPT]);
+    vi.useFakeTimers(); const slow = inventory(), wire = Promise.withResolvers(); slow.writePolicy.mockReturnValueOnce(wire.promise);
+    void slow.controller.setAutoEnable(false); const waiting = slow.controller.resolveDeparture("leaving"); await vi.advanceTimersByTimeAsync(10_002);
+    expect(await waiting).toEqual(blocked("busy", pluginsPage)); wire.reject(lost());
+    const no = inventory({ confirm: async () => "discard" }); no.writePolicy.mockRejectedValueOnce({ response: { data: { code: "policy_pinned" } } }); await no.controller.setAutoEnable(false);
+    expect([await no.controller.resolveDeparture("leaving"), no.controller.hasWork()]).toEqual([PROCEED, false]);
+  });
+  it("row 7: a saved switch whose result was not read says that it was saved", async () => {
+    const f = inventory(); f.writePolicy.mockResolvedValueOnce({ policy: { revision: 1, signature: "n" } }); f.refreshCatalog.mockResolvedValueOnce({ status: "error" });
+    await f.controller.setAutoEnable(false);
+    expect(await f.controller.resolveDeparture("leaving")).toEqual(blocked("unconfirmed", pluginsPage, { saved: true }));
+  });
+  it("row 8: a permission write that ends unknown while leaving waits asks what to do", async () => {
+    const f = await settings(); await permissionChoice(f); const wire = Promise.withResolvers(); api.putPluginPermissions.mockReturnValueOnce(wire.promise);
+    const saving = f.session.permissions.setMaster("probe", true); await flushPromises();
+    const leaving = f.session.requestClose(); wire.reject(lost());
+    expect([await decide(f, leaving, "cancel"), await saving, f.visible.value, f.shown()]).toEqual([false, false, true, null]);
+  });
+  it("row 8: a permission write still running after the wait is busy", async () => {
+    vi.useFakeTimers(); const f = await settings(); await permissionChoice(f); const wire = Promise.withResolvers(); api.putPluginPermissions.mockReturnValueOnce(wire.promise);
+    void f.session.permissions.setMaster("probe", true); await vi.advanceTimersByTimeAsync(0);
+    const leaving = f.session.requestClose(); await vi.advanceTimersByTimeAsync(10_001);
+    expect([await leaving, f.shown()]).toEqual([false, notice(closeTitle, "Your change to Permissions for Probe is still being saved or checked.", "check")]);
+    wire.reject(lost()); await vi.advanceTimersByTimeAsync(0);
+  });
+  it("row 8: a new session says that permission choices are lost", async () => {
+    const f = await settings(); await permissionChoice(f); api.putPluginPermissions.mockRejectedValue(refused()); await f.session.permissions.setMaster("probe", true);
+    const leaving = f.session.requestClose(); await vi.waitFor(() => expect(f.session.state.departureVisible).toBe(true));
+    f.config.sessionGeneration = "next"; await nextTick(); f.session.decideDeparture("cancel");
+    expect([await leaving, f.shown()]).toEqual([false, notice(closeTitle, "Your account, access or vault changed in the meantime. Your edits to Permissions for Probe could not be kept.", null)]);
+  });
+  it("row 9: Discard drops a permission choice whose outcome is unread", async () => {
+    const f = await settings(); await permissionChoice(f); api.putPluginPermissions.mockRejectedValue(lost()); api.getPluginPermissions.mockRejectedValue(lost());
+    await f.session.permissions.setMaster("probe", true); expect(f.session.permissions.snapshot("probe")).toMatchObject({ unknown: true, readBack: false });
+    expect([await decide(f, f.session.requestClose(), "discard"), f.visible.value, f.session.permissions.snapshot("probe").draft]).toEqual([true, false, null]);
+  });
+  it("row 10: a lost branding save is unconfirmed; a running check is waited for", async () => {
+    const f = await settings(); await f.session.selectPage("core:branding"); api.postBrand.mockRejectedValue(lost());
+    f.session.core.editBrand("name", "New"); await f.session.core.saveBrand();
+    expect([await f.session.requestClose(), f.shown()]).toEqual([false, notice(closeTitle, "It is not known whether your change to Branding was saved.", "check")]);
+    const read = Promise.withResolvers(); api.getConfig.mockReturnValueOnce(read.promise);
+    const review = f.session.core.reviewBrand(), leaving = f.session.requestClose(); read.resolve({ brand: { name: "New" } });
+    expect([await review, await leaving, f.visible.value]).toEqual([true, true, false]);
+  });
+  it("row 11: a refused branding save failed, a changed vault keeps the draft", async () => {
+    const f = await settings(); await f.session.selectPage("core:branding"); f.session.core.editBrand("name", "New");
+    api.postBrand.mockRejectedValue(lost());
+    expect([await decide(f, f.session.requestClose(), "save"), f.shown()]).toEqual([false, notice(closeTitle, "It is not known whether your change to Branding was saved.", "check")]);
+    const g = await settings(); await g.session.selectPage("core:branding"); g.session.core.editBrand("name", "Typed");
+    const leaving = g.session.requestClose(); await vi.waitFor(() => expect(g.session.state.departureVisible).toBe(true));
+    g.config.vaultId = "other"; g.session.decideDeparture("save");
+    expect([await leaving, g.shown()]).toEqual([false, notice(closeTitle, "Your account, access or vault changed in the meantime. Your edits to Branding are kept.", null)]);
+    g.config.vaultId = accountProjection().vaultId; expect(g.session.core.brandSnapshot().name).toBe("Typed");
+  });
+  it("row 12: an access save still running is busy, a lost one unconfirmed without a way to discard it", async () => {
+    vi.useFakeTimers(); const f = identity(), wire = Promise.withResolvers(), { access } = f.controllers; f.access.write.mockReturnValueOnce(wire.promise);
+    await access.load(); access.setLevel("sam", "view"); void access.requestCommit(); await vi.advanceTimersByTimeAsync(0);
+    const leaving = f.controllers.resolveDeparture("leaving"); await vi.advanceTimersByTimeAsync(41);
+    expect(await leaving).toEqual(blocked("busy", accessPage));
+    wire.reject(lost()); await vi.advanceTimersByTimeAsync(0);
+    expect([await f.controllers.resolveDeparture("leaving"), f.confirmDeparture.mock.calls]).toEqual([blocked("unconfirmed", accessPage), []]);
+  });
+  it("row 12: once the server answers that it cannot confirm the access save, Discard is offered and works", async () => {
+    const f = identity(), { access } = f.controllers; f.access.write.mockRejectedValueOnce(lost()); await access.load(); access.setLevel("sam", "view"); await access.requestCommit();
+    f.access.readStatus.mockResolvedValue({ matched: false }); await f.controllers.check();
+    expect([await f.controllers.resolveDeparture("leaving"), access.state.grants.sam, f.confirmDeparture.mock.calls.length]).toEqual([PROCEED, "edit", 1]);
+  });
+  it("row 12: an unresolved account creation is unconfirmed, and an explicit Discard drops it", async () => {
+    const f = identity(), { access } = f.controllers; f.access.createAccount.mockRejectedValueOnce(lost()); f.access.readCreation.mockRejectedValue(lost());
+    await access.load(); await access.openDialog("create"); access.setField("login", "jordan"); access.setField("temporaryPassword", "temporary"); await access.submitDialog();
+    expect(await f.controllers.resolveDeparture("leaving")).toEqual(blocked("unconfirmed", accessPage));
+    expect([await f.controllers.resolveDeparture("logout", "discard"), access.state.login, access.retainedWork()]).toEqual([PROCEED, "", false]);
+  });
+  it("row 13: Discard leaves even if Access cannot be read again", async () => {
+    const f = identity(), { access } = f.controllers; await access.load(); access.setLevel("sam", "view"); f.access.read.mockRejectedValue(lost());
+    expect([await f.controllers.resolveDeparture("leaving"), access.state.dirty]).toEqual([PROCEED, false]);
+  });
+  it("row 14: Discard cancels a credential change that was not sent", async () => {
+    const decision = Promise.withResolvers(), write = vi.fn();
+    const account = createAccountSettingsState({ token: () => "t", read: async () => ({ id: "a", login: "a", credentialRevision: 0, totpEnabled: false }), write, resolve: () => decision.promise });
+    closes.push(account.dispose); await account.load();
+    for (const [name, value] of [["currentPassword", "old"], ["newPassword", "new"], ["confirmPassword", "new"]]) account.setField(name, value);
+    const changing = account.requestChange();
+    expect([account.discard(), account.state.newPassword, account.state.locked]).toEqual([true, "", false]);
+    decision.resolve("proceed");
+    expect([await changing, account.state.confirmation, account.state.activity, write.mock.calls]).toEqual([false, null, { kind: "idle" }, []]);
+  });
+  it("row 14: a credential change already sent is busy", async () => {
+    vi.useFakeTimers(); const f = identity(), { account } = f.controllers, wire = Promise.withResolvers(); f.account.write.mockReturnValueOnce(wire.promise); await account.load();
+    for (const [name, value] of [["currentPassword", "old"], ["newPassword", "new"], ["confirmPassword", "new"]]) account.setField(name, value);
+    await account.requestChange(); void account.confirmChange(); await vi.advanceTimersByTimeAsync(0);
+    const leaving = f.controllers.resolveDeparture("leaving"); await vi.advanceTimersByTimeAsync(21);
+    expect([await leaving, f.confirmDeparture.mock.calls]).toEqual([blocked("busy", accountPage), []]);
+    wire.reject(refused()); await vi.advanceTimersByTimeAsync(0);
+  });
+  it("row 15: forms replaced while the dialog is open say that the context changed", async () => {
+    const answer = Promise.withResolvers(), f = identity({ confirmDeparture: () => answer.promise }), { access } = f.controllers;
+    await access.load(); access.setLevel("sam", "view"); const leaving = f.controllers.resolveDeparture("leaving"); await flushPromises();
+    access.setLevel("sam", "edit"); f.config.value = { ...f.config.value, sessionGeneration: "next" }; await nextTick();
+    expect(f.controllers.access).not.toBe(access); answer.resolve("save");
+    expect(await leaving).toEqual(blocked("changed", accessPage));
+  });
+  it.each([["creating a vault", "A vault can't be created yet"], ["switching vaults", "The vault can't be switched yet"]])("row 16: a context that changes while %s is said", async (reason, title) => {
+    const held = Promise.withResolvers(), allowed = ref(true);
+    const f = await settings({ canCreateVault: () => allowed.value, createDrivers: () => ({ state: {}, resolveDeparture: () => held.promise, dispose() {} }) });
+    f.config.vaultId = "alpha";
+    const leaving = reason === "creating a vault" ? f.session.requestCreateVault() : f.session.requestSelectVault({ id: "beta" });
+    f.config.vaultId = "gamma"; allowed.value = false; held.resolve(PROCEED);
+    expect([await leaving, f.shown(), f.visible.value, f.onCreateVault.mock.calls, f.onSelectVault.mock.calls]).toEqual([false,
+      notice(title, "Your account, access or vault changed in the meantime.", null), true, [], []]);
+  });
+});
+
+describe("the notice belongs to every way of leaving", () => {
+  async function lostSave() {
+    const f = await settings(); await f.session.selectPage(probe.id); f.registry.commit.mockRejectedValue(lost()); f.registry.read.mockRejectedValue(lost());
+    f.session.pageState.edit(probe.id, "message", "sent"); await f.session.pageState.commit(probe.id, "message"); return f;
+  }
+  const text = "It is not known whether your change to Probe was saved.";
+  it.each([
+    ["close", f => f.session.requestClose(), closeTitle],
+    ["another page", f => f.session.selectPage("core:appearance"), "This page can't be left yet"],
+    ["a page opened from outside", f => f.session.openSettings("core:appearance"), "This page can't be left yet"],
+    ["Create vault", f => f.session.requestCreateVault(), "A vault can't be created yet"],
+    ["the vault selector", f => f.session.requestSelectVault({ id: "beta" }), "The vault can't be switched yet"],
+    ["reload", f => f.session.reloadCurrentPage(), "This page can't be reloaded yet"],
+  ])("%s", async (_name, leave, title) => {
+    const f = await lostSave(); await leave(f);
+    expect([f.shown(), f.visible.value, f.session.state.currentPageId, f.onCreateVault.mock.calls, f.onSelectVault.mock.calls]).toEqual([notice(title, text, "check"), true, probe.id, [], []]);
+  });
+  it("Check again closes once the server answers", async () => {
+    const f = await lostSave(); await f.session.requestClose();
+    expect([await f.session.checkDepartureAgain(), f.shown()]).toEqual([false, notice(closeTitle, text, "check")]);
+    f.registry.read.mockResolvedValue({ values: { message: "sent" }, revision: 2 });
+    expect([await f.session.checkDepartureAgain(), f.visible.value, f.shown(), f.registry.commit.mock.calls.length]).toEqual([true, false, null, 1]);
+  });
+  it("a refused save on another page leads there and leaves the page on screen alone", async () => {
+    const f = await settings(); await f.session.selectPage(probe.id); await f.session.selectPage("core:appearance");
+    f.session.pageState.edit(probe.id, "message", "typed"); f.registry.commit.mockRejectedValue(refused());
+    expect([await decide(f, f.session.requestClose(), "save"), f.shown()]).toEqual([false, notice(closeTitle, "Your change to Probe was not saved. Go to Probe to see why.", "page")]);
+    await f.session.goToBlockedPage();
+    expect([f.session.state.currentPageId, f.shown(), f.session.state.currentSnapshot.drafts]).toEqual([probe.id, null, { message: "typed" }]);
+  });
+  it("says nothing if Settings was already closed by something else", async () => {
+    const f = await lostSave(), leaving = f.session.requestClose(); f.visible.value = false;
+    expect([await leaving, f.shown()]).toEqual([false, null]);
+  });
+});

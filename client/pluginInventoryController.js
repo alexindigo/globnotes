@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { isDeploymentSource } from "./configurationProvenance.js";
 import { reactive } from "vue";
+import { blocked, KEPT, PROCEED } from "./settingsDeparture.js";
 
+const pluginsPage = Object.freeze({ id: "core:plugins", label: "Plugins" });
 const copy = value => JSON.parse(JSON.stringify(value));
 const sameBase = (left, right) => !!left && !!right && left.revision === right.revision && left.signature === right.signature;
 const rejectedCodes = new Set(["plugin_policy_conflict", "invalid_plugin_policy", "policy_pinned"]);
@@ -13,7 +15,7 @@ export function createPluginInventoryController({ getCatalog, getSession, writab
   confirm = async () => "cancel", timeout = 5000, clock = globalThis }) {
   const state = reactive({ intent: null, status: "idle", preparing: false, pending: false, inFlight: false,
     reviewing: false, unknown: false, needsReview: false, reviewed: false, committed: false, error: "", version: 0 });
-  let task = null, request = null, wire = null, disposed = false, failureVersion = 0, reviewTicket = 0;
+  let task = null, request = null, wire = null, checking = null, disposed = false, failureVersion = 0, reviewTicket = 0;
   const current = target => !disposed && task === target && target.key === getSession() && target.owner.current();
   const policy = () => getCatalog()?.policy;
   const busy = () => !!request || !!wire || state.preparing || state.reviewing;
@@ -123,8 +125,12 @@ export function createPluginInventoryController({ getCatalog, getSession, writab
     request = pending;
     return pending;
   }
-  async function review() {
-    if (!task || busy() || disposed) return false;
+  function review() {
+    if (!task || busy() || disposed) return Promise.resolve(false);
+    const check = reviewCurrent().finally(() => { if (checking === check) checking = null; });
+    return checking = check;
+  }
+  async function reviewCurrent() {
     const target = task, ticket = ++reviewTicket; state.reviewing = true;
     try {
       const receipt = await observe(Promise.resolve().then(() => refreshCatalog()), "Current inventory could not be read; your choice is retained.");
@@ -156,6 +162,7 @@ export function createPluginInventoryController({ getCatalog, getSession, writab
   }
   async function settle() {
     const failure = failureVersion;
+    await checking;
     try {
       if (request) {
         const outcome = await observe(request, "Inventory did not settle before this handoff. Your policy choice remains retained.");
@@ -166,12 +173,21 @@ export function createPluginInventoryController({ getCatalog, getSession, writab
     return !disposed && failure === failureVersion && !busy() && (!state.unknown || state.reviewed) && !state.needsReview;
   }
   async function resolveDeparture(reason, decision) {
-    if (!await settle()) return false;
-    if (!hasWork()) return true;
+    const session = getSession();
+    function unsettled() {
+      if (busy()) return blocked("busy", pluginsPage);
+      if (state.unknown && !state.reviewed) return blocked("unconfirmed", pluginsPage);
+      return state.committed ? blocked("unconfirmed", pluginsPage, { saved: true }) : null;
+    }
+    const refused = () => unsettled() ?? (session === getSession() ? blocked("failed", pluginsPage) : blocked("changed", pluginsPage, { edits: "kept" }));
+    await settle();
+    const waiting = unsettled();
+    if (waiting) return waiting;
+    if (!hasWork()) return PROCEED;
     const choice = decision ?? await confirm({ reason, pages: [{ page: { label: snapshot().label }, canSave: snapshot().canRetry }], canSave: snapshot().canRetry });
-    if (choice === "discard") return discard();
-    if (choice === "save" || choice === "retry") return await retry() && !hasWork();
-    return false;
+    if (choice === "discard") return discard() ? PROCEED : refused();
+    if (choice === "save" || choice === "retry") return await retry() && !hasWork() ? PROCEED : refused();
+    return KEPT;
   }
   return { snapshot, hasWork, settle, review, retry, discard, resolveDeparture,
     setEnabled: (id, value, expected) => admit({ type: "enabled", id, value }, expected),

@@ -9,6 +9,7 @@ import { findPage, settingsPages } from "../settingsRegistry.js";
 import { pluginCatalog } from "../pluginRuntime.js";
 import { createAttentionRegistry } from '../attention.js';
 import * as api from "../api.js";
+import { KEPT, PROCEED } from "../settingsDeparture.js";
 
 vi.mock("../pluginRuntime.js", async () => {
   const { ref } = await import("vue");
@@ -48,7 +49,7 @@ function fixture(options = {}) {
   const pageState = {
     snapshot: vi.fn(id => ({ page: registry.find(id), available: true, dirty: false, pending: false, canSave: true, ...records[id] })),
     pageIds: vi.fn(() => Object.keys(records)), recoveryPages: vi.fn(() => []), hasWork: vi.fn(() => false),
-    settle: vi.fn(async () => true), resolveDeparture: vi.fn(async () => true), reconcile: vi.fn(), dispose: vi.fn(),
+    settle: vi.fn(async () => true), resolveDeparture: vi.fn(async () => PROCEED), reconcile: vi.fn(), dispose: vi.fn(),
     load: vi.fn(async () => true), edit: vi.fn(), commit: vi.fn(),
   };
   const permissionRecords = reactive({ a: { plugin:{id:"a",name:"A"}, available:true, hasServer:true, view: { revision: 0 }, draft: null, busy: false } });
@@ -65,7 +66,7 @@ function fixture(options = {}) {
     hasWork: vi.fn(() => false), settle: vi.fn(async () => true), stopCapture: vi.fn(), dispose: vi.fn(),
     loadBrand: vi.fn(), discardBrand: vi.fn(() => true), saveBrand: vi.fn(async () => true), resetMessage: vi.fn(() => "Reset retained brand") };
   const inventory = { snapshot: vi.fn(() => ({ label: "Inventory", canMutate:true, canRetry: true, canDiscard: true })),
-    hasWork: vi.fn(() => false), settle: vi.fn(async () => true), resolveDeparture: vi.fn(async () => true),
+    hasWork: vi.fn(() => false), settle: vi.fn(async () => true), resolveDeparture: vi.fn(async () => PROCEED),
     setEnabled: vi.fn(async () => true), setAutoEnable: vi.fn(async () => true), discard: vi.fn(() => true), dispose: vi.fn() };
   const factories = { createCore: vi.fn(() => core), createPages: vi.fn(() => pageState),
     createInventory: vi.fn(() => inventory), createPermissions: vi.fn(() => permissions) };
@@ -128,7 +129,7 @@ describe("Settings composition and ownership", () => {
   });
   it("restores the original draft only after the vault's Admin projection is accepted", async () => {
     const key = ref("accepted"), credential = ref(1);
-    const identityControllers = { sessionKey: () => key.value, resolveDeparture: async () => true,
+    const identityControllers = { sessionKey: () => key.value, resolveDeparture: async () => PROCEED,
       captureCredential: () => { const captured = credential.value; return () => captured === credential.value; } };
     const f = fixture({ createPages: createSettingsPageState, identityControllers });
     await f.session.selectPage(pluginPage.id);
@@ -156,7 +157,7 @@ describe("Settings composition and ownership", () => {
   });
   it.each([[1, "same-source", 3], [0, "replacement-source", 2]])("does not rebase a draft when revalidation sees settings revision %s, source %s", async (revision, sourceKey, limit) => {
     const f = fixture({ createPages: createSettingsPageState,
-      identityControllers: { captureCredential: () => () => true, resolveDeparture: async () => true } });
+      identityControllers: { captureCredential: () => () => true, resolveDeparture: async () => PROCEED } });
     f.registry.read.mockResolvedValue({ values: { folder: "", file: "", limit: 2 }, revision: 0, sourceKey: "same-source" });
     await f.session.selectPage(pluginPage.id);
     f.pageState.edit(pluginPage.id, "limit", "7");
@@ -171,7 +172,7 @@ describe("Settings composition and ownership", () => {
   });
   it.each([false, true])('session changes retire the host-path chooser with identity injection=%s', async injected => {
     const live = ref("initial");
-    const identityControllers = injected ? { sessionKey: () => live.value, hasWork: () => false, settle: async () => true, departurePages: () => [], resolveDeparture: async () => true } : null;
+    const identityControllers = injected ? { sessionKey: () => live.value, hasWork: () => false, settle: async () => true, departurePages: () => [], resolveDeparture: async () => PROCEED } : null;
     const f = fixture({ identityControllers }); await f.session.browseField(pluginPage.id, folder);
     expect(f.session.state.pathChoice).not.toBeNull(); if (injected) live.value = 'replacement'; else f.config.sessionGeneration = 'replacement';
     expect([f.session.state.pathChoice, f.session.state.pathEntries]).toEqual([null, []]);
@@ -179,7 +180,7 @@ describe("Settings composition and ownership", () => {
   it('resolves retained identity work before changing pages or closing and loads only the selected identity page', async () => {
     let proceed = false;
     const identityControllers = { account: { load: vi.fn() }, access: { load: vi.fn() }, hasWork: () => true, settle: async () => true,
-      departurePages: () => [{ page: { label: 'Access' }, canSave: true }], resolveDeparture: vi.fn(async () => proceed) };
+      departurePages: () => [{ page: { label: 'Access' }, canSave: true }], resolveDeparture: vi.fn(async () => proceed ? PROCEED : KEPT) };
     const f = fixture({ identityControllers }); f.pages.value.push({ ...corePage('access'), kind: 'access' });
     expect(await f.session.selectPage('core:access')).toBe(false); expect(f.session.state.currentPageId).toBe('core:appearance');
     proceed = true; await f.session.openSettings('core:access'); expect(identityControllers.access.load).toHaveBeenCalledOnce();
@@ -407,7 +408,7 @@ describe("Settings page and close orchestration", () => {
     expect(f.pageState.load).not.toHaveBeenCalled();
   });
   it("a rejected departure also blocks a legacy permission deep link without opening or expanding", async () => {
-    const f=fixture();f.inventory.resolveDeparture.mockResolvedValue(false);
+    const f=fixture();f.inventory.resolveDeparture.mockResolvedValue(KEPT);
     await f.session.openSettings("core:plugin-permissions:a");
     expect(f.visible.value).toBe(false);expect(f.session.state.currentPageId).toBe("core:appearance");
     expect(f.session.state.expandedPluginId).toBeNull();expect(f.permissions.load).not.toHaveBeenCalled();
@@ -424,8 +425,8 @@ describe("Settings page and close orchestration", () => {
   });
   it.each(["inventory", "pageState", "core"])("a rejected %s departure preserves the current page and visibility", async owner => {
     const f = fixture(); f.visible.value = true;
-    if (owner === "core") { f.core.hasWork.mockReturnValue(true); f.core.settle.mockResolvedValue(false); }
-    else f[owner].resolveDeparture.mockResolvedValue(false);
+    if (owner === "core") { f.core.hasWork.mockReturnValue(true); f.core.brandSnapshot.mockReturnValue({ unknown: true }); }
+    else f[owner].resolveDeparture.mockResolvedValue(KEPT);
     await f.session.openSettings("plugin:a:p");
     expect(f.session.state.currentPageId).toBe("core:appearance"); expect(f.visible.value).toBe(true);
     expect(f.pageState.load).not.toHaveBeenCalled(); expect(f.focus).not.toHaveBeenCalled();
@@ -434,8 +435,8 @@ describe("Settings page and close orchestration", () => {
   it("orders page departure as inventory, current draft, permission recovery, then branding", async () => {
     const f = fixture(); await f.session.managePlugin("a");
     const order = [];
-    f.inventory.resolveDeparture.mockImplementation(async () => { order.push("inventory"); return true; });
-    f.pageState.resolveDeparture.mockImplementation(async () => { order.push("page"); return true; });
+    f.inventory.resolveDeparture.mockImplementation(async () => { order.push("inventory"); return PROCEED; });
+    f.pageState.resolveDeparture.mockImplementation(async () => { order.push("page"); return PROCEED; });
     f.permissionRecords.a.draft = {}; f.permissions.retry.mockImplementation(async () => { order.push("permission"); return true; });
     f.core.hasWork.mockReturnValue(true); f.core.discardBrand.mockImplementation(() => { order.push("brand"); return true; });
     const selecting = f.session.selectPage("core:appearance"); await flushPromises();
@@ -447,17 +448,17 @@ describe("Settings page and close orchestration", () => {
   });
   it("close resolves every retained page before hiding", async () => {
     const f = fixture(); f.visible.value = true; f.records[pluginPage.id] = {};
-    f.inventory.resolveDeparture.mockResolvedValue(false); await f.session.requestClose();
+    f.inventory.resolveDeparture.mockResolvedValue(KEPT); await f.session.requestClose();
     expect(f.visible.value).toBe(true);
-    f.inventory.resolveDeparture.mockResolvedValue(true); await f.session.requestClose();
+    f.inventory.resolveDeparture.mockResolvedValue(PROCEED); await f.session.requestClose();
     expect(f.pageState.resolveDeparture).toHaveBeenCalledWith([pluginPage.id], "closing Settings");
     expect(f.visible.value).toBe(false); expect(f.core.stopCapture).toHaveBeenCalledOnce();
   });
   it("reload resolves only the current draft and does not reload a cancelled decision", async () => {
     const f = fixture(); await f.session.selectPage(pluginPage.id); f.pageState.load.mockClear();
-    f.pageState.resolveDeparture.mockResolvedValue(false); await f.session.reloadCurrentPage();
+    f.pageState.resolveDeparture.mockResolvedValue(KEPT); await f.session.reloadCurrentPage();
     expect(f.pageState.load).not.toHaveBeenCalled();
-    f.pageState.resolveDeparture.mockResolvedValue(true); await f.session.reloadCurrentPage();
+    f.pageState.resolveDeparture.mockResolvedValue(PROCEED); await f.session.reloadCurrentPage();
     expect(f.pageState.resolveDeparture).toHaveBeenLastCalledWith([pluginPage.id], "reloading");
     expect(f.pageState.load).toHaveBeenCalledWith(pluginPage.id);
   });
@@ -466,7 +467,7 @@ describe("Settings page and close orchestration", () => {
     const prepare = f.factories.createInventory.mock.calls[0][0].prepareDisable;
     expect(await prepare("a")).toBe(true);
     expect(f.pageState.resolveDeparture).toHaveBeenCalledWith([pluginPage.id], "disabling plugin");
-    f.pageState.resolveDeparture.mockResolvedValue(false); f.permissions.snapshot.mockClear();
+    f.pageState.resolveDeparture.mockResolvedValue(KEPT); f.permissions.snapshot.mockClear();
     expect(await prepare("a")).toBe(false); expect(f.permissions.snapshot).not.toHaveBeenCalled();
   });
   it("forwards enablement and inverse auto-enable against the current policy", async () => {
@@ -501,8 +502,8 @@ describe("aggregated session participant and departure decisions", () => {
   it.each(["save", "discard"])("applies one confirmed %s decision in controller order without asking again", async decision => {
     const f = fixture(), order = [];
     f.records[pluginPage.id] = { dirty: true }; f.permissionRecords.a.draft = {}; f.core.hasWork.mockReturnValue(true);
-    f.inventory.resolveDeparture.mockImplementation(async (...args) => { order.push(["inventory", ...args]); return true; });
-    f.pageState.resolveDeparture.mockImplementation(async (...args) => { order.push(["page", ...args]); return true; });
+    f.inventory.resolveDeparture.mockImplementation(async (...args) => { order.push(["inventory", ...args]); return PROCEED; });
+    f.pageState.resolveDeparture.mockImplementation(async (...args) => { order.push(["page", ...args]); return PROCEED; });
     f.permissions.retry.mockImplementation(async id => { order.push(["permission", id]); return true; });
     f.permissions.discard.mockImplementation(id => { order.push(["permission", id]); return true; });
     f.core.saveBrand.mockImplementation(async () => { order.push(["brand"]); f.core.hasWork.mockReturnValue(false); return true; });

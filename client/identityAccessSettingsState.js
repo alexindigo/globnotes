@@ -2,9 +2,11 @@
 import { computed, reactive, readonly, ref, shallowReactive, shallowRef } from "vue";
 import { createUuid } from "../shared/uuid.ts";
 import { createOperationOwner } from "./operationOwner.js";
+import { blocked, canLeave, KEPT, PROCEED } from "./settingsDeparture.js";
 import { getStoredToken } from "./tokenStorage.js";
 import { getIdentityAccess, putIdentityAccess, getIdentityAccessOutcome, postIdentityAccount, getIdentityAccountOutcome } from "./api.js";
 
+export const accessPage = Object.freeze({ id: "core:access", label: "Access" });
 export const accessLevels = Object.freeze([
   { value: "admin", label: "Admin" }, { value: "edit", label: "Edit" },
   { value: "view", label: "View" }, { value: "none", label: "No access" },
@@ -254,7 +256,7 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
     const proposed = snapshot({ ...payload(), additions });
     return preflight(before, authorize, async (own, retainWire) => {
       const payload = Object.freeze({ ...proposed, revision: before.revision, signature: before.signature, updateId: createUuid() });
-      const attempt = shallowReactive({ payload, unknown: false, receipt: null });
+      const attempt = shallowReactive({ payload, unknown: false, answered: false, receipt: null });
       fields.error = ""; submission.value = attempt;
       const work = start(live, "write", { payload }, "retained");
       const wire = trackWire(work, async (result, error) => {
@@ -314,6 +316,7 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
           if (attempt.receipt?.capabilities?.canManageVault) await refresh();
           return !!attempt.receipt;
         }
+        attempt.answered = true;
         fields.error = "The submitted access change could not be confirmed. Your choices are retained; do not repeat it automatically.";
         return false;
       } finally { releaseReview(work); }
@@ -321,24 +324,39 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
     finally { if (aclReview.value === own) aclReview.value = null; }
   }
   async function discard() {
-    if (disposed.value || inFlight.value || pending.value || reviewing.value || creation.value) return false;
-    fields.needsReview = false; submission.value = null; fields.error = "";
+    if (disposed.value || departureBlocker() === "busy") return false;
+    fields.needsReview = false; submission.value = null; creation.value = null; fields.error = "";
     changes.clear();
     fields.dialog = null; fields.login = ""; fields.temporaryPassword = ""; confirmation = null; fields.confirmation = null;
-    if (!current() || !canManage()) return true;
-    return !!await load();
+    // The choices are gone either way; a failed read is this page's own error.
+    if (current() && canManage()) await load();
+    return true;
+  }
+  /** Who has access must not stay unclear: an unknown write holds the page until
+   * the server has answered a check. After that answer Discard is offered. */
+  function departureBlocker() {
+    if (inFlight.value || pending.value || reviewing.value || provisioning.value || creation.value?.running) return "busy";
+    return unknown.value && !submission.value.answered || provisioningUnknown.value ? "unconfirmed" : null;
   }
   async function resolveDeparture(reason, decision) {
     if (aclAction.value) await aclAction.value.observation;
-    if (fields.confirmation || pending.value || reviewing.value || provisioning.value) return false;
-    if (!dirty.value && !unknown.value && !provisioningUnknown.value) return true;
+    const unresolved = () => dirty.value || unknown.value || provisioningUnknown.value;
+    const waiting = departureBlocker();
+    if (waiting === "busy") return blocked("busy", accessPage);
+    if (fields.confirmation) return KEPT;
+    if (!unresolved()) return PROCEED;
+    if (waiting && decision === undefined) return blocked(waiting, accessPage);
     const choice = decision ?? await confirmDeparture({ reason, pages: [{ page: { label: "Access" }, uncertain: unknown.value || provisioningUnknown.value, canSave: state.canSave }], canSave: state.canSave });
-    if (choice === "save") { await requestCommit({ alreadyResolved: decision !== undefined }); return !fields.confirmation && !dirty.value && !unknown.value && !pending.value && !creation.value; }
-    if (choice === "discard") return await discard();
-    return false;
+    if (choice === "save") {
+      await requestCommit({ alreadyResolved: decision !== undefined });
+      if (fields.confirmation) return KEPT;
+      return unresolved() || departureBlocker() ? blocked(departureBlocker() ?? "failed", accessPage) : PROCEED;
+    }
+    if (choice === "discard") return await discard() ? PROCEED : blocked("busy", accessPage);
+    return KEPT;
   }
   async function openDialog(kind) {
-    if (!mutable.value || fields.dialog || !["existing", "create"].includes(kind) || !await resolveDeparture("adding an account") || !mutable.value) return false;
+    if (!mutable.value || fields.dialog || !["existing", "create"].includes(kind) || !canLeave(await resolveDeparture("adding an account")) || !mutable.value) return false;
     fields.dialog = kind; fields.login = ""; fields.temporaryPassword = ""; fields.level = "edit"; fields.error = ""; return true;
   }
   const ownsCreation = attempt => !disposed.value && creation.value === attempt;
@@ -370,10 +388,11 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
     const payload = Object.freeze({ login: fields.login, temporaryPassword: fields.temporaryPassword, level: fields.level,
       revision: fields.view.revision, signature: fields.view.signature, operationId: createUuid() });
     const attempt = shallowReactive({ operationId: payload.operationId, login: payload.login, level: payload.level,
-      unknown: false, checking: false, committed: false });
+      unknown: false, checking: false, committed: false, running: true });
     fields.error = ""; creation.value = attempt;
     const work = start(live, "create", { payload }, "retained");
     const wire = trackWire(work, async (result, error) => {
+      attempt.running = false;
       if (!ownsCreation(attempt)) return;
       if (!error) live.complete(work.operation, { kind: "create", attempt, result });
       if (attempt.committed) await refresh();
@@ -414,7 +433,7 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
     } catch { if (original() && ownsCreation(attempt)) fields.error = "Connection lost. Please try checking this account creation again."; return attempt.committed; }
     finally { attempt.checking = false; releaseReview(work); }
   }
-  return { state, get presentation() { return presentation.value; }, load: options => load(options), requestCommit, confirmChange, review, discard, resolveDeparture, setLevel, setEverybody, remove, setField, openDialog, submitDialog, reviewCreation,
+  return { state, get presentation() { return presentation.value; }, load: options => load(options), requestCommit, confirmChange, review, discard, resolveDeparture, departureBlocker, setLevel, setEverybody, remove, setField, openDialog, submitDialog, reviewCreation,
     get loadedEpoch() { return fields.view ? loadedEpoch : null; },
     retainedWork: () => dirty.value || pending.value || !!submission.value || fields.needsReview || !!creation.value || !!fields.confirmation || !!fields.dialog,
     cancelConfirmation() { if (!busy.value) { confirmation = null; fields.confirmation = null; } },

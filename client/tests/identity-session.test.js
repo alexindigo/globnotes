@@ -28,6 +28,7 @@ import { reauthenticationRequest, requestReauthentication } from "../reauthentic
 import * as pluginRuntime from "../pluginRuntime.js";
 import { createIdentityNoteController } from "../noteController.js";
 import { fixtureRegistry, identityFixtureIO, instanceProjection } from "./helpers/account-projection.js";
+import { PROCEED } from "../settingsDeparture.js";
 
 const cleanups = [];
 afterEach(async () => {
@@ -1126,7 +1127,7 @@ it("pending Settings writes settle independently without giving Bob the old ackn
     const state = settings.snapshot(page.id);
     expect([state.committed, state.drafts, state.dirty]).toEqual([{ text: "bob base" }, {}, false]);
     expect(writes).toEqual([{ identity: "alice", values: { text: "A" }, revision: 1 }]);
-    expect(await settings.resolveDeparture([page.id], "logout")).toBe(true);
+    expect(await settings.resolveDeparture([page.id], "logout")).toEqual(PROCEED);
     identity = "alice";
     expect(settings.snapshot(page.id).committed).toEqual({});
     expect(settings.snapshot(page.id).drafts).toEqual({});

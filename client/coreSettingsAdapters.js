@@ -30,7 +30,7 @@ function createBrandingDraft({ getBrand, applyBrand, writable, readable, writeBr
   const state = reactive({ loaded: false, committed: {}, name: "", accent: "#38bdf8", accentTouched: false, accentCleared: false,
     picked: { logo: null, icon: null }, urls: { logo: null, icon: null }, remove: { logo: false, icon: false }, versions: { name: 0, accent: 0, logo: 0, icon: 0 },
     pending: false, inFlight: false, reviewing: false, submission: null, outcome: null, error: "", reload: 0 });
-  let disposed = false, wire = null;
+  let disposed = false, wire = null, checking = null;
   const origin = key => getBrand()?.fields?.[key] ?? state.committed.fields?.[key];
   const canEdit = key => writable() && !origin(key)?.readonly;
   const blockedEdits = () => !canEdit('name') && state.name !== (state.committed.name ?? '') || !canEdit('accent') && (state.accentTouched || state.accentCleared);
@@ -133,9 +133,13 @@ function createBrandingDraft({ getBrand, applyBrand, writable, readable, writeBr
       return false;
     } finally { if (!disposed) { state.pending = false; finished(); } }
   }
-  async function reviewBrand() {
+  function reviewBrand() {
     const current = capture();
-    if (!current() || !readable() || busy()) return false;
+    if (!current() || !readable() || busy()) return Promise.resolve(false);
+    const check = reviewCurrent(current).finally(() => { if (checking === check) checking = null; });
+    return checking = check;
+  }
+  async function reviewCurrent(current) {
     const outcome = state.outcome, submitted = outcome?.submitted;
     const receipt = outcome?.kind === "committed", uncertain = outcome?.kind === "unknown" ? outcome : null;
     const observed = { ...state.versions };
@@ -170,7 +174,11 @@ function createBrandingDraft({ getBrand, applyBrand, writable, readable, writeBr
     } catch (error) { if (current() && readable()) state.error = error.message; return false; }
     finally { if (!disposed) state.reviewing = false; }
   }
-  async function settle() { if (state.inFlight) { try { await observe(wire); } catch {} } return !busy() && !unknown(); }
+  async function settle() {
+    if (state.inFlight) { try { await observe(wire); } catch {} }
+    await checking; // a check of its own, or the read that follows a receipt
+    return !busy() && !unknown();
+  }
   function discardBrand() {
     if (!canDiscard()) return false;
     if (state.outcome?.kind === "committed") {

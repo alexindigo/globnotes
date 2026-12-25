@@ -3,6 +3,7 @@ import { describe, it, expect, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { createSettingsPageState } from "../settingsPageState.js";
 import SettingsField from "../components/SettingsField.vue";
+import { PROCEED } from "../settingsDeparture.js";
 
 describe("backup settings", () => {
   it("retires a source-conflicted unknown submission while retaining a draft for explicit discard", async () => {
@@ -15,7 +16,7 @@ describe("backup settings", () => {
     await Promise.resolve(); sourceKey = "replacement";
     expect(await state.retry(page.id)).toBe(false);
     expect(state.snapshot(page.id).drafts.basePath).toBe("retained");
-    expect(await state.resolveDeparture([page.id], "close")).toBe(true);
+    expect(await state.resolveDeparture([page.id], "close")).toEqual(PROCEED);
     expect(confirm).toHaveBeenCalledOnce(); expect(write).toHaveBeenCalledOnce();
     state.dispose();
   });
