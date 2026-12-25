@@ -14,8 +14,17 @@ import {
   cm6LayerKeymap,
   editorBoundKeys,
   milkdownLayerKeymap,
+  SESSION_ACTIONS,
 } from "../keybindings/editor-keymap.js";
-import { setLayer } from "../keybindings/store.js";
+import { ACTIONS } from "../keybindings/layers.js";
+import { sourceActionMap } from "../sourceEditorActions.js";
+import { wysiwygCommandMap } from "../wysiwygEditorActions.js";
+import {
+  removeCustomBinding,
+  setCustomBinding,
+  setLayer,
+} from "../keybindings/store.js";
+import { registerPluginCommand } from "../commands.js";
 
 const views = [];
 afterEach(() => { for (const view of views.splice(0)) view.destroy(); });
@@ -131,6 +140,68 @@ describe("editor keymap latent conflicts", () => {
     expect(vsKeys.map((k) => `${k.name}=${k.action}`)).toContain(
       "Ctrl-i=editor:toggle-italic",
     );
+  });
+
+  it("the rich editor leaves the find key to the browser and keeps its own keys", () => {
+    setLayer("obsidian");
+    const { handleKeyDown } = milkdownLayerKeymap().props;
+    const view = { state: {}, dispatch() {} };
+    const claims = (key, options = {}) =>
+      handleKeyDown(
+        view,
+        new KeyboardEvent("keydown", { key, ctrlKey: true, ...options }),
+      );
+    expect(claims("f")).toBe(false);
+    expect({
+      save: claims("s"),
+      bold: claims("b"),
+      heading: claims("1", { altKey: true }),
+      appLevel: claims("o"),
+    }).toEqual({ save: true, bold: true, heading: true, appLevel: true });
+  });
+
+  it("mounted editors give a key up when a plugin command takes it", () => {
+    setLayer("custom");
+    const id = "plugin:sample:stamp";
+    setCustomBinding(id, { mac: "Cmd+B", other: "Ctrl+B" });
+    const events = [];
+    const unsubscribe = subscribe(TOPICS.EDITOR_TOGGLE_BOLD, () =>
+      events.push("bold"));
+    const source = makeView("one two");
+    const { handleKeyDown } = milkdownLayerKeymap().props;
+    const pressBoth = () => {
+      keydown(source, "b", { ctrlKey: true });
+      return handleKeyDown(
+        { state: {}, dispatch() {} },
+        new KeyboardEvent("keydown", { key: "b", ctrlKey: true }),
+      );
+    };
+    let release;
+    try {
+      expect([pressBoth(), events.splice(0)]).toEqual([true, ["bold", "bold"]]);
+      // Plugins can arrive after the editor is open.
+      release = registerPluginCommand(
+        "sample",
+        { id: "stamp", label: "Stamp", target: "browser" },
+        () => {},
+      );
+      expect([pressBoth(), events.splice(0)]).toEqual([false, []]);
+    } finally {
+      release?.();
+      unsubscribe();
+      removeCustomBinding(id);
+      setLayer("obsidian");
+    }
+  });
+
+  it("each editor action is done by the page or by the editors, and only find is missing in the rich one", () => {
+    const editorActions = Object.keys(ACTIONS).filter((action) =>
+      ACTIONS[action].binding === "editor" && !SESSION_ACTIONS.has(action)
+    );
+    expect(editorActions.filter((action) => !(action in sourceActionMap)))
+      .toEqual([]);
+    expect(editorActions.filter((action) => !(action in wysiwygCommandMap)))
+      .toEqual([TOPICS.EDITOR_FIND]);
   });
 
   it("Milkdown's installed layer action wins over a conflicting default without editing the document", async () => {

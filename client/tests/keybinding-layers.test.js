@@ -77,6 +77,19 @@ describe("keybinding layer matrix", () => {
     }
   });
 
+  it("all layers toggle bold and italic with Mod+B and Mod+I", () => {
+    for (const { id, bindings } of Object.values(LAYERS)) {
+      expect(bindings[TOPICS.EDITOR_TOGGLE_BOLD], `${id} bold`).toEqual({
+        mac: "Cmd+B",
+        other: "Ctrl+B",
+      });
+      expect(bindings[TOPICS.EDITOR_TOGGLE_ITALIC], `${id} italic`).toEqual({
+        mac: "Cmd+I",
+        other: "Ctrl+I",
+      });
+    }
+  });
+
   it("descriptions resolve the Mod token per platform", () => {
     // Module-load resolution: jsdom reports a non-mac platform, so the
     // prose reads Ctrl (mac builds interpolate Cmd).

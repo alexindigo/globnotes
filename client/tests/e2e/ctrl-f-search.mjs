@@ -67,6 +67,13 @@ try {
       windowsVirtualKeyCode: 70,
     });
   }
+  // Presses Ctrl+F and tells whether the page kept it from the browser.
+  async function ctrlFPrevented() {
+    await page.evaluate(`window.__findPrevented = null`);
+    await ctrlF();
+    await page.poll(`window.__findPrevented !== null`);
+    return await page.evaluate(`window.__findPrevented`);
+  }
   const panelOpen =
     `document.querySelector(".cm-panel.cm-search") !== null`;
 
@@ -75,12 +82,16 @@ try {
   const viewerStarted = performance.now();
   await page.poll(`document.querySelector(".rendered-markdown") !== null`);
   initialViewerMs = performance.now() - viewerStarted;
+  // On the window, so it runs after the editors' and the page's own handlers.
+  await page.evaluate(`window.addEventListener("keydown", (event) => {
+    if (event.key === "f") window.__findPrevented = event.defaultPrevented;
+  })`);
   await Deno.writeTextFile(`${artifacts}/initial-viewer.json`, JSON.stringify({ initialViewerMs, observations, requests: [...requests.values()] }, null, 2));
   await page.clickText("Edit");
   await page.poll(`document.querySelector(".cm-host") !== null`);
   // Focus the editor so its keymap sees the key.
   await page.evaluate(`document.querySelector(".cm-content").focus()`);
-  await ctrlF();
+  check("source mode takes Ctrl+F from the browser", await ctrlFPrevented());
   await page.poll(panelOpen);
   check("Ctrl+F opens the find panel in source mode", true);
 
@@ -143,7 +154,7 @@ try {
   await page.clickText("WYSIWYG");
   await page.poll(`document.querySelector(".ProseMirror") !== null`);
   await page.evaluate(`document.querySelector(".ProseMirror").focus()`);
-  await ctrlF();
+  check("WYSIWYG leaves Ctrl+F to the browser", !await ctrlFPrevented());
   await page.waitForTimeout(400);
   const noPanelWysiwyg = await page.evaluate(
     `document.querySelector(".cm-panel.cm-search") === null`,
@@ -153,7 +164,7 @@ try {
   // -- Preview: no CM panel --------------------------------------------------
   await page.clickText("Preview");
   await page.poll(`document.querySelector(".preview-buffer") !== null`);
-  await ctrlF();
+  check("preview leaves Ctrl+F to the browser", !await ctrlFPrevented());
   await page.waitForTimeout(400);
   const noPanelPreview = await page.evaluate(
     `document.querySelector(".cm-panel.cm-search") === null`,

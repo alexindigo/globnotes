@@ -40,6 +40,10 @@ const CROSS_LAYER = {
   // document, not the viewport DOM). binding:"editor" via ACTIONS — never
   // "app": native browser find stays correct in the other modes.
   [TOPICS.EDITOR_FIND]: mod("F"),
+  // The same in every app the layers follow. The rich editor has them built
+  // in; the source editor only gets them from here.
+  [TOPICS.EDITOR_TOGGLE_BOLD]: mod("B"),
+  [TOPICS.EDITOR_TOGGLE_ITALIC]: mod("I"),
 };
 
 export const LAYERS = {
@@ -128,8 +132,6 @@ export const LAYERS = {
       [TOPICS.EDITOR_SAVE]: { ...mod("S"), alias: mod("Enter") },
       [TOPICS.APP_OPEN_SWITCHER]: mod("P"),
       [TOPICS.APP_OPEN_PALETTE]: mod("Shift+P"),
-      [TOPICS.EDITOR_TOGGLE_BOLD]: mod("B"),
-      [TOPICS.EDITOR_TOGGLE_ITALIC]: mod("I"),
       [TOPICS.EDITOR_TOGGLE_STRIKETHROUGH]: same("Alt+S"),
       [TOPICS.EDITOR_CHECKLIST_TOGGLE]: same("Alt+C"),
     },

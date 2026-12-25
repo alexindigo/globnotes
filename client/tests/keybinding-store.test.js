@@ -77,6 +77,65 @@ describe("keybinding store", () => {
     );
   });
 
+  it("a key chosen in Custom is taken from the base binding that had it", async () => {
+    const store = await freshStore();
+    store.setLayer("custom");
+    store.setCustomBinding(TOPICS.EDITOR_CHECKLIST_TOGGLE, {
+      mac: "Cmd+B",
+      other: "Ctrl+B",
+    });
+    store.setCustomBinding(TOPICS.EDITOR_BLOCKQUOTE, {
+      mac: "Cmd+Enter",
+      other: "Ctrl+Enter",
+    });
+    const { [TOPICS.EDITOR_TOGGLE_BOLD]: _bold, ...rest } =
+      LAYERS.obsidian.bindings;
+    expect(store.effectiveBindings()).toEqual({
+      ...rest,
+      // Save had Ctrl+Enter only as its second key, and keeps the first.
+      [TOPICS.EDITOR_SAVE]: { mac: "Cmd+S", other: "Ctrl+S" },
+      [TOPICS.EDITOR_CHECKLIST_TOGGLE]: { mac: "Cmd+B", other: "Ctrl+B" },
+      [TOPICS.EDITOR_BLOCKQUOTE]: { mac: "Cmd+Enter", other: "Ctrl+Enter" },
+    });
+    // An action that loses its first key keeps the second.
+    store.setCustomBinding(TOPICS.EDITOR_BLOCKQUOTE, {
+      mac: "Cmd+S",
+      other: "Ctrl+S",
+    });
+    expect(store.effectiveBindings()[TOPICS.EDITOR_SAVE]).toEqual({
+      mac: "Cmd+Enter",
+      other: "Ctrl+Enter",
+    });
+    // Giving the key back restores the base binding.
+    store.removeCustomBinding(TOPICS.EDITOR_CHECKLIST_TOGGLE);
+    expect(store.effectiveBindings()[TOPICS.EDITOR_TOGGLE_BOLD]).toEqual(
+      LAYERS.obsidian.bindings[TOPICS.EDITOR_TOGGLE_BOLD],
+    );
+  });
+
+  it("a plugin command takes its key only while the plugin is there", async () => {
+    const store = await freshStore();
+    const { registerPluginCommand } = await import("../commands.js");
+    store.setLayer("custom");
+    const id = "plugin:sample:stamp";
+    const key = { mac: "Cmd+B", other: "Ctrl+B" };
+    store.setCustomBinding(id, key);
+    const bold = LAYERS.obsidian.bindings[TOPICS.EDITOR_TOGGLE_BOLD];
+    const both = () => {
+      const bindings = store.effectiveBindings();
+      return [bindings[id], bindings[TOPICS.EDITOR_TOGGLE_BOLD]];
+    };
+    expect(both()).toEqual([key, bold]);
+    const release = registerPluginCommand(
+      "sample",
+      { id: "stamp", label: "Stamp", target: "browser" },
+      () => {},
+    );
+    expect(both()).toEqual([key, undefined]);
+    release();
+    expect(both()).toEqual([key, bold]);
+  });
+
   it("custom overrides persist under globnotes-keybindings-custom", async () => {
     const store = await freshStore();
     store.setLayer("custom");
