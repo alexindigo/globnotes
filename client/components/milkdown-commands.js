@@ -23,6 +23,8 @@ import {
 } from "@milkdown/preset-commonmark";
 import { toggleStrikethroughCommand } from "@milkdown/preset-gfm";
 
+import { toggleChecklist } from "./milkdown-checklist.js";
+
 /** Name → { call } where call(ctx) dispatches the ProseMirror command. */
 const commands = {
   bold: (ctx) => ctx.get(commandsCtx).call(toggleStrongCommand.key),
@@ -42,31 +44,11 @@ const commands = {
   listOutdent: (ctx) => ctx.get(commandsCtx).call(liftListItemCommand.key),
   undo: (ctx) => ctx.get(commandsCtx).call(undoCommand.key),
   redo: (ctx) => ctx.get(commandsCtx).call(redoCommand.key),
-  checklist: toggleTaskListItem,
+  checklist: (ctx) => {
+    const view = ctx.get(editorViewCtx);
+    toggleChecklist(view.state, view.dispatch);
+  },
 };
-
-/** Toggle the checklist state at the selection: a task item flips its
- * checkbox, a plain list item becomes an unchecked task item. */
-function toggleTaskListItem(ctx) {
-  const view = ctx.get(editorViewCtx);
-  const { state, dispatch } = view;
-  const { $from } = state.selection;
-  for (let d = $from.depth; d > 0; d--) {
-    const node = $from.node(d);
-    if (node.type.name === "list_item" && "checked" in node.attrs) {
-      const checked = node.attrs.checked === null
-        ? false
-        : !node.attrs.checked;
-      dispatch(
-        state.tr.setNodeMarkup($from.before(d), null, {
-          ...node.attrs,
-          checked,
-        }),
-      );
-      return;
-    }
-  }
-}
 
 /** Dispatch a named command. `h1`..`h6` wrap into a heading of that
  * level. Returns false when the editor isn't ready. Refocuses the editor

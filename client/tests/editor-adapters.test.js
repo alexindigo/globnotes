@@ -62,13 +62,8 @@ describe("WYSIWYG plain-module topic adapters", () => {
     callCommand(target, wysiwygCommandMap[TOPICS[`EDITOR_HEADING_${level}`]]);
     expect(target.commands.call).toHaveBeenCalledExactlyOnceWith(commonmark.wrapInHeadingCommand.key, { level });
   });
-  it("checklist dispatches the list item's checkbox toggle", () => {
-    const target = editor(), transaction = { setNodeMarkup: vi.fn().mockReturnThis() };
-    target.view.state = { tr: transaction, selection: { $from: { depth: 1, node: () => ({ type: { name: "list_item" }, attrs: { checked: false } }), before: () => 7 } } };
-    target.view.dispatch = vi.fn();
-    callCommand(target, wysiwygCommandMap[TOPICS.EDITOR_CHECKLIST_TOGGLE]);
-    expect(transaction.setNodeMarkup).toHaveBeenCalledExactlyOnceWith(7, null, { checked: true });
-    expect(target.view.dispatch).toHaveBeenCalledWith(transaction);
+  // The checklist command is covered in milkdown-checklist.test.js.
+  it("inserting a link belongs to the toolbar, not the inner editor", () => {
     expect(wysiwygCommandMap[TOPICS.EDITOR_INSERT_LINK]).toBeUndefined();
     expect(wysiwygToolbarActionMap).toEqual({ [TOPICS.EDITOR_INSERT_LINK]: "openLinkPopover" });
   });
