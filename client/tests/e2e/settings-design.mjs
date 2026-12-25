@@ -8,7 +8,7 @@ import { settleSettingsInventory } from "./settings-inventory-native.mjs";
 import { showSidebar } from './sidebar-navigation-native.mjs';
 import { done, pending, waitUntil } from "../../../tests/helpers/wait.ts";
 import { formatVersion } from "../../../shared/version.ts";
-import { assertSettingsHeaderRuleEdge, assertSettingsActionHierarchy, assertSettingRowAlignment, assertSettingRowErrors, assertSettingsVisualLanes } from "./settings-frame-native.mjs";
+import { assertSettingsHeaderRuleEdge, assertSettingsActionHierarchy, assertSettingRowAlignment, assertSettingRowErrors, assertSettingsVisualLanes, assertPluginRows } from "./settings-frame-native.mjs";
 import { exerciseAppearanceDesign } from "./settings-appearance-native.mjs";
 import { exerciseSettingsSurfaces } from './settings-surfaces-native.mjs';
 import { exercisePrimitiveOwnership, assertSettingsActionZones } from './settings-primitives-native.mjs';
@@ -298,6 +298,18 @@ try {
   await record("inventory-200-text", { textSize, rows: enlargedRows });
   await inspect("document.documentElement.style.removeProperty('font-size');true");
   await session.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  const rowCases = [], expander = `${item(multi.id)} button[aria-expanded]`;
+  for (const viewport of [{ width: 360, height: 640 }, { width: 390, height: 640 }, { width: 640, height: 900 }, { width: 768, height: 900 }, { width: 1280, height: 900 }]) {
+    await session.send("Emulation.setDeviceMetricsOverride", { ...viewport, deviceScaleFactor: 1, mobile: false });
+    await nav("Plugins");
+    for (const expanded of [false, true]) {
+      if (expanded) { await session.click(expander); await session.poll(`document.querySelector(${JSON.stringify(expander)}).getAttribute('aria-expanded')==='true'`); }
+      await settled();
+      rowCases.push({ viewport, expanded, rows: await assertPluginRows(session, { actionBelow: viewport.width < 1280 }) });
+    }
+    await session.click(expander); await session.poll(`document.querySelector(${JSON.stringify(expander)}).getAttribute('aria-expanded')==='false'`);
+  }
+  await record("plugin-row-lines", { cases: rowCases });
   // Actual manifest/catalog replacement while an invalid raw field is retained.
   await nav("Plugins"); await launch(multi.id, "one"); await replace("#settings-field-limit", "");
   await manifest({ ...multi, settings: [declaration("new", "Refreshed declaration"), ...multi.settings.slice(1)] });

@@ -124,12 +124,13 @@ export async function assertSettingRowErrors(session) {
 }
 
 export async function settingsVisualLanes(session) {
-   return session.read('[role=dialog]', "(()=>{const pair=document.querySelector('[data-theme-id=system] .theme-system-pair'),previews=pair?[...pair.children].map(el=>el.getBoundingClientRect()):[];const actions=[...document.querySelectorAll('[data-plugin-inventory-id]')].flatMap(row=>{const name=row.querySelector('.plugin-row-name')?.getClientRects()[0];if(!name)return [];return [...row.querySelectorAll('.plugin-row-action-lane button .icon-label-wrap > span')].map(el=>{const r=el.getBoundingClientRect(),line=parseFloat(getComputedStyle(el).lineHeight);return {plugin:row.dataset.pluginInventoryId,label:el.textContent,oneLine:r.height<=line+.5,delta:(r.top+r.bottom-name.top-name.bottom)/2};});});return {systemSeam:previews.length===2?previews[1].left-previews[0].right:null,actions};})()");
+   return session.read('[role=dialog]', "(()=>{const pair=document.querySelector('[data-theme-id=system] .theme-system-pair'),previews=pair?[...pair.children].map(el=>el.getBoundingClientRect()):[];const actions=[...document.querySelectorAll('[data-plugin-inventory-id]')].flatMap(row=>{const name=row.querySelector('.plugin-row-name')?.getClientRects()[0];if(!name)return [];return [...row.querySelectorAll('.plugin-row-action-lane button .icon-label-wrap > span')].map(el=>{const r=el.getBoundingClientRect(),button=el.closest('button').getBoundingClientRect(),line=parseFloat(getComputedStyle(el).lineHeight);return {plugin:row.dataset.pluginInventoryId,label:el.textContent,oneLine:r.height<=line+.5,delta:(r.top+r.bottom-name.top-name.bottom)/2,below:button.top>=name.bottom-.5,indent:button.left-name.left};});});const switches=[...document.querySelectorAll('[data-plugin-inventory-id]')].map(row=>{const name=row.querySelector('.plugin-row-name').getBoundingClientRect(),control=row.querySelector('.plugin-row-toggle-lane > *').getBoundingClientRect();return {plugin:row.dataset.pluginInventoryId,delta:(control.top+control.bottom-name.top-name.bottom)/2};});return {systemSeam:previews.length===2?previews[1].left-previews[0].right:null,actions,switches};})()");
 }
 
+// Every switch shares the name's line. Open settings does too, or starts under the name.
 export async function assertSettingsVisualLanes(session) {
   const result=await settingsVisualLanes(session);
-  if(result.systemSeam!==null&&Math.abs(result.systemSeam)>.5||result.actions.some(row=>row.oneLine&&Math.abs(row.delta)>.5))throw Error(`Settings visual lanes: ${JSON.stringify(result)}`);
+  if(result.systemSeam!==null&&Math.abs(result.systemSeam)>.5||result.switches.some(row=>Math.abs(row.delta)>.5)||result.actions.some(row=>row.below?Math.abs(row.indent)>.5:row.oneLine&&Math.abs(row.delta)>.5))throw Error(`Settings visual lanes: ${JSON.stringify(result)}`);
   return result;
 }
 
@@ -140,4 +141,51 @@ export async function assertSettingsTypography(session) {
   })()`);
   if(mismatches.length)throw Error(`Settings typography: ${JSON.stringify(mismatches)}`);
   return mismatches;
+}
+
+// Measure each plugin row's text by its glyph ranges: clipped text keeps its natural width.
+export async function pluginRowGeometry(session) {
+  return session.read('[data-plugin-inventory-id] .plugin-row-name', `(()=>{
+    const box=el=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width};};
+    const text=el=>{const range=document.createRange();range.selectNodeContents(el);return box(range);};
+    const optional=(el,measure)=>el?measure(el):null;
+    return [...document.querySelectorAll('[data-plugin-inventory-id]')].map(row=>{
+      const label=row.querySelector('.setting-row-label'),name=label.querySelector('.plugin-row-name'),browser=label.querySelector('.plugin-row-browser');
+      return {id:row.dataset.pluginInventoryId,row:box(row),lane:box(label),name:box(name),nameText:text(name),
+        browser:optional(browser,text),browserGap:optional(browser,el=>parseFloat(getComputedStyle(el).marginInlineStart)+(parseFloat(getComputedStyle(el.parentElement).columnGap)||0)),
+        action:optional(row.querySelector('.plugin-row-action-lane button'),box),toggle:box(row.querySelector('.plugin-row-toggle-lane > *')),
+        clips:[...row.querySelectorAll('.setting-row-label *')].filter(el=>el.querySelector('button')&&getComputedStyle(el).overflow!=='visible').map(el=>el.className)};
+    });
+  })()`);
+}
+
+const middle = box => (box.top+box.bottom)/2;
+const crosses = (a, b) => Math.min(a.right,b.right)-Math.max(a.left,b.left) > .5 && Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top) > .5;
+
+// The name and switch share the first line. Open settings and the browser label
+// join it when there is room and otherwise start under the name.
+export function pluginRowDefects({ row, lane, name, nameText, browser, browserGap, action, toggle, clips }, { actionBelow }) {
+  const defects = [], end = action && !actionBelow ? action.left : lane.right, room = end-name.left;
+  const beside = !browser || nameText.width+browserGap+browser.width <= room+.5;
+  if (name.width < Math.min(nameText.width, room)-.5) defects.push('name squeezed');
+  if (Math.abs(middle(toggle)-middle(name)) > .5) defects.push('switch off the name line');
+  if (browser) {
+    if (beside ? Math.abs(browser.left-name.right-browserGap) > .5 || Math.abs(middle(browser)-middle(name)) > .5
+      : Math.abs(browser.left-name.left) > .5 || browser.top < name.bottom-.5) defects.push('browser label misplaced');
+    if (browser.right > end+.5) defects.push('browser label cut off');
+  }
+  if (action && (actionBelow ? Math.abs(action.left-name.left) > .5 || action.top < (browser && !beside ? browser : name).bottom-.5
+    : Math.abs(middle(action)-middle(name)) > .5)) defects.push('Open settings misplaced');
+  if (clips.length) defects.push('focus ring clipped');
+  const parts = [name, browser, action, toggle].filter(Boolean);
+  if (parts.some(part => part.left < row.left-.5 || part.right > row.right+.5 || part.top < row.top-.5 || part.bottom > row.bottom+.5)) defects.push('outside row');
+  if (parts.some((part, index) => parts.slice(index+1).some(other => crosses(part, other)))) defects.push('overlap');
+  return defects;
+}
+
+export async function assertPluginRows(session, expected) {
+  const rows = await pluginRowGeometry(session);
+  const invalid = rows.map(row => ({ ...row, defects: pluginRowDefects(row, expected) })).filter(row => row.defects.length);
+  if (invalid.length || !rows.some(row => row.browser && row.action)) throw Error(`Plugin rows: ${JSON.stringify({ expected, invalid, ids: rows.map(row => row.id) })}`);
+  return rows;
 }
