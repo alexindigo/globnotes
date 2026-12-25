@@ -71,7 +71,7 @@ function wrapInChecklist(tr, $line) {
     { type: bullet_list, attrs: { spread: false } },
     { type: list_item, attrs: { spread: false, checked: false } },
   ]);
-  joinAdjacentLists(tr, start, true);
+  joinAdjacentLists(tr, start);
 }
 
 /** Move an ordered item into a bullet checklist of its own, splitting the
@@ -95,13 +95,14 @@ function orderedItemToChecklist(tr, $item) {
   const { label, listType } = list_item.create(null, item.content).attrs;
   tr.setNodeMarkup(pos, null, { ...item.attrs, label, listType, checked: false });
   tr.setNodeMarkup(pos - 1, bullet_list, { spread: list.attrs.spread });
-  joinAdjacentLists(tr, pos - 1, false);
+  joinAdjacentLists(tr, pos - 1);
 }
 
 /** Join the bullet list at `pos` with the bullet lists right before and
- * after it, which Markdown would read as one list anyway. `apart` says a
- * blank line separates them: it stays (a loose list) unless selected. */
-function joinAdjacentLists(tr, pos, apart) {
+ * after it, which Markdown would read as one list anyway. A list made from
+ * paragraphs is tight, so the one already there sets the spacing; between a
+ * tight and a loose list, loose wins. */
+function joinAdjacentLists(tr, pos) {
   const { bullet_list } = tr.doc.type.schema.nodes;
   const end = pos + tr.doc.nodeAt(pos).nodeSize;
   for (const boundary of [end, pos]) {
@@ -109,10 +110,7 @@ function joinAdjacentLists(tr, pos, apart) {
     if (nodeBefore?.type !== bullet_list || nodeAfter?.type !== bullet_list) {
       continue;
     }
-    const { from, to } = tr.selection;
-    const selected = from < boundary && boundary < to;
-    const spread = nodeBefore.attrs.spread || nodeAfter.attrs.spread ||
-      (apart && !selected);
+    const spread = nodeBefore.attrs.spread || nodeAfter.attrs.spread;
     tr.join(boundary);
     tr.setNodeMarkup(boundary - nodeBefore.nodeSize, null, {
       ...nodeBefore.attrs,

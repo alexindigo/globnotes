@@ -111,8 +111,6 @@ describe("rich editor checklist toggle matches the source editor", () => {
     ["block quote", "> milk", "milk"],
     ["first paragraph of a quote", "> milk\n>\n> one", "milk"],
     ["last paragraph of a quote", "> one\n>\n> milk", "milk"],
-    ["paragraph after a list", "- one\n- two\n\nmilk", "milk"],
-    ["paragraph before a list", "milk\n\n- one\n- two", "milk"],
     ["second paragraph of an item", "- one\n\n  milk", "milk"],
     ["quote inside an item", "- one\n\n  > milk", "milk"],
     ["paragraph after frontmatter", "---\ntitle: x\n---\n\nmilk", "milk"],
@@ -151,6 +149,30 @@ describe("rich editor checklist toggle where the document models differ", () => 
     ["a selection skips a code block", "one\n\n```\ntwo\n```\n\nthree", "one", "three", "* [ ] one\n\n```\ntwo\n```\n\n* [ ] three\n"],
   ])("%s", async (_, markdown, from, to, expected) => {
     expect((await richToggled(markdown, from, to)).markdown()).toBe(expected);
+  });
+
+  // The document has no blank lines, so the list already there sets the spacing.
+  describe.each([["paragraph", "milk"], ["heading", "## milk"]])("a %s joining a list", (_, line) => {
+    const TIGHT = "- one\n- two", LOOSE = "- one\n\n- two";
+    const TIGHT_BELOW = "- three\n- four", LOOSE_BELOW = "- three\n\n- four";
+    it.each([
+      ["above a tight list", [line, TIGHT], "* [ ] milk\n* one\n* two\n"],
+      ["above a loose list", [line, LOOSE], "* [ ] milk\n\n* one\n\n* two\n"],
+      ["below a tight list", [TIGHT, line], "* one\n* two\n* [ ] milk\n"],
+      ["below a loose list", [LOOSE, line], "* one\n\n* two\n\n* [ ] milk\n"],
+      ["between tight lists", [TIGHT, line, TIGHT_BELOW], "* one\n* two\n* [ ] milk\n* three\n* four\n"],
+      ["between loose lists", [LOOSE, line, LOOSE_BELOW], "* one\n\n* two\n\n* [ ] milk\n\n* three\n\n* four\n"],
+      ["between a tight and a loose list", [TIGHT, line, LOOSE_BELOW], "* one\n\n* two\n\n* [ ] milk\n\n* three\n\n* four\n"],
+      ["between a loose and a tight list", [LOOSE, line, TIGHT_BELOW], "* one\n\n* two\n\n* [ ] milk\n\n* three\n\n* four\n"],
+    ])("%s keeps its spacing", async (_, blocks, expected) => {
+      const editor = await richEditor(blocks.join("\n\n"));
+      const before = editor.view.state.doc;
+      selectRich(editor.view, "milk");
+      editor.toggle();
+      expect(editor.markdown()).toBe(expected);
+      editor.command("undo");
+      expect(editor.view.state.doc.toJSON()).toEqual(before.toJSON());
+    });
   });
 
   it("an empty line becomes an empty checklist item ready for text", async () => {
