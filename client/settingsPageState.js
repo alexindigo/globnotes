@@ -166,7 +166,7 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
     }));
     return { ...record, recoverySave: record.recovered && dirty(record), fieldViews, fieldGroups:settingsFieldGroups(record.page.descriptor ?? {}, values), retainedText:JSON.stringify(record.drafts, null, 2),
       blockingText:blocking?.actions?.length ? `${blocking.active===false ? 'Can block when on' : 'Can block'}: ${blocking.actions.join(', ')}. Errors or timeouts also cancel the action.` : '',
-      recovery:{visible:record.status==='conflict'||record.status==='error'||!record.available||!!record.changedDescriptor,label:record.uncertain?'Check current status':'Retry'},
+      recovery:{visible:record.status==='conflict'||record.status==='error'||!record.available||!!record.changedDescriptor,checking:reviews.has(record.key),label:reviews.has(record.key)?'Checking...':record.uncertain?'Check current status':'Retry'},
       canRetry:writable && retryAdmissible(record),
       values, committed: record.values, dirty: dirty(record), pending: requests.has(record.key) || pendingWrite(record) || loads.has(record.key) || reviews.has(record.key), canSave: writable && record.available && record.loaded && !blockingLoad(record) && !reviews.has(record.key) && !record.changedDescriptor && record.status !== "conflict" && !Object.keys(record.errors).length && !hasPinnedDraft(record) };
   }

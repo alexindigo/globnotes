@@ -1162,7 +1162,7 @@ it.each([false, true])("a retired Settings failure requires read-back after two 
       return [committed, drafts, message, recovery];
     };
     const retained = { text: "submitted", other: "newer typing" };
-    const recovery = { visible: true, label: "Check current status" };
+    const recovery = { visible: true, checking: false, label: "Check current status" };
     expect(snapshot()).toEqual([initial.values, retained, "Lost write response", recovery]);
     if (intervening) remote = changed;
     generation.value = "renewed again";

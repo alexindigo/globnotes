@@ -47,6 +47,7 @@ const TITLES = {
   reloading: "This page can't be reloaded yet",
   "collapsing plugin permissions": "These permissions can't be closed yet",
 };
+const ACTIONS = { check: "Check again", page: "Go to page" };
 const EDITS = {
   kept: label => ` Your edits to ${label} are kept.`,
   lost: label => ` Your edits to ${label} could not be kept.`,
@@ -70,7 +71,8 @@ export function departureNotice(outcome, reason, currentPageId) {
   const elsewhere = !!outcome.page && outcome.page.id !== currentPageId;
   const action = ["unconfirmed", "busy"].includes(outcome.reason) ? "check"
     : outcome.reason === "failed" && elsewhere ? "page" : null;
-  return { title: TITLES[reason] ?? "This can't be left yet", message: noticeMessage(outcome, elsewhere), action };
+  return { title: TITLES[reason] ?? "This can't be left yet", message: noticeMessage(outcome, elsewhere),
+    action, actionLabel: ACTIONS[action] ?? "" };
 }
 
 /** Owns the notice about the latest blocked departure. */
@@ -104,8 +106,12 @@ export function createSettingsDepartures({ currentPageId, showPage }) {
     dismiss();
     return page ? showPage(page) : false;
   }
-  const notice = computed(() => shown.value && {
-    ...departureNotice(shown.value.outcome, shown.value.departure.reason, currentPageId()), checking: checking.value,
+  const notice = computed(() => {
+    if (!shown.value) return null;
+    const { outcome, departure } = shown.value;
+    const view = departureNotice(outcome, departure.reason, currentPageId());
+    return checking.value ? { ...view, checking: true, actionLabel: "Checking..." } : { ...view, checking: false };
   });
-  return { notice, leave, stay: dismiss, checkAgain, goToPage };
+  const act = () => notice.value?.action === "page" ? goToPage() : checkAgain();
+  return { notice, leave, stay: dismiss, act };
 }

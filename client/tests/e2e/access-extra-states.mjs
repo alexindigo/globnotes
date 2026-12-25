@@ -69,10 +69,12 @@ try{
       const review = await s.evaluate("(()=>{const button=[...document.querySelectorAll('button')].find(button=>button.textContent.trim()==='Review current access');return button&&{disabled:button.disabled,text:button.textContent.trim()};})()");
       await Deno.writeTextFile(`${f.directory}/held-wire.json`, JSON.stringify({ method: gate.held.request.method, status: gate.held.responseStatusCode, updateId: saved.updateId, writes: writes.length, review }, null, 2), { createNew: true });
       assert(!review || review.disabled, 'Held wire cannot review');
-      await s.click('[aria-label="Close settings"]');assert(await s.evaluate("!!document.querySelector('#settings-modal-title')"),'Unknown wire blocks departure');await s.send('Fetch.continueRequest',{requestId:gate.held.requestId});
+      await s.click('[aria-label="Close settings"]');
+      await s.poll("document.querySelector('[data-modal-top=true] h2')?.textContent==='Settings can\\'t close yet'");
+      assert(await s.evaluate("document.querySelector('[data-modal-top=true]').textContent.includes('Your change to Access is still being saved or checked.')&&!!document.querySelector('#settings-modal-title')"),'Unknown wire blocks departure and says so');
+      await s.button('Stay here','[data-modal-top=true]');await s.send('Fetch.continueRequest',{requestId:gate.held.requestId});
     }
     await s.poll("document.querySelector('#access-everybody')?.value===JSON.stringify('view')&&![...document.querySelectorAll('[data-settings-content] button')].some(button=>['Save access','Review current access'].includes(button.textContent.trim()))");
-    if(await s.evaluate("document.querySelector('[data-modal-top=true]')?.textContent.includes('Unsaved changes')"))await s.button('Keep editing','[data-modal-top=true]');
     await s.send('Fetch.disable');await retained();
     assert((await f.api('notes','POST',{path:'Denied',content:'no'},null)).status===403&&writes.length===1,'Actual guest View policy without replay');
     assert(await Deno.readTextFile(`${f.vault}/Seed.md`)===`Retained ${label} buffer`,'Departure Save wrote the literal retained text');await finish({actualCommittedAclAndReceipt:true,unknownStateRendered:true,retainedOwnerAndBuffer:true,replayedWrites:0,explicitReview:lost,actualGuestViewConsumer:true});

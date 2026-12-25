@@ -292,8 +292,8 @@ not timestamp-selected overwrites. The 16 MiB plaintext and native-name limits,
 upload-time behavior and simultaneous-write limitations are in the plugin guide.
 
 Settings drafts use explicit Save settings or Discard edits. Leaving Settings or
-changing pages asks before losing local work; unknown requests must settle and be
-reviewed before retry or departure. Password inputs clear after their owned PUT
+changing pages asks before losing local work and always says why it can't happen
+yet; unknown requests must settle and be reviewed before retry or departure. Password inputs clear after their owned PUT
 settles, preserving newer input; key values never enter browser storage, history
 snapshots or bus facts. A read returns only Set/Not set and update time.
 

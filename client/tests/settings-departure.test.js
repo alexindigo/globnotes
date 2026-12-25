@@ -33,7 +33,8 @@ const probe = { id: "plugin:probe:preferences", owner: "probe", pageId: "prefere
 const probePage = { id: probe.id, label: "Probe" }, syncPage = { id: "core:sync", label: "Sync" }, pluginsPage = { id: "core:plugins", label: "Plugins" };
 const accessPage = { id: "core:access", label: "Access" }, accountPage = { id: "core:account", label: "Account" };
 const core = (id, group = "vault") => ({ id: `core:${id}`, owner: "core", group, label: id, kind: group === "browser" ? "browser-pref" : id });
-const notice = (title, message, action) => ({ title, message, action, checking: false });
+const actionLabels = { check: "Check again", page: "Go to page" };
+const notice = (title, message, action) => ({ title, message, action, actionLabel: actionLabels[action] ?? "", checking: false });
 const closeTitle = "Settings can't close yet";
 
 function pageState(options = {}) {
@@ -118,7 +119,7 @@ describe("one place reads every departure outcome", () => {
     [blocked("changed", syncPage, { edits: "lost" }), "closing Settings", closeTitle, "Your account, access or vault changed in the meantime. Your edits to Sync could not be kept.", null],
     [blocked("changed"), "closing Settings", closeTitle, "Your account, access or vault changed in the meantime.", null],
   ])("%j while %s", (outcome, reason, title, message, action) => {
-    expect(departureNotice(outcome, reason, "here")).toEqual({ title, message, action });
+    expect(departureNotice(outcome, reason, "here")).toEqual({ title, message, action, actionLabel: actionLabels[action] ?? "" });
   });
   it("Check again runs the page's check once, then leaves; Stay here cancels both", async () => {
     let outcome = blocked("unconfirmed", syncPage);
@@ -126,12 +127,12 @@ describe("one place reads every departure outcome", () => {
     const departures = createSettingsDepartures({ currentPageId: () => "here", showPage: vi.fn() });
     const departure = { reason: "closing Settings", steps: () => [{ resolve: async () => outcome, check }], commit };
     expect(await departures.leave(departure)).toBe(false);
-    const first = departures.checkAgain();
-    expect([await departures.checkAgain(), departures.notice.value.checking]).toEqual([false, true]);
+    const first = departures.act();
+    expect([await departures.act(), departures.notice.value.checking]).toEqual([false, true]);
     departures.stay(); outcome = PROCEED; held.resolve();
     expect([await first, commit.mock.calls, departures.notice.value]).toEqual([false, [], null]);
     outcome = blocked("unconfirmed", syncPage); await departures.leave(departure); outcome = PROCEED;
-    expect([await departures.checkAgain(), commit.mock.calls, check.mock.calls]).toEqual([true, [[]], [[syncPage], [syncPage]]]);
+    expect([await departures.act(), commit.mock.calls, check.mock.calls]).toEqual([true, [[]], [[syncPage], [syncPage]]]);
   });
 });
 
@@ -369,15 +370,15 @@ describe("the notice belongs to every way of leaving", () => {
   });
   it("Check again closes once the server answers", async () => {
     const f = await lostSave(); await f.session.requestClose();
-    expect([await f.session.checkDepartureAgain(), f.shown()]).toEqual([false, notice(closeTitle, text, "check")]);
+    expect([await f.session.actOnDepartureNotice(), f.shown()]).toEqual([false, notice(closeTitle, text, "check")]);
     f.registry.read.mockResolvedValue({ values: { message: "sent" }, revision: 2 });
-    expect([await f.session.checkDepartureAgain(), f.visible.value, f.shown(), f.registry.commit.mock.calls.length]).toEqual([true, false, null, 1]);
+    expect([await f.session.actOnDepartureNotice(), f.visible.value, f.shown(), f.registry.commit.mock.calls.length]).toEqual([true, false, null, 1]);
   });
   it("a refused save on another page leads there and leaves the page on screen alone", async () => {
     const f = await settings(); await f.session.selectPage(probe.id); await f.session.selectPage("core:appearance");
     f.session.pageState.edit(probe.id, "message", "typed"); f.registry.commit.mockRejectedValue(refused());
     expect([await decide(f, f.session.requestClose(), "save"), f.shown()]).toEqual([false, notice(closeTitle, "Your change to Probe was not saved. Go to Probe to see why.", "page")]);
-    await f.session.goToBlockedPage();
+    await f.session.actOnDepartureNotice();
     expect([f.session.state.currentPageId, f.shown(), f.session.state.currentSnapshot.drafts]).toEqual([probe.id, null, { message: "typed" }]);
   });
   it("says nothing if Settings was already closed by something else", async () => {

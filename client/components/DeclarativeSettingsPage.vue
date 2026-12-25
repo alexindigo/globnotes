@@ -9,7 +9,7 @@
       </template>
       <template v-else-if="snapshot.status === 'error'">
         <p class="text-theme-danger" role="alert">{{ snapshot.message }} Your edit is kept.</p>
-        <SettingsActions><CustomButton size="settings" v-if="snapshot.canRetry" type="button" :label="snapshot.recovery.label" variant="secondary" wrap-label @click="$emit('retry')" /></SettingsActions>
+        <SettingsActions><CustomButton size="settings" v-if="snapshot.canRetry || snapshot.recovery.checking" type="button" :disabled="snapshot.recovery.checking" :label="snapshot.recovery.label" variant="secondary" wrap-label @click="$emit('retry')" /></SettingsActions>
       </template>
       <p v-if="!snapshot.available" role="status" class="text-theme-warning">This page is unavailable. Your draft is retained for recovery.</p>
       <p v-if="snapshot.changedDescriptor" role="status" class="text-theme-warning">The page definition changed. Your original draft is retained; discard explicitly to load the new definition.</p>

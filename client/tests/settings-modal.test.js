@@ -50,6 +50,41 @@ async function open(id, writable = true) {
   await wrapper.vm.openSettings(id); await flushPromises();
 }
 
+describe("leaving while a save is unconfirmed", () => {
+  const dialog = () => document.querySelector('[data-modal-top="true"]');
+  const labels = () => [...dialog().querySelectorAll("[data-settings-actions] button")].map(el => [el.textContent.trim(), el.disabled]);
+  async function lostSave() {
+    await open("plugin:a:p"); putPluginSettings.mockRejectedValue(Error("Network Error"));
+    const field = document.querySelector("#settings-field-message"); field.value = "sent"; field.dispatchEvent(new Event("input"));
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await flushPromises();
+  }
+  it("keeps the check button in place, disabled, while it runs", async () => {
+    await lostSave(); const read = Promise.withResolvers(); getPluginSettings.mockReturnValueOnce(read.promise);
+    const check = button("Check current status"); check.click(); await flushPromises();
+    expect([check.isConnected, check.textContent.trim(), check.disabled]).toEqual([true, "Checking...", true]);
+    document.querySelector('[aria-label="Close settings"]').click(); await flushPromises();
+    expect([wrapper.emitted("update:modelValue"), dialog().querySelector("h2").textContent]).toEqual([undefined, "Settings"]);
+    read.resolve({ revision: 1, values: { message: "sent", enabled: false, limit: 5, folder: "" } }); await flushPromises();
+    expect(wrapper.emitted("update:modelValue")).toEqual([[false]]);
+  });
+  it.each([
+    ["the X", () => document.querySelector('[aria-label="Close settings"]').click()],
+    ["Escape", () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))],
+    ["a click outside", () => dialog().dispatchEvent(new MouseEvent("click", { bubbles: true }))],
+  ])("%s shows why, and the notice stays while its check runs", async (_name, leave) => {
+    await lostSave(); leave(); await flushPromises();
+    expect([dialog().querySelector("h2").textContent, dialog().textContent.includes("It is not known whether your change to Fixture was saved."), labels()])
+      .toEqual(["Settings can't close yet", true, [["Stay here", false], ["Check again", false]]]);
+    const read = Promise.withResolvers(); getPluginSettings.mockReturnValueOnce(read.promise);
+    button("Check again", dialog()).click(); await flushPromises();
+    expect(labels()).toEqual([["Stay here", false], ["Checking...", true]]);
+    read.reject(Error("Network Error")); await flushPromises();
+    expect([labels(), wrapper.emitted("update:modelValue")]).toEqual([[["Stay here", false], ["Check again", false]], undefined]);
+    button("Stay here", dialog()).click(); await flushPromises();
+    expect([dialog().querySelector("h2").textContent, putPluginSettings.mock.calls.length]).toEqual(["Settings", 1]);
+  });
+});
+
 describe("actual retained Settings entry and inline pages", () => {
   const work = { id: "work", name: "work", status: "active", capabilities: { canManageVault: true } };
   const recipes = { ...work, id: "recipes", name: "recipes" };
