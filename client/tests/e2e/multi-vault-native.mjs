@@ -243,8 +243,9 @@ async function closeDuringCheck(session, url) {
   }
 }
 
-// No reply reaches the browser: Close says so, names the page, and "Check
-// again" closes Settings once the server can be reached.
+// No reply reaches the browser: Close says so and names the page. "Close
+// anyway" sends nothing and the page still says so when it is opened again;
+// "Check again" closes Settings once the server can be reached.
 async function closeWhileUnreachable(session, url) {
   await settings(session, "alpha held setting");
   const lost = [];
@@ -259,19 +260,28 @@ async function closeWhileUnreachable(session, url) {
     await fillNativeInput(session, setting, "alpha unreachable setting");
     await session.key("Enter", { code: "Enter", windowsVirtualKeyCode: 13 });
     await session.poll(`!!document.querySelector(${JSON.stringify(recovery)})`);
-    await session.click('[aria-label="Close settings"]');
     const notice = `(() => {
       const dialog = document.querySelector(${JSON.stringify(top)});
       return [dialog.querySelector("h2").textContent, dialog.textContent.includes("whether your change to Native vault probe was saved"),
         [...dialog.querySelectorAll("button")].map(button => button.textContent.trim())];
     })()`;
-    const expected = ["Settings can't close yet", true, ["Stay here", "Check again"]];
-    await session.poll(`document.querySelector(${JSON.stringify(`${top} h2`)})?.textContent === ${JSON.stringify(expected[0])}`);
-    assertEquals(await session.evaluate(notice), expected);
+    const expected = ["Settings can't close yet", true, ["Close anyway", "Stay here", "Check again"]];
+    const refused = async () => {
+      await session.click('[aria-label="Close settings"]');
+      await session.poll(`document.querySelector(${JSON.stringify(`${top} h2`)})?.textContent === ${JSON.stringify(expected[0])}`);
+      assertEquals(await session.evaluate(notice), expected);
+    };
+    await refused();
     await session.button("Check again", top);
     await waitUntil(() => lost.length === 2 ? done() : pending(lost), { label: "the check was sent and its reply lost" });
     await session.poll(`[...document.querySelectorAll(${JSON.stringify(`${top} button`)})].some(button => button.textContent.trim() === "Check again" && !button.disabled)`);
-    assertEquals([await session.evaluate(notice), lost, error], [expected, ["PUT", "GET"], undefined]);
+    assertEquals(await session.evaluate(notice), expected);
+    await session.button("Close anyway", top);
+    await settingsClosed(session);
+    await settings(session, "alpha unreachable setting");
+    assertEquals(await session.evaluate(`[...document.querySelectorAll(${JSON.stringify(`${recovery} button`)})].map(button => button.textContent.trim())`), ["Check current status"]);
+    await refused();
+    assertEquals([lost, error], [["PUT", "GET"], undefined]);
   } finally {
     stop();
     await session.send("Fetch.disable");

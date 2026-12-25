@@ -135,8 +135,10 @@
     :confirm-disabled="!departureNotice?.action || departureNotice.checking"
     :hide-unavailable="!departureNotice?.action"
     cancel-button-text="Stay here"
+    :reject-button-text="departureNotice?.leaveLabel"
     @update:model-value="() => {}"
     @confirm="session.actOnDepartureNotice"
+    @reject="session.leaveAnyway"
     @cancel="session.stayOnPage"
   />
 </template>

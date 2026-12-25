@@ -34,7 +34,9 @@ const probePage = { id: probe.id, label: "Probe" }, syncPage = { id: "core:sync"
 const accessPage = { id: "core:access", label: "Access" }, accountPage = { id: "core:account", label: "Account" };
 const core = (id, group = "vault") => ({ id: `core:${id}`, owner: "core", group, label: id, kind: group === "browser" ? "browser-pref" : id });
 const actionLabels = { check: "Check again", page: "Go to page" };
-const notice = (title, message, action) => ({ title, message, action, actionLabel: actionLabels[action] ?? "", checking: false });
+const notice = (title, message, action, leaveLabel = "") => ({ title, message, action, actionLabel: actionLabels[action] ?? "", leaveLabel, checking: false });
+const mayBeSaved = label => `It is not known whether your change to ${label} was saved. If you close anyway, it may or may not have been saved, and that page will still offer to check.`;
+const unknownAccess = blocked("unconfirmed", accessPage, { note: "This decides who can use the vault, so it has to be checked first." });
 const closeTitle = "Settings can't close yet";
 
 function pageState(options = {}) {
@@ -99,7 +101,7 @@ describe("one place reads every departure outcome", () => {
   it("runs the steps in order and stops at the first that does not proceed", async () => {
     const order = [], step = (name, outcome) => ({ resolve: async reason => { order.push([name, reason]); return outcome; } });
     const stop = blocked("busy", syncPage);
-    expect(await runDeparture([step("a", PROCEED), step("b", stop), step("c", PROCEED)], "leaving")).toEqual({ outcome: stop, check: undefined });
+    expect(await runDeparture([step("a", PROCEED), step("b", stop), step("c", PROCEED)], "leaving")).toEqual({ outcome: stop, check: undefined, leaveUnconfirmed: undefined });
     expect(order).toEqual([["a", "leaving"], ["b", "leaving"]]);
   });
   it.each([[true], [false], [undefined], [{}], [{ status: "blocked", reason: "because" }]])("a step answering %j is a programming error", async answer => {
@@ -111,6 +113,7 @@ describe("one place reads every departure outcome", () => {
   });
   it.each([
     [blocked("unconfirmed", syncPage), "closing Settings", closeTitle, "It is not known whether your change to Sync was saved.", "check"],
+    [unknownAccess, "closing Settings", closeTitle, "It is not known whether your change to Access was saved. This decides who can use the vault, so it has to be checked first.", "check"],
     [blocked("unconfirmed", syncPage, { saved: true }), "changing pages", "This page can't be left yet", "Your change to Sync was saved, but the result could not be read yet.", "check"],
     [blocked("busy", syncPage), "creating a vault", "A vault can't be created yet", "Your change to Sync is still being saved or checked.", "check"],
     [blocked("failed", syncPage), "switching vaults", "The vault can't be switched yet", "Your change to Sync was not saved. Go to Sync to see why.", "page"],
@@ -119,7 +122,7 @@ describe("one place reads every departure outcome", () => {
     [blocked("changed", syncPage, { edits: "lost" }), "closing Settings", closeTitle, "Your account, access or vault changed in the meantime. Your edits to Sync could not be kept.", null],
     [blocked("changed"), "closing Settings", closeTitle, "Your account, access or vault changed in the meantime.", null],
   ])("%j while %s", (outcome, reason, title, message, action) => {
-    expect(departureNotice(outcome, reason, "here")).toEqual({ title, message, action, actionLabel: actionLabels[action] ?? "" });
+    expect(departureNotice(outcome, reason, "here")).toEqual({ title, message, action, actionLabel: actionLabels[action] ?? "", leaveLabel: "" });
   });
   it("Check again runs the page's check once, then leaves; Stay here cancels both", async () => {
     let outcome = blocked("unconfirmed", syncPage);
@@ -270,7 +273,7 @@ describe("every row of the silent refusals", () => {
   it("row 10: a lost branding save is unconfirmed; a running check is waited for", async () => {
     const f = await settings(); await f.session.selectPage("core:branding"); api.postBrand.mockRejectedValue(lost());
     f.session.core.editBrand("name", "New"); await f.session.core.saveBrand();
-    expect([await f.session.requestClose(), f.shown()]).toEqual([false, notice(closeTitle, "It is not known whether your change to Branding was saved.", "check")]);
+    expect([await f.session.requestClose(), f.shown()]).toEqual([false, notice(closeTitle, mayBeSaved("Branding"), "check", "Close anyway")]);
     const read = Promise.withResolvers(); api.getConfig.mockReturnValueOnce(read.promise);
     const review = f.session.core.reviewBrand(), leaving = f.session.requestClose(); read.resolve({ brand: { name: "New" } });
     expect([await review, await leaving, f.visible.value]).toEqual([true, true, false]);
@@ -278,7 +281,7 @@ describe("every row of the silent refusals", () => {
   it("row 11: a refused branding save failed, a changed vault keeps the draft", async () => {
     const f = await settings(); await f.session.selectPage("core:branding"); f.session.core.editBrand("name", "New");
     api.postBrand.mockRejectedValue(lost());
-    expect([await decide(f, f.session.requestClose(), "save"), f.shown()]).toEqual([false, notice(closeTitle, "It is not known whether your change to Branding was saved.", "check")]);
+    expect([await decide(f, f.session.requestClose(), "save"), f.shown()]).toEqual([false, notice(closeTitle, mayBeSaved("Branding"), "check", "Close anyway")]);
     const g = await settings(); await g.session.selectPage("core:branding"); g.session.core.editBrand("name", "Typed");
     const leaving = g.session.requestClose(); await vi.waitFor(() => expect(g.session.state.departureVisible).toBe(true));
     g.config.vaultId = "other"; g.session.decideDeparture("save");
@@ -291,7 +294,7 @@ describe("every row of the silent refusals", () => {
     const leaving = f.controllers.resolveDeparture("leaving"); await vi.advanceTimersByTimeAsync(41);
     expect(await leaving).toEqual(blocked("busy", accessPage));
     wire.reject(lost()); await vi.advanceTimersByTimeAsync(0);
-    expect([await f.controllers.resolveDeparture("leaving"), f.confirmDeparture.mock.calls]).toEqual([blocked("unconfirmed", accessPage), []]);
+    expect([await f.controllers.resolveDeparture("leaving"), f.confirmDeparture.mock.calls]).toEqual([unknownAccess, []]);
   });
   it("row 12: once the server answers that it cannot confirm the access save, Discard is offered and works", async () => {
     const f = identity(), { access } = f.controllers; f.access.write.mockRejectedValueOnce(lost()); await access.load(); access.setLevel("sam", "view"); await access.requestCommit();
@@ -301,7 +304,7 @@ describe("every row of the silent refusals", () => {
   it("row 12: an unresolved account creation is unconfirmed, and an explicit Discard drops it", async () => {
     const f = identity(), { access } = f.controllers; f.access.createAccount.mockRejectedValueOnce(lost()); f.access.readCreation.mockRejectedValue(lost());
     await access.load(); await access.openDialog("create"); access.setField("login", "jordan"); access.setField("temporaryPassword", "temporary"); await access.submitDialog();
-    expect(await f.controllers.resolveDeparture("leaving")).toEqual(blocked("unconfirmed", accessPage));
+    expect(await f.controllers.resolveDeparture("leaving")).toEqual(unknownAccess);
     expect([await f.controllers.resolveDeparture("logout", "discard"), access.state.login, access.retainedWork()]).toEqual([PROCEED, "", false]);
   });
   it("row 13: Discard leaves even if Access cannot be read again", async () => {
@@ -356,7 +359,7 @@ describe("the notice belongs to every way of leaving", () => {
     const f = await settings(); await f.session.selectPage(probe.id); f.registry.commit.mockRejectedValue(lost()); f.registry.read.mockRejectedValue(lost());
     f.session.pageState.edit(probe.id, "message", "sent"); await f.session.pageState.commit(probe.id, "message"); return f;
   }
-  const text = "It is not known whether your change to Probe was saved.";
+  const text = mayBeSaved("Probe");
   it.each([
     ["close", f => f.session.requestClose(), closeTitle],
     ["another page", f => f.session.selectPage("core:appearance"), "This page can't be left yet"],
@@ -366,11 +369,11 @@ describe("the notice belongs to every way of leaving", () => {
     ["reload", f => f.session.reloadCurrentPage(), "This page can't be reloaded yet"],
   ])("%s", async (_name, leave, title) => {
     const f = await lostSave(); await leave(f);
-    expect([f.shown(), f.visible.value, f.session.state.currentPageId, f.onCreateVault.mock.calls, f.onSelectVault.mock.calls]).toEqual([notice(title, text, "check"), true, probe.id, [], []]);
+    expect([f.shown(), f.visible.value, f.session.state.currentPageId, f.onCreateVault.mock.calls, f.onSelectVault.mock.calls]).toEqual([notice(title, text, "check", "Close anyway"), true, probe.id, [], []]);
   });
   it("Check again closes once the server answers", async () => {
     const f = await lostSave(); await f.session.requestClose();
-    expect([await f.session.actOnDepartureNotice(), f.shown()]).toEqual([false, notice(closeTitle, text, "check")]);
+    expect([await f.session.actOnDepartureNotice(), f.shown()]).toEqual([false, notice(closeTitle, text, "check", "Close anyway")]);
     f.registry.read.mockResolvedValue({ values: { message: "sent" }, revision: 2 });
     expect([await f.session.actOnDepartureNotice(), f.visible.value, f.shown(), f.registry.commit.mock.calls.length]).toEqual([true, false, null, 1]);
   });
@@ -384,5 +387,78 @@ describe("the notice belongs to every way of leaving", () => {
   it("says nothing if Settings was already closed by something else", async () => {
     const f = await lostSave(), leaving = f.session.requestClose(); f.visible.value = false;
     expect([await leaving, f.shown()]).toEqual([false, null]);
+  });
+});
+
+describe("Close anyway leaves an unconfirmed page as it is", () => {
+  async function lostSave() {
+    const f = await settings(); await f.session.selectPage(probe.id); f.registry.commit.mockRejectedValue(lost()); f.registry.read.mockRejectedValue(lost());
+    f.session.pageState.edit(probe.id, "message", "sent"); await f.session.pageState.commit(probe.id, "message"); return f;
+  }
+  const page = f => { const { status, message, drafts, recovery } = f.session.pageState.snapshot(probe.id); return { status, message, drafts, label: recovery.label }; };
+  const waiting = { status: "error", message: "Network Error", drafts: { message: "sent" }, label: "Check current status" };
+  const beta = { id: "beta" };
+  it.each([
+    ["close", f => f.session.requestClose(), f => [f.visible.value], [false]],
+    ["another page", f => f.session.selectPage("core:appearance"), f => [f.visible.value, f.session.state.currentPageId], [true, "core:appearance"]],
+    ["Create vault", f => f.session.requestCreateVault(), f => [f.visible.value, f.onCreateVault.mock.calls], [false, [[]]]],
+    ["the vault selector", f => f.session.requestSelectVault(beta), f => [f.visible.value, f.onSelectVault.mock.calls], [false, [[beta, "core:plugins"]]]],
+  ])("%s, sending nothing", async (_name, leave, result, expected) => {
+    const f = await lostSave(), sent = () => [f.registry.read.mock.calls.length, f.registry.commit.mock.calls.length]; await leave(f); const before = sent();
+    expect([await f.session.leaveAnyway(), result(f), sent(), f.shown(), page(f)]).toEqual([true, expected, before, null, waiting]);
+  });
+  it("asks again only after the page was opened again, and a later check clears it", async () => {
+    const f = await lostSave(); await f.session.selectPage("core:appearance"); await f.session.leaveAnyway();
+    expect([await f.session.requestClose(), f.shown()]).toEqual([true, null]);
+    await f.session.openSettings(probe.id);
+    expect([f.visible.value, page(f), await f.session.requestClose(), f.shown()]).toEqual([true, waiting, false, notice(closeTitle, mayBeSaved("Probe"), "check", "Close anyway")]);
+    f.session.stayOnPage(); f.registry.read.mockResolvedValue({ values: { message: "sent" }, revision: 2 });
+    expect([await f.session.pageState.retry(probe.id), await f.session.requestClose(), f.registry.commit.mock.calls.length]).toEqual([true, true, 1]);
+  });
+  it("opening Settings again on the page it was closed on counts as opening the page", async () => {
+    const f = await lostSave(); await f.session.requestClose(); await f.session.leaveAnyway(); await f.session.openSettings();
+    expect([page(f), await f.session.requestClose(), f.shown().leaveLabel]).toEqual([waiting, false, "Close anyway"]);
+  });
+  it("waits for its own vault, and neither shows in nor holds up another one", async () => {
+    let participant;
+    const f = await settings({ registerParticipant: (_id, value) => { participant = value; return () => {}; } });
+    f.config.accountId = "alice"; f.config.vaultId = "alpha"; await nextTick(); await f.session.selectPage(probe.id);
+    f.registry.commit.mockRejectedValue(lost()); f.session.pageState.edit(probe.id, "message", "sent"); await f.session.pageState.commit(probe.id, "message");
+    expect(await participant.settlePending()).toBe(false);
+    await f.session.requestSelectVault(beta); await f.session.leaveAnyway();
+    expect([await participant.settlePending(), participant.hasUnsavedChanges()]).toEqual([true, false]);
+    f.config.vaultId = "beta"; await nextTick(); await f.session.openSettings(probe.id);
+    expect([page(f), await f.session.requestClose()]).toEqual([{ status: "idle", message: "", drafts: {}, label: "Retry" }, true]);
+    f.config.vaultId = "alpha"; await nextTick(); await f.session.openSettings(probe.id);
+    expect([page(f), await f.session.requestClose()]).toEqual([waiting, false]);
+    f.registry.read.mockResolvedValue({ values: { message: "sent" }, revision: 2 });
+    expect([await f.session.actOnDepartureNotice(), f.visible.value]).toEqual([true, false]);
+  });
+  it("is not offered while the save still runs", async () => {
+    vi.useFakeTimers(); const f = await settings(), wire = Promise.withResolvers(); await f.session.selectPage(probe.id); f.registry.commit.mockReturnValueOnce(wire.promise);
+    f.session.pageState.edit(probe.id, "message", "sent"); void f.session.pageState.commit(probe.id, "message"); await vi.advanceTimersByTimeAsync(5001);
+    const leaving = f.session.requestClose(); await vi.advanceTimersByTimeAsync(5001);
+    expect([await leaving, f.shown().leaveLabel, await f.session.leaveAnyway()]).toEqual([false, "", false]);
+    wire.reject(lost()); await vi.advanceTimersByTimeAsync(0);
+  });
+  it("Branding waits with its vault too", async () => {
+    const f = await settings(); f.config.vaultId = "alpha"; await nextTick(); await f.session.selectPage("core:branding"); api.postBrand.mockRejectedValue(lost());
+    f.session.core.editBrand("name", "New"); await f.session.core.saveBrand(); await f.session.requestClose();
+    expect([await f.session.leaveAnyway(), f.visible.value, f.session.core.hasWork(), await f.session.core.settle()]).toEqual([true, false, false, true]);
+    f.config.vaultId = "beta"; await nextTick(); expect(f.session.core.brandSnapshot().unknown).toBe(false); f.config.vaultId = "alpha"; await nextTick();
+    await f.session.openSettings("core:branding");
+    expect([f.session.core.brandSnapshot().canRetry, f.session.core.hasWork(), await f.session.requestClose()]).toEqual([true, true, false]);
+    api.getConfig.mockResolvedValue({ brand: { name: "New" } });
+    expect([await f.session.actOnDepartureNotice(), api.postBrand.mock.calls.length]).toEqual([true, 1]);
+  });
+  it.each([["busy"], ["failed"], ["changed"]])("is not offered for %s", async reason => {
+    const leaveUnconfirmed = vi.fn(), departures = createSettingsDepartures({ currentPageId: () => "here", showPage: vi.fn() });
+    await departures.leave({ reason: "closing Settings", steps: () => [{ resolve: async () => blocked(reason, syncPage), leaveUnconfirmed }] });
+    expect([departures.notice.value.leaveLabel, await departures.leaveAnyway(), leaveUnconfirmed.mock.calls]).toEqual(["", false, []]);
+  });
+  it("is not offered for an unknown Access change, which says why", async () => {
+    const f = await settings({ identityControllers: { resolveDeparture: async () => unknownAccess, access: { load: async () => {} } } }); await f.session.requestClose();
+    expect([f.shown(), await f.session.leaveAnyway(), f.visible.value]).toEqual([notice(closeTitle,
+      "It is not known whether your change to Access was saved. This decides who can use the vault, so it has to be checked first.", "check"), false, true]);
   });
 });

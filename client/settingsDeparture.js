@@ -14,8 +14,9 @@ export const KEPT = Object.freeze({ status: "kept" });
 const REASONS = new Set(["unconfirmed", "busy", "failed", "changed"]);
 
 /** `page` is what the notice names and can lead to. Details: `saved` (the write
- * is known to be saved, only its result was not read) and `edits` ("kept" or
- * "lost", what a change of context did to the user's edits). */
+ * is known to be saved, only its result was not read), `edits` ("kept" or
+ * "lost", what a change of context did to the user's edits) and `note` (why
+ * this page can't be left). */
 export function blocked(reason, page, details = {}) {
   if (!REASONS.has(reason)) throw new TypeError(`Unknown departure reason: ${reason}`);
   return Object.freeze({ status: "blocked", reason, page, ...details });
@@ -34,7 +35,7 @@ export const canLeave = outcome => checkedOutcome(outcome).status === "proceed";
 export async function runDeparture(steps, reason) {
   for (const step of steps) {
     const outcome = checkedOutcome(await step.resolve(reason));
-    if (outcome.status !== "proceed") return { outcome, check: step.check };
+    if (outcome.status !== "proceed") return { outcome, check: step.check, leaveUnconfirmed: step.leaveUnconfirmed };
   }
   return { outcome: PROCEED };
 }
@@ -48,12 +49,13 @@ const TITLES = {
   "collapsing plugin permissions": "These permissions can't be closed yet",
 };
 const ACTIONS = { check: "Check again", page: "Go to page" };
+const LEAVE_MEANING = " If you close anyway, it may or may not have been saved, and that page will still offer to check.";
 const EDITS = {
   kept: label => ` Your edits to ${label} are kept.`,
   lost: label => ` Your edits to ${label} could not be kept.`,
 };
 
-function noticeMessage({ reason, page, saved, edits }, elsewhere) {
+function noticeMessage({ reason, page, saved, edits, note }, elsewhere, canLeaveUnconfirmed) {
   const label = page?.label;
   if (reason === "changed") {
     return `Your account, access or vault changed in the meantime.${label && EDITS[edits]?.(label) || ""}`;
@@ -63,16 +65,17 @@ function noticeMessage({ reason, page, saved, edits }, elsewhere) {
     return `Your change to ${label} was not saved. ${elsewhere ? `Go to ${label} to see why.` : "See the message on this page."}`;
   }
   return saved ? `Your change to ${label} was saved, but the result could not be read yet.`
-    : `It is not known whether your change to ${label} was saved.`;
+    : `It is not known whether your change to ${label} was saved.${canLeaveUnconfirmed ? LEAVE_MEANING : note ? ` ${note}` : ""}`;
 }
 
 /** What the notice says and offers for one blocked outcome. */
-export function departureNotice(outcome, reason, currentPageId) {
+export function departureNotice(outcome, reason, currentPageId, canLeaveUnconfirmed = false) {
   const elsewhere = !!outcome.page && outcome.page.id !== currentPageId;
   const action = ["unconfirmed", "busy"].includes(outcome.reason) ? "check"
     : outcome.reason === "failed" && elsewhere ? "page" : null;
-  return { title: TITLES[reason] ?? "This can't be left yet", message: noticeMessage(outcome, elsewhere),
-    action, actionLabel: ACTIONS[action] ?? "" };
+  return { title: TITLES[reason] ?? "This can't be left yet", message: noticeMessage(outcome, elsewhere, canLeaveUnconfirmed),
+    action, actionLabel: ACTIONS[action] ?? "",
+    leaveLabel: canLeaveUnconfirmed ? "Close anyway" : "" };
 }
 
 /** Owns the notice about the latest blocked departure. */
@@ -84,11 +87,11 @@ export function createSettingsDepartures({ currentPageId, showPage }) {
    * turn as that check, `relevant` is false when the goal was met elsewhere. */
   async function leave(departure, wanted = () => true) {
     const { reason, steps, current = () => true, commit = () => {}, relevant = () => true } = departure;
-    let { outcome, check } = await runDeparture(steps(), reason);
+    let { outcome, check, leaveUnconfirmed } = await runDeparture(steps(), reason);
     if (!wanted()) return false;
     if (canLeave(outcome) && !current()) outcome = blocked("changed");
     if (canLeave(outcome)) { dismiss(); commit(); return true; }
-    shown.value = outcome.status === "blocked" && relevant() ? { departure, outcome, check } : null;
+    shown.value = outcome.status === "blocked" && relevant() ? { departure, outcome, check, leaveUnconfirmed: outcome.reason === "unconfirmed" ? leaveUnconfirmed : undefined } : null;
     return false;
   }
   /** Run the named page's own check, then leave as the user asked. */
@@ -101,6 +104,14 @@ export function createSettingsDepartures({ currentPageId, showPage }) {
       return wanted() && await leave(own.departure, wanted);
     } finally { checking.value = false; }
   }
+  /** Leave as the user asked, with the named page's write still unconfirmed. */
+  async function leaveAnyway() {
+    const own = shown.value;
+    if (!own?.leaveUnconfirmed) return false;
+    own.leaveUnconfirmed(own.outcome.page);
+    dismiss();
+    return await leave(own.departure);
+  }
   function goToPage() {
     const page = shown.value?.outcome.page;
     dismiss();
@@ -108,10 +119,10 @@ export function createSettingsDepartures({ currentPageId, showPage }) {
   }
   const notice = computed(() => {
     if (!shown.value) return null;
-    const { outcome, departure } = shown.value;
-    const view = departureNotice(outcome, departure.reason, currentPageId());
+    const { outcome, departure, leaveUnconfirmed } = shown.value;
+    const view = departureNotice(outcome, departure.reason, currentPageId(), !!leaveUnconfirmed);
     return checking.value ? { ...view, checking: true, actionLabel: "Checking..." } : { ...view, checking: false };
   });
   const act = () => notice.value?.action === "page" ? goToPage() : checkAgain();
-  return { notice, leave, stay: dismiss, act };
+  return { notice, leave, stay: dismiss, act, leaveAnyway };
 }

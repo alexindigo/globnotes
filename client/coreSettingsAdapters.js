@@ -29,7 +29,7 @@ function createBrandingDraft({ getBrand, applyBrand, writable, readable, writeBr
   const prefix = readPathPrefix();
   const state = reactive({ loaded: false, committed: {}, name: "", accent: "#38bdf8", accentTouched: false, accentCleared: false,
     picked: { logo: null, icon: null }, urls: { logo: null, icon: null }, remove: { logo: false, icon: false }, versions: { name: 0, accent: 0, logo: 0, icon: 0 },
-    pending: false, inFlight: false, reviewing: false, submission: null, outcome: null, error: "", reload: 0 });
+    pending: false, inFlight: false, reviewing: false, submission: null, outcome: null, error: "", reload: 0, left: false });
   let disposed = false, wire = null, checking = null;
   const origin = key => getBrand()?.fields?.[key] ?? state.committed.fields?.[key];
   const canEdit = key => writable() && !origin(key)?.readonly;
@@ -37,6 +37,8 @@ function createBrandingDraft({ getBrand, applyBrand, writable, readable, writeBr
   const hasResettableBranding = () => canEdit('name') && !!state.committed.name || canEdit('accent') && !!state.committed.accent || !!state.committed.files?.length;
   const busy = () => state.pending || state.inFlight || state.reviewing;
   const unknown = () => state.outcome?.kind === "unknown";
+  // Left by the user while unconfirmed; it waits with its vault until reopened.
+  const left = () => state.left && unknown();
   const canDiscard = () => !disposed && !busy() && !unknown();
   function writeAdmission() {
     const current = capture(), allowed = !disposed && !busy() && !state.outcome && current() && writable();
@@ -177,7 +179,7 @@ function createBrandingDraft({ getBrand, applyBrand, writable, readable, writeBr
   async function settle() {
     if (state.inFlight) { try { await observe(wire); } catch {} }
     await checking; // a check of its own, or the read that follows a receipt
-    return !busy() && !unknown();
+    return !busy() && (!unknown() || left());
   }
   function discardBrand() {
     if (!canDiscard()) return false;
@@ -193,7 +195,8 @@ function createBrandingDraft({ getBrand, applyBrand, writable, readable, writeBr
   function resetMessage() { const parts = []; if (canEdit('name') && state.committed.name) parts.push(`name "${state.committed.name}"`); if (canEdit('accent') && state.committed.accent) parts.push(`accent ${state.committed.accent}`); if (state.committed.files?.length) parts.push(`${state.committed.files.length} uploaded files (${state.committed.files.join(", ")})`); return `This clears ${parts.join(", ")}. Unsaved branding choices are also replaced only when this reset succeeds. ${origin('name')?.readonly || origin('accent')?.readonly ? 'Pinned settings remain unchanged.' : 'The instance returns to default globnotes branding.'}`; }
 
   return { loadBrand, brandSnapshot, editBrand, clearAccent, chooseFile, discardFile, removeFile, saveBrand, resetMessage, reviewBrand, discardBrand, settle,
-    hasWork: () => brandDirty() || busy() || unknown(),
+    hasWork: () => !left() && (brandDirty() || busy() || unknown()),
+    leaveUnconfirmed() { state.left = unknown(); }, openBrand() { state.left = false; },
     dispose() { if (!disposed) { disposed = true; slots.forEach(releaseUrl); } } };
 }
 
@@ -213,7 +216,7 @@ export function createCoreSettingsAdapters({ getBrand, applyBrand, writable, rea
     return drafts.get(vault);
   }
   const brandActions = Object.fromEntries(["loadBrand", "brandSnapshot", "editBrand", "clearAccent", "chooseFile", "discardFile", "removeFile", "saveBrand",
-    "resetMessage", "reviewBrand", "discardBrand", "settle", "hasWork"].map(name => [name, (...args) => branding()[name](...args)]));
+    "resetMessage", "reviewBrand", "discardBrand", "settle", "hasWork", "leaveUnconfirmed", "openBrand"].map(name => [name, (...args) => branding()[name](...args)]));
 
   const layers = LAYER_ORDER.map(id => id === CUSTOM_LAYER_ID ? { id, label: "Custom", description: `Starts as a copy of ${LAYERS[CUSTOM_BASE_LAYER_ID].label}; overrides are stored in this browser.` } : LAYERS[id]);
   function display(binding) { if (!binding) return "Unassigned"; const key = platformKey(binding); return binding.alias ? `${key} or ${display(binding.alias)}` : key; }

@@ -141,7 +141,7 @@ export function createIdentitySettingsControllers({ session, config = session.sn
       if (!kinds.length) { synchronize(); return PROCEED; }
       for (const kind of kinds) {
         const waiting = group[kind].departureBlocker();
-        if (waiting === "busy" || waiting && decision === undefined) return blocked(waiting, identityPages[kind]);
+        if (waiting === "busy" || waiting && decision === undefined) return kind === "access" ? group.access.stopped(waiting) : blocked(waiting, identityPages[kind]);
       }
       const pages = departurePages();
       const choice = decision ?? await confirmDeparture({ reason, pages, canSave: pages.every(page => page.canSave) });

@@ -67,6 +67,12 @@ describe("leaving while a save is unconfirmed", () => {
     read.resolve({ revision: 1, values: { message: "sent", enabled: false, limit: 5, folder: "" } }); await flushPromises();
     expect(wrapper.emitted("update:modelValue")).toEqual([[false]]);
   });
+  it("Close anyway closes and sends nothing", async () => {
+    await lostSave(); document.querySelector('[aria-label="Close settings"]').click(); await flushPromises();
+    const sent = [getPluginSettings.mock.calls.length, putPluginSettings.mock.calls.length];
+    button("Close anyway", dialog()).click(); await flushPromises();
+    expect([wrapper.emitted("update:modelValue"), [getPluginSettings.mock.calls.length, putPluginSettings.mock.calls.length]]).toEqual([[[false]], sent]);
+  });
   it.each([
     ["the X", () => document.querySelector('[aria-label="Close settings"]').click()],
     ["Escape", () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))],
@@ -74,12 +80,12 @@ describe("leaving while a save is unconfirmed", () => {
   ])("%s shows why, and the notice stays while its check runs", async (_name, leave) => {
     await lostSave(); leave(); await flushPromises();
     expect([dialog().querySelector("h2").textContent, dialog().textContent.includes("It is not known whether your change to Fixture was saved."), labels()])
-      .toEqual(["Settings can't close yet", true, [["Stay here", false], ["Check again", false]]]);
+      .toEqual(["Settings can't close yet", true, [["Close anyway", false], ["Stay here", false], ["Check again", false]]]);
     const read = Promise.withResolvers(); getPluginSettings.mockReturnValueOnce(read.promise);
     button("Check again", dialog()).click(); await flushPromises();
-    expect(labels()).toEqual([["Stay here", false], ["Checking...", true]]);
+    expect(labels()).toEqual([["Close anyway", false], ["Stay here", false], ["Checking...", true]]);
     read.reject(Error("Network Error")); await flushPromises();
-    expect([labels(), wrapper.emitted("update:modelValue")]).toEqual([[["Stay here", false], ["Check again", false]], undefined]);
+    expect([labels(), wrapper.emitted("update:modelValue")]).toEqual([[["Close anyway", false], ["Stay here", false], ["Check again", false]], undefined]);
     button("Stay here", dialog()).click(); await flushPromises();
     expect([dialog().querySelector("h2").textContent, putPluginSettings.mock.calls.length]).toEqual(["Settings", 1]);
   });

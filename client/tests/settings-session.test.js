@@ -50,7 +50,7 @@ function fixture(options = {}) {
     snapshot: vi.fn(id => ({ page: registry.find(id), available: true, dirty: false, pending: false, canSave: true, ...records[id] })),
     pageIds: vi.fn(() => Object.keys(records)), recoveryPages: vi.fn(() => []), hasWork: vi.fn(() => false),
     settle: vi.fn(async () => true), resolveDeparture: vi.fn(async () => PROCEED), reconcile: vi.fn(), dispose: vi.fn(),
-    load: vi.fn(async () => true), edit: vi.fn(), commit: vi.fn(),
+    load: vi.fn(async () => true), edit: vi.fn(), commit: vi.fn(), open: vi.fn(),
   };
   const permissionRecords = reactive({ a: { plugin:{id:"a",name:"A"}, available:true, hasServer:true, view: { revision: 0 }, draft: null, busy: false } });
   const permissions = {
@@ -64,7 +64,7 @@ function fixture(options = {}) {
   };
   const core = { appearance:vi.fn(()=>({})), brandSnapshot: vi.fn(() => ({ name: config.brand.name })), keybindings: vi.fn(() => ({ id: "custom" })),
     hasWork: vi.fn(() => false), settle: vi.fn(async () => true), stopCapture: vi.fn(), dispose: vi.fn(),
-    loadBrand: vi.fn(), discardBrand: vi.fn(() => true), saveBrand: vi.fn(async () => true), resetMessage: vi.fn(() => "Reset retained brand") };
+    loadBrand: vi.fn(), openBrand: vi.fn(), discardBrand: vi.fn(() => true), saveBrand: vi.fn(async () => true), resetMessage: vi.fn(() => "Reset retained brand") };
   const inventory = { snapshot: vi.fn(() => ({ label: "Inventory", canMutate:true, canRetry: true, canDiscard: true })),
     hasWork: vi.fn(() => false), settle: vi.fn(async () => true), resolveDeparture: vi.fn(async () => PROCEED),
     setEnabled: vi.fn(async () => true), setAutoEnable: vi.fn(async () => true), discard: vi.fn(() => true), dispose: vi.fn() };

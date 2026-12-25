@@ -338,21 +338,22 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
     if (inFlight.value || pending.value || reviewing.value || provisioning.value || creation.value?.running) return "busy";
     return unknown.value && !submission.value.answered || provisioningUnknown.value ? "unconfirmed" : null;
   }
+  const stopped = reason => blocked(reason, accessPage, reason === "unconfirmed" ? { note: "This decides who can use the vault, so it has to be checked first." } : {});
   async function resolveDeparture(reason, decision) {
     if (aclAction.value) await aclAction.value.observation;
     const unresolved = () => dirty.value || unknown.value || provisioningUnknown.value;
     const waiting = departureBlocker();
-    if (waiting === "busy") return blocked("busy", accessPage);
+    if (waiting === "busy") return stopped("busy");
     if (fields.confirmation) return KEPT;
     if (!unresolved()) return PROCEED;
-    if (waiting && decision === undefined) return blocked(waiting, accessPage);
+    if (waiting && decision === undefined) return stopped(waiting);
     const choice = decision ?? await confirmDeparture({ reason, pages: [{ page: { label: "Access" }, uncertain: unknown.value || provisioningUnknown.value, canSave: state.canSave }], canSave: state.canSave });
     if (choice === "save") {
       await requestCommit({ alreadyResolved: decision !== undefined });
       if (fields.confirmation) return KEPT;
-      return unresolved() || departureBlocker() ? blocked(departureBlocker() ?? "failed", accessPage) : PROCEED;
+      return unresolved() || departureBlocker() ? stopped(departureBlocker() ?? "failed") : PROCEED;
     }
-    if (choice === "discard") return await discard() ? PROCEED : blocked("busy", accessPage);
+    if (choice === "discard") return await discard() ? PROCEED : stopped("busy");
     return KEPT;
   }
   async function openDialog(kind) {
@@ -433,7 +434,7 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
     } catch { if (original() && ownsCreation(attempt)) fields.error = "Connection lost. Please try checking this account creation again."; return attempt.committed; }
     finally { attempt.checking = false; releaseReview(work); }
   }
-  return { state, get presentation() { return presentation.value; }, load: options => load(options), requestCommit, confirmChange, review, discard, resolveDeparture, departureBlocker, setLevel, setEverybody, remove, setField, openDialog, submitDialog, reviewCreation,
+  return { state, get presentation() { return presentation.value; }, load: options => load(options), requestCommit, confirmChange, review, discard, resolveDeparture, departureBlocker, stopped, setLevel, setEverybody, remove, setField, openDialog, submitDialog, reviewCreation,
     get loadedEpoch() { return fields.view ? loadedEpoch : null; },
     retainedWork: () => dirty.value || pending.value || !!submission.value || fields.needsReview || !!creation.value || !!fields.confirmation || !!fields.dialog,
     cancelConfirmation() { if (!busy.value) { confirmation = null; fields.confirmation = null; } },

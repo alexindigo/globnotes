@@ -134,7 +134,7 @@ export function createSettingsSession({
     hasUnsavedChanges: () => !!identityControllers?.hasWork() || drivers.hasWork() || inventory.hasWork() || pageState.hasWork() || permissions.hasWork() || core.hasWork(),
     settlePending: async () => (!identityControllers || await identityControllers.settle()) && await drivers.settle() && await inventory.settle() && await pageState.settle() && await permissions.settle() && await core.settle(),
     requestDecision: reason => {
-      const pages = pageState.pageIds().map(id => pageState.snapshot(id)).filter(page => page.dirty || page.pending);
+      const pages = pageState.pageIds().map(id => pageState.snapshot(id)).filter(page => (page.dirty || page.pending) && !(page.left && page.uncertain));
       const permissionPages = permissions.recoveryIds().map(id => ({ page: { label: `Permissions for ${pluginName(id)}` }, canSave: !!permissions.snapshot(id).draft }));
       const corePages = core.hasWork() ? [{ page: { label: 'Branding' }, canSave: writable() }] : [];
       const inventoryPages = inventory.hasWork() ? [{ page: { label: 'Plugins' }, canSave: inventory.snapshot().canRetry }] : [];
@@ -146,8 +146,8 @@ export function createSettingsSession({
   };
   // Each controller's departure, with the check its page offers. A decision
   // the user already made for all of them is passed on instead of asked again.
-  const departureStep = (resolve, check) => ({ resolve, check });
-  const pageStep = (ids, ...decision) => departureStep(reason => pageState.resolveDeparture(ids(), reason, ...decision), page => pageState.retry(page.id));
+  const departureStep = (resolve, check, leaveUnconfirmed) => ({ resolve, check, leaveUnconfirmed });
+  const pageStep = (ids, ...decision) => departureStep(reason => pageState.resolveDeparture(ids(), reason, ...decision), page => pageState.retry(page.id), page => pageState.leaveUnconfirmed(page.id));
   const permissionStep = (ids, ...decision) => departureStep(reason => resolvePermissionDeparture(ids(), reason, ...decision), page => permissions.review(page.plugin));
   function departureSteps(pageIds, permissionIds, ...decision) {
     return [
@@ -156,7 +156,7 @@ export function createSettingsSession({
       departureStep(reason => inventory.resolveDeparture(reason, ...decision), () => inventory.review()),
       pageStep(pageIds, ...decision),
       permissionStep(permissionIds, ...decision),
-      departureStep(reason => resolveCoreDeparture(reason, ...decision), () => core.reviewBrand()),
+      departureStep(reason => resolveCoreDeparture(reason, ...decision), () => core.reviewBrand(), () => core.leaveUnconfirmed()),
     ];
   }
   const everyStep = (...decision) => departureSteps(() => pageState.pageIds(), () => permissions.recoveryIds(), ...decision);
@@ -284,7 +284,7 @@ export function createSettingsSession({
       await identityControllers?.[currentPage.value.kind].load();
     }
     if (isVisible()) { focus(); return; }
-    setVisible(true);
+    setVisible(true); reopenPage();
     if (currentPage.value?.kind === 'plugin-page') await pageState.load(currentPageId.value);
     if (currentPage.value?.kind === 'sync') drivers.activate();
   }
@@ -298,7 +298,13 @@ export function createSettingsSession({
     if (id !== currentPageId.value) expandedPluginId.value = null;
     selectedPageId.value = id;
   }
+  /** Seeing a page again takes back an earlier "Close anyway". */
+  function reopenPage() {
+    if (currentPage.value?.kind === 'branding') core.openBrand();
+    if (currentPage.value?.kind === 'plugin-page') pageState.open(currentPageId.value);
+  }
   async function loadPage(id) {
+    reopenPage();
     if (currentPage.value?.kind === 'branding') core.loadBrand();
     if (['access','account'].includes(currentPage.value?.kind)) {
       await identityControllers?.[currentPage.value.kind].load();
@@ -485,7 +491,7 @@ export function createSettingsSession({
     setRiskVisible: value => { riskVisible.value = value; },
     setDepartureVisible: value => { departureVisible.value = value; },
     openSettings, selectPage, requestClose, requestCreateVault, requestSelectVault, reloadCurrentPage, decideDeparture,
-    stayOnPage: departures.stay, actOnDepartureNotice: departures.act,
+    stayOnPage: departures.stay, actOnDepartureNotice: departures.act, leaveAnyway: departures.leaveAnyway,
     togglePlugin, togglePluginRow, toggleAutoEnable, toggleLineNumbers, toggleDebug, discardInventoryChoice, managePlugin, toggleExpansion,
     approveScope, deleteScope, togglePermissionMaster, permissionHostAction, discardPermission, resolveRisk,
     cancelBranding, discardDriverDraft, cancelDriverAdd, resetCoreBranding, parentPath, closePathChoice, browseField, loadPathChoices, selectPath, choosePathEntry, dispose,
