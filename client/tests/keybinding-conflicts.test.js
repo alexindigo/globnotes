@@ -14,7 +14,11 @@ import {
   cm6LayerKeymap,
   editorBoundKeys,
   milkdownLayerKeymap,
+  SESSION_ACTIONS,
 } from "../keybindings/editor-keymap.js";
+import { ACTIONS } from "../keybindings/layers.js";
+import { sourceActionMap } from "../sourceEditorActions.js";
+import { wysiwygCommandMap } from "../wysiwygEditorActions.js";
 import { setLayer } from "../keybindings/store.js";
 
 const views = [];
@@ -131,6 +135,34 @@ describe("editor keymap latent conflicts", () => {
     expect(vsKeys.map((k) => `${k.name}=${k.action}`)).toContain(
       "Ctrl-i=editor:toggle-italic",
     );
+  });
+
+  it("the rich editor leaves the find key to the browser and keeps its own keys", () => {
+    setLayer("obsidian");
+    const { handleKeyDown } = milkdownLayerKeymap().props;
+    const view = { state: {}, dispatch() {} };
+    const claims = (key, options = {}) =>
+      handleKeyDown(
+        view,
+        new KeyboardEvent("keydown", { key, ctrlKey: true, ...options }),
+      );
+    expect(claims("f")).toBe(false);
+    expect({
+      save: claims("s"),
+      bold: claims("b"),
+      heading: claims("1", { altKey: true }),
+      appLevel: claims("o"),
+    }).toEqual({ save: true, bold: true, heading: true, appLevel: true });
+  });
+
+  it("each editor action is done by the page or by the editors, and only find is missing in the rich one", () => {
+    const editorActions = Object.keys(ACTIONS).filter((action) =>
+      ACTIONS[action].binding === "editor" && !SESSION_ACTIONS.has(action)
+    );
+    expect(editorActions.filter((action) => !(action in sourceActionMap)))
+      .toEqual([]);
+    expect(editorActions.filter((action) => !(action in wysiwygCommandMap)))
+      .toEqual([TOPICS.EDITOR_FIND]);
   });
 
   it("Milkdown's installed layer action wins over a conflicting default without editing the document", async () => {

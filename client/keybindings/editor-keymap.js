@@ -6,7 +6,9 @@
  * and shadow app-level modifier combos so editor-internal defaults
  * (CM6's Mod-Enter insertBlankLine / Mod-I selectParentSyntax, Milkdown's
  * Mod-E inline code) can't double-fire under a rebound key. Bare keys are
- * never shadowed, so typing still works.
+ * never shadowed, so typing still works. A key whose action the editor cannot
+ * do is not claimed at all: it stays with the editor's defaults or the browser
+ * (the rich editor has no find of its own, so Mod-F is the browser's).
  *
  * Latent-conflict fixes baked in here (see the keybinding-layers plan):
  * - Mod-Enter precedence: the layer keymap is placed before the default
@@ -28,6 +30,18 @@ import { ACTIONS } from "./layers.js";
 import { isBareKey, platformKey, toCm6 } from "./keys.js";
 import { effectiveBindings } from "./store.js";
 import { isActionAvailable } from "../modalState.js";
+import { sourceActionMap } from "../sourceEditorActions.js";
+import { wysiwygCommandMap } from "../wysiwygEditorActions.js";
+
+/** Editor actions that noteController does, whichever editor is mounted. */
+export const SESSION_ACTIONS = new Set([
+  TOPICS.EDITOR_SAVE,
+  TOPICS.EDITOR_SAVE_CLOSE,
+  TOPICS.EDITOR_EXIT_EDIT,
+]);
+
+const canDo = (action, editorActions) =>
+  SESSION_ACTIONS.has(action) || action in editorActions;
 
 /** Every editor-resolved key of the active layer, in CM6/PM notation. */
 export function editorBoundKeys() {
@@ -52,6 +66,7 @@ export function cm6LayerKeymap() {
     // ordering), so the data binding for exit-edit is not re-added.
     if (action === TOPICS.EDITOR_EXIT_EDIT) continue;
     if (binding === "editor") {
+      if (!canDo(action, sourceActionMap)) continue;
       bindings.push({
         key: name,
         run: () => {
@@ -91,6 +106,7 @@ export function milkdownLayerKeymap() {
     // Escape default, so Esc always exits).
     if (action === TOPICS.EDITOR_EXIT_EDIT) continue;
     if (binding === "editor") {
+      if (!canDo(action, wysiwygCommandMap)) continue;
       bindings[name] = () => {
         if (!isActionAvailable(action)) return true;
         dispatchAction(action);
