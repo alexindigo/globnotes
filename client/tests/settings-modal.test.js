@@ -83,7 +83,7 @@ describe("leaving while a save is unconfirmed", () => {
       .toEqual(["Settings can't close yet", true, [["Close anyway", false], ["Stay here", false], ["Check again", false]]]);
     const read = Promise.withResolvers(); getPluginSettings.mockReturnValueOnce(read.promise);
     button("Check again", dialog()).click(); await flushPromises();
-    expect(labels()).toEqual([["Close anyway", false], ["Stay here", false], ["Checking...", true]]);
+    expect(labels()).toEqual([["Close anyway", true], ["Stay here", false], ["Checking...", true]]);
     read.reject(Error("Network Error")); await flushPromises();
     expect([labels(), wrapper.emitted("update:modelValue")]).toEqual([[["Close anyway", false], ["Stay here", false], ["Check again", false]], undefined]);
     button("Stay here", dialog()).click(); await flushPromises();

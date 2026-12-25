@@ -529,7 +529,10 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
   }
   /** Leave an unconfirmed page as it is. Sends nothing and claims nothing. */
   function leaveUnconfirmed(id) { const record = records.get(recordKey(id)); if (record?.uncertain) record.left = true; }
-  function open(id) { const record = records.get(recordKey(id)); if (record) record.left = false; }
+  function open(id) {
+    // Before a new session has read the page, its state is still in retention.
+    for (const entry of [records.get(recordKey(id)), retainedFor(id)]) if (entry) entry.left = false;
+  }
   return { snapshot, edit, commit, load, retry, resolveDeparture, reconcile, leaveUnconfirmed, open,
     settle,
     pageIds: () => currentRecords().map(record => record.id),

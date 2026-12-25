@@ -335,6 +335,8 @@ try {
   await waitUntil(() => heldPolicy ? done() : pending({ heldPolicy: null }), { label: "Owned policy request intercepted", intervalMs: 50 });
   await session.click(pageButton(multi.id, "new"));
   await session.poll("document.querySelector('[data-plugin-inventory]')?.textContent.includes('outcome is unknown')");
+  await session.poll("document.querySelector('[data-modal-top=true]')?.textContent.includes('Your change to Plugins is still being saved or checked.')");
+  await session.button("Stay here", '[data-modal-top=true]');
    assert(await inspect("!!document.querySelector('[data-plugin-inventory]') && !document.querySelector('#settings-field-message') && !document.querySelector('[data-modal-top=true]')?.textContent.includes('Unsaved changes')"), "Held inventory policy allowed page departure or unresolved-wire discard"); await invariant();
   const policyShot = await screenshot("held-policy-blocks-page");
   await session.send("Fetch.continueRequest", { requestId: heldPolicy.requestId }); held.delete(heldPolicy.requestId); heldPolicy = null;

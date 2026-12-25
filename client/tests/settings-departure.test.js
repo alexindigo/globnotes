@@ -222,6 +222,10 @@ describe("every row of the silent refusals", () => {
     f.confirm.mockResolvedValue("discard");
     expect([await f.controller.resolveDeparture("leaving"), f.controller.hasWork()]).toEqual([PROCEED, false]);
   });
+  it("row 5: Discard after a refused save drops the edits it refused", async () => {
+    const f = drivers({ confirm: async () => "discard" }); await f.open(); f.controller.edit("home", "url", "typed"); f.update.mockRejectedValueOnce(refused()); await f.controller.save("home"); await flushPromises();
+    expect([await f.controller.resolveDeparture("leaving"), f.controller.hasWork(), f.controller.state.instances[0].dirty]).toEqual([PROCEED, false, false]);
+  });
   it("row 6: a refused sync save failed; a saved one leaves without its fresh read", async () => {
     const f = drivers(); await f.open(); f.controller.edit("home", "url", "typed"); f.update.mockRejectedValueOnce(refused());
     expect(await f.controller.resolveDeparture("leaving", "save")).toEqual(blocked("failed", syncPage));
@@ -377,6 +381,18 @@ describe("the notice belongs to every way of leaving", () => {
     f.registry.read.mockResolvedValue({ values: { message: "sent" }, revision: 2 });
     expect([await f.session.actOnDepartureNotice(), f.visible.value, f.shown(), f.registry.commit.mock.calls.length]).toEqual([true, false, null, 1]);
   });
+  it("Check again finishes the reload that was asked for", async () => {
+    const f = await lostSave(); await f.session.reloadCurrentPage(); f.registry.read.mockResolvedValue({ values: { message: "sent" }, revision: 2 }); const reads = f.registry.read.mock.calls.length;
+    expect([await f.session.actOnDepartureNotice(), f.registry.read.mock.calls.length - reads]).toEqual([true, 2]);
+  });
+  it("Check again finishes closing the permissions that were asked for", async () => {
+    vi.useFakeTimers(); const f = await settings(); await permissionChoice(f); await f.session.toggleExpansion("probe"); expect(f.session.state.expandedPluginId).toBe("probe");
+    const wire = Promise.withResolvers(); api.putPluginPermissions.mockReturnValueOnce(wire.promise); void f.session.permissions.setMaster("probe", true); await vi.advanceTimersByTimeAsync(0);
+    const closing = f.session.toggleExpansion("probe"); await vi.advanceTimersByTimeAsync(10_001);
+    expect([await closing, f.shown().title, f.session.state.expandedPluginId]).toEqual([false, "These permissions can't be closed yet", "probe"]);
+    wire.resolve({ view: { ...permissionView, revision: 2, allowNetwork: true } }); await vi.advanceTimersByTimeAsync(0);
+    expect([await f.session.actOnDepartureNotice(), f.session.state.expandedPluginId]).toEqual([true, null]);
+  });
   it("a refused save on another page leads there and leaves the page on screen alone", async () => {
     const f = await settings(); await f.session.selectPage(probe.id); await f.session.selectPage("core:appearance");
     f.session.pageState.edit(probe.id, "message", "typed"); f.registry.commit.mockRejectedValue(refused());
@@ -433,6 +449,17 @@ describe("Close anyway leaves an unconfirmed page as it is", () => {
     expect([page(f), await f.session.requestClose()]).toEqual([waiting, false]);
     f.registry.read.mockResolvedValue({ values: { message: "sent" }, revision: 2 });
     expect([await f.session.actOnDepartureNotice(), f.visible.value]).toEqual([true, false]);
+  });
+  it("is taken back by opening the page before its values are read again", async () => {
+    const f = await lostSave(); await f.session.selectPage("core:appearance"); await f.session.leaveAnyway();
+    f.registry.read.mockResolvedValue({ values: { message: "old" }, revision: 1 }); f.config.sessionGeneration = "next"; await nextTick();
+    expect([await f.session.selectPage(probe.id), page(f), await f.session.requestClose()]).toEqual([true, waiting, false]);
+  });
+  it("can't be pressed while a check runs, which could still send the write again", async () => {
+    const f = await lostSave(), read = Promise.withResolvers(); await f.session.requestClose(); f.registry.read.mockReturnValueOnce(read.promise);
+    const checking = f.session.actOnDepartureNotice();
+    expect([f.shown().checking, await f.session.leaveAnyway(), f.visible.value]).toEqual([true, false, true]);
+    read.reject(lost()); expect([await checking, f.shown().checking, await f.session.leaveAnyway()]).toEqual([false, false, true]);
   });
   it("is not offered while the save still runs", async () => {
     vi.useFakeTimers(); const f = await settings(), wire = Promise.withResolvers(); await f.session.selectPage(probe.id); f.registry.commit.mockReturnValueOnce(wire.promise);

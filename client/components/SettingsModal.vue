@@ -136,6 +136,7 @@
     :hide-unavailable="!departureNotice?.action"
     cancel-button-text="Stay here"
     :reject-button-text="departureNotice?.leaveLabel"
+    :reject-disabled="departureNotice?.checking"
     @update:model-value="() => {}"
     @confirm="session.actOnDepartureNotice"
     @reject="session.leaveAnyway"

@@ -296,7 +296,7 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
     // A refused write is known not to be saved, so leaving may drop it whole.
     if (data.busy || data.reviewing || data.unknown || id && data.needsReview) return false;
     if (id) { const record = data.records.get(id); if (record) { record.drafts = {}; record.errors = {}; record.changed = false; record.draftDeclaration = null; } for (const key of inputs.keys()) if (key.startsWith(`${id}:`)) inputs.delete(key); }
-    else { for (const key of data.records.keys()) discard(key); inputs.clear(); operation.value = null; data.needsReview = false; data.message = ""; data.adding = false; data.label = ""; }
+    else { data.needsReview = false; for (const key of data.records.keys()) discard(key); inputs.clear(); operation.value = null; data.message = ""; data.adding = false; data.label = ""; }
     updateUnload(); return true;
   }
   async function settle() {

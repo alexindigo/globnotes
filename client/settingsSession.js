@@ -359,7 +359,9 @@ export function createSettingsSession({
   }
   async function reloadCurrentPage() {
     const id = currentPageId.value;
-    if (await departures.leave({ reason: "reloading", steps: () => [pageStep(() => [id])] })) await pageState.load(id);
+    let loading;
+    await departures.leave({ reason: "reloading", steps: () => [pageStep(() => [id])], commit() { loading = pageState.load(id); } });
+    await loading;
   }
   function askRisk(title, message, confirmText, confirmStyle) {
     if (!confirmText || !['cta','danger'].includes(confirmStyle)) throw Error('Risk decisions require an explicit action label and style');
@@ -410,12 +412,17 @@ export function createSettingsSession({
     return row?.hasServer ? changeExpansion(id) : true;
   }
   async function changeExpansion(next) {
-    const previous=expandedPluginId.value;
-    if (previous && previous !== next && !await departures.leave({ reason: "collapsing plugin permissions", steps: () => [permissionStep(() => [previous])] })) return false;
-    if(next&&!pluginRows.value.some(row=>row.id===next&&row.hasServer))return false;
-    expandedPluginId.value=next;
-    if (next) await permissions.load(next);
-    return true;
+    const previous = expandedPluginId.value;
+    let changed = false, loading;
+    function commit() {
+      if (next && !pluginRows.value.some(row => row.id === next && row.hasServer)) return;
+      expandedPluginId.value = next; changed = true;
+      if (next) loading = permissions.load(next);
+    }
+    const steps = () => previous && previous !== next ? [permissionStep(() => [previous])] : [];
+    await departures.leave({ reason: "collapsing plugin permissions", steps, commit });
+    await loading;
+    return changed;
   }
   const toggleExpansion=id=>changeExpansion(expandedPluginId.value===id?null:id);
   async function resolveCoreDeparture(reason, confirmedDecision) {

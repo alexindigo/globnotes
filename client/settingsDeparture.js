@@ -107,7 +107,8 @@ export function createSettingsDepartures({ currentPageId, showPage }) {
   /** Leave as the user asked, with the named page's write still unconfirmed. */
   async function leaveAnyway() {
     const own = shown.value;
-    if (!own?.leaveUnconfirmed) return false;
+    // A check may still send the write again, so it finishes first.
+    if (!own?.leaveUnconfirmed || checking.value) return false;
     own.leaveUnconfirmed(own.outcome.page);
     dismiss();
     return await leave(own.departure);
