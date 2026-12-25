@@ -19,7 +19,12 @@ import {
 import { ACTIONS } from "../keybindings/layers.js";
 import { sourceActionMap } from "../sourceEditorActions.js";
 import { wysiwygCommandMap } from "../wysiwygEditorActions.js";
-import { setLayer } from "../keybindings/store.js";
+import {
+  removeCustomBinding,
+  setCustomBinding,
+  setLayer,
+} from "../keybindings/store.js";
+import { registerPluginCommand } from "../commands.js";
 
 const views = [];
 afterEach(() => { for (const view of views.splice(0)) view.destroy(); });
@@ -153,6 +158,40 @@ describe("editor keymap latent conflicts", () => {
       heading: claims("1", { altKey: true }),
       appLevel: claims("o"),
     }).toEqual({ save: true, bold: true, heading: true, appLevel: true });
+  });
+
+  it("mounted editors give a key up when a plugin command takes it", () => {
+    setLayer("custom");
+    const id = "plugin:sample:stamp";
+    setCustomBinding(id, { mac: "Cmd+B", other: "Ctrl+B" });
+    const events = [];
+    const unsubscribe = subscribe(TOPICS.EDITOR_TOGGLE_BOLD, () =>
+      events.push("bold"));
+    const source = makeView("one two");
+    const { handleKeyDown } = milkdownLayerKeymap().props;
+    const pressBoth = () => {
+      keydown(source, "b", { ctrlKey: true });
+      return handleKeyDown(
+        { state: {}, dispatch() {} },
+        new KeyboardEvent("keydown", { key: "b", ctrlKey: true }),
+      );
+    };
+    let release;
+    try {
+      expect([pressBoth(), events.splice(0)]).toEqual([true, ["bold", "bold"]]);
+      // Plugins can arrive after the editor is open.
+      release = registerPluginCommand(
+        "sample",
+        { id: "stamp", label: "Stamp", target: "browser" },
+        () => {},
+      );
+      expect([pressBoth(), events.splice(0)]).toEqual([false, []]);
+    } finally {
+      release?.();
+      unsubscribe();
+      removeCustomBinding(id);
+      setLayer("obsidian");
+    }
   });
 
   it("each editor action is done by the page or by the editors, and only find is missing in the rich one", () => {

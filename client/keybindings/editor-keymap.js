@@ -43,6 +43,13 @@ export const SESSION_ACTIONS = new Set([
 const canDo = (action, editorActions) =>
   SESSION_ACTIONS.has(action) || action in editorActions;
 
+/** Whether a key still means what it did when the editor's keymap was built:
+ * a plugin's command can arrive later and take the key. */
+const stillBound = (action, key) =>
+  editorBoundKeys().some((bound) =>
+    bound.action === action && bound.key === key
+  );
+
 /** Every editor-resolved key of the active layer, in CM6/PM notation. */
 export function editorBoundKeys() {
   const keys = [];
@@ -70,6 +77,7 @@ export function cm6LayerKeymap() {
       bindings.push({
         key: name,
         run: () => {
+          if (!stillBound(action, key)) return false;
           if (!isActionAvailable(action)) return true;
           dispatchAction(action);
           return true;
@@ -108,6 +116,7 @@ export function milkdownLayerKeymap() {
     if (binding === "editor") {
       if (!canDo(action, wysiwygCommandMap)) continue;
       bindings[name] = () => {
+        if (!stillBound(action, key)) return false;
         if (!isActionAvailable(action)) return true;
         dispatchAction(action);
         return true;

@@ -113,6 +113,29 @@ describe("keybinding store", () => {
     );
   });
 
+  it("a plugin command takes its key only while the plugin is there", async () => {
+    const store = await freshStore();
+    const { registerPluginCommand } = await import("../commands.js");
+    store.setLayer("custom");
+    const id = "plugin:sample:stamp";
+    const key = { mac: "Cmd+B", other: "Ctrl+B" };
+    store.setCustomBinding(id, key);
+    const bold = LAYERS.obsidian.bindings[TOPICS.EDITOR_TOGGLE_BOLD];
+    const both = () => {
+      const bindings = store.effectiveBindings();
+      return [bindings[id], bindings[TOPICS.EDITOR_TOGGLE_BOLD]];
+    };
+    expect(both()).toEqual([key, bold]);
+    const release = registerPluginCommand(
+      "sample",
+      { id: "stamp", label: "Stamp", target: "browser" },
+      () => {},
+    );
+    expect(both()).toEqual([key, undefined]);
+    release();
+    expect(both()).toEqual([key, bold]);
+  });
+
   it("custom overrides persist under globnotes-keybindings-custom", async () => {
     const store = await freshStore();
     store.setLayer("custom");

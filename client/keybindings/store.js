@@ -11,6 +11,9 @@
 
 import { ref } from "vue";
 import { publish, TOPICS } from "../bus/index.js";
+// Cycle note: commands.js reads the bindings from here; both sides use the
+// imports inside functions only, never at module-evaluation time.
+import { hasCommand } from "../commands.js";
 import {
   CUSTOM_BASE_LAYER_ID,
   CUSTOM_LAYER_ID,
@@ -49,11 +52,16 @@ export function currentLayer() {
 }
 
 /** The base bindings without the keys that an override uses for something
- * else: the user's choice wins, also over keys the base gains later. */
+ * else: the user's choice wins, also over keys the base gains later. The
+ * command of a plugin that is not there takes no key. */
 function baseBindingsBeside(overrides) {
   const keys = (binding) =>
     [binding, binding.alias].filter(Boolean).map(platformKey);
-  const taken = new Set(Object.values(overrides).flatMap(keys));
+  const taken = new Set(
+    Object.entries(overrides)
+      .filter(([action]) => !action.startsWith("plugin:") || hasCommand(action))
+      .flatMap(([, binding]) => keys(binding)),
+  );
   const free = {};
   for (
     const [action, binding] of Object.entries(
