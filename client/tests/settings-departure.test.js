@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { nextTick, reactive, ref } from "vue";
+import { nextTick, reactive, ref, watch } from "vue";
 import { flushPromises } from "@vue/test-utils";
 import { accountProjection } from "./helpers/account-projection.js";
 import { blocked, canLeave, createSettingsDepartures, departureNotice, KEPT, PROCEED, runDeparture } from "../settingsDeparture.js";
@@ -341,6 +341,13 @@ describe("every row of the silent refusals", () => {
     expect([await leaving, f.shown(), f.visible.value, f.onCreateVault.mock.calls, f.onSelectVault.mock.calls]).toEqual([false,
       notice(title, "Your account, access or vault changed in the meantime.", null), true, [], []]);
   });
+});
+
+it("a page starts loading in the turn that shows it, before it can render", async () => {
+  const activate = vi.fn(), started = [];
+  const f = await settings({ createDrivers: () => ({ state: {}, activate, resolveDeparture: async () => PROCEED, dispose() {} }) });
+  closes.push(watch(() => f.session.state.currentPageId, () => queueMicrotask(() => started.push(activate.mock.calls.length)), { flush: "sync" }));
+  expect([await f.session.selectPage("core:sync"), started]).toEqual([true, [1]]);
 });
 
 describe("the notice belongs to every way of leaving", () => {

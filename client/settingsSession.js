@@ -308,9 +308,11 @@ export function createSettingsSession({
   }
   async function selectPage(id) {
     if (!navigable(id)) return false;
+    let loading;
+    // The load starts in the turn that shows the page, before it can render.
     if (!await departures.leave({ reason: "changing pages", steps: () => id === currentPageId.value ? [] : currentPageSteps(),
-      current: () => navigable(id), commit: () => installPage(id) })) return false;
-    await loadPage(id);
+      current: () => navigable(id), commit() { installPage(id); loading = loadPage(id); } })) return false;
+    await loading;
     return true;
   }
   /** Go to the page a notice names. The page on screen keeps its own work. */
