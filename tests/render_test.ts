@@ -112,6 +112,15 @@ Deno.test("render: a numbered list keeps the number it starts with", async () =>
       '<ol data-source-line="0" data-line="L1" start="2024" ' +
         'style="--list-indent: calc(4ch + 12px)"><li><p>year</p>\n</li>\n</ol>\n',
     );
+    // The longest number counts, and only the list's own items.
+    const lists = await renderMarkdown(
+      "999. a\n     1. b\n     2. c\n1000. d\n\ntext\n\n998. e\n     - f\n     - g\n999. h\n",
+    );
+    assertEquals(lists.match(/<ol[^>]*>/g), [
+      '<ol data-source-line="0" data-line="L1" start="999" style="--list-indent: calc(4ch + 12px)">',
+      '<ol data-source-line="1" data-line="L2">',
+      '<ol data-source-line="7" data-line="L8" start="998">',
+    ]);
   } finally {
     await Deno.remove(vault, { recursive: true });
   }

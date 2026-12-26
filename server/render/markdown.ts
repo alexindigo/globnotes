@@ -113,10 +113,18 @@ export function createMarkdown(): MarkdownIt {
 
   installTaskLists(md);
   md.core.ruler.push("long_list_numbers", ({ tokens }) => {
+    const open: { list: typeof tokens[number]; items: number }[] = [];
     for (const token of tokens) {
-      if (token.type !== "ordered_list_open") continue;
-      const style = longNumberIndent(Number(token.attrGet("start") ?? 1));
-      if (style) token.attrSet("style", style);
+      if (/^(ordered|bullet)_list_open$/.test(token.type)) {
+        open.push({ list: token, items: 0 });
+      } else if (token.type === "list_item_open") {
+        open[open.length - 1].items++;
+      } else if (/^(ordered|bullet)_list_close$/.test(token.type)) {
+        const { list, items } = open.pop()!;
+        const style = token.type === "ordered_list_close" &&
+          longNumberIndent(Number(list.attrGet("start") ?? 1), items);
+        if (style) list.attrSet("style", style);
+      }
     }
   });
   return md;

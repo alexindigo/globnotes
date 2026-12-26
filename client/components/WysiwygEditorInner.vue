@@ -66,7 +66,7 @@ const { get: getEditor } = useEditor((root) =>
       ctx.set(rootCtx, root);
       ctx.set(defaultValueCtx, props.initialValue ?? "");
       ctx.set(orderedListAttr.key, (node) => {
-        const style = longNumberIndent(node.attrs.order);
+        const style = longNumberIndent(node.attrs.order, node.childCount);
         return style ? { style } : {};
       });
       ctx.get(listenerCtx).mounted(ctx => {

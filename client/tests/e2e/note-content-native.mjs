@@ -29,6 +29,12 @@ between
 
 between
 
+998. before
+999. nearly
+1000. thousand
+
+between
+
 2024. year
 
 between
@@ -132,10 +138,10 @@ function measureContent(selector) {
   const code = css(root.querySelector("p code")), gone = root.querySelector("s, del"), rule = css(root.querySelector("hr"));
   return {
     items: Object.fromEntries(["bullet one", "bullet two", "bullet three", "bullet last", "seven", "eight",
-      "mixed bullet", "mixed number", "hundred", "item 10", "loose one", "loose two", "quoted bullet"].map(text => [text, item(text)])),
+      "mixed bullet", "mixed number", "hundred", "item 10", "thousand", "year", "longest", "loose one", "loose two", "quoted bullet"].map(text => [text, item(text)])),
     start: root.querySelector("ol").start,
     clipped: [clipped(8, "eight"), clipped(100, "hundred"), clipped(10, "item 10"),
-      clipped(2024, "year"), clipped(888888888, "longest")],
+      clipped(1000, "thousand"), clipped(2024, "year"), clipped(888888888, "longest")],
     looseGap: round(second.top - first.bottom),
     tasks: Object.fromEntries(["open task", "done task", "nested task"].map(text => [text, task(text)])),
     quotes: Object.fromEntries(["quote text", "nested quote"].map(text => [text, quote(text)])),
@@ -153,10 +159,11 @@ const EXPECTED = {
   items: {
     "bullet one": bullet(24), "bullet two": bullet(48), "bullet three": bullet(72), "bullet last": bullet(24),
     seven: number(24), eight: number(24), "mixed bullet": bullet(48), "mixed number": number(72),
-    hundred: number(36), "item 10": number(36), "loose one": bullet(24), "loose two": bullet(24), "quoted bullet": bullet(44),
+    hundred: number(36), "item 10": number(36), thousand: number(52.2), year: number(52.2), longest: number(102.4),
+    "loose one": bullet(24), "loose two": bullet(24), "quoted bullet": bullet(44),
   },
   start: 7,
-  clipped: [0, 0, 0, 0, 0],
+  clipped: [0, 0, 0, 0, 0, 0],
   looseGap: 16,
   tasks: { "open task": box(24, "control-border"), "done task": box(24, "brand"), "nested task": box(48, "control-border") },
   quotes: {
