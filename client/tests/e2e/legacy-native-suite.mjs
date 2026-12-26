@@ -15,7 +15,7 @@ export const SELECTION = [
   ["native-ownership-control"], ["native-actions-control"], ["button-icons"], ["save-preview"],
   ["identity-session-native"], ["identity-account-native"], ["identity-access-native"],
   ["vault-creation-native"], ["multi-vault-native"], ["vault-picker-native"], ["note-recovery-native"],
-  ["line-wrap"], ["ctrl-f-search"], ["anchor-history"], ["setup-wizard"], ["setup-totp-desktop"], ["layered-config-native"],
+  ["line-wrap"], ["ctrl-f-search"], ["rich-headings-native"], ["anchor-history"], ["setup-wizard"], ["setup-totp-desktop"], ["layered-config-native"],
   ["autosave-timer"], ["hub-safe-saves-native"], ["hub-writers-gate-native"], ["html-safety"], ["background-connections-native"], ["reauthentication-native"], ["account-reload-native"],
   ["conflict-inbox-native"], ["conflict-inbox-native", "narrow-status"], ["conflict-resolution-native"], ["conflict-review-native"],
   ["sync-settings-native"], ["sync-driver-native"], ["sync-status-native"], ...prefixAuthSelection(),
@@ -150,6 +150,8 @@ export const CASE_DURATION_MS = {
   "save-preview": 71876,
   "line-wrap": 9820,
   "ctrl-f-search": 14711,
+  // Measured on Ark with the Chromium sidecar.
+  "rich-headings-native": 28207,
   "anchor-history": 68015,
   "setup-wizard": 40500,
   "setup-totp-desktop": 28763,

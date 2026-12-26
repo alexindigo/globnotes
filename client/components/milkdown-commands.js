@@ -60,8 +60,8 @@ export function callCommand(editor, name) {
   editor.action((ctx) => {
     const view = ctx.get(editorViewCtx);
     if (/^h[1-6]$/.test(name)) {
-      const level = Number(name.slice(1));
-      ctx.get(commandsCtx).call(wrapInHeadingCommand.key, { level });
+      // The level itself: anything else is stored as it is and saved as text.
+      ctx.get(commandsCtx).call(wrapInHeadingCommand.key, Number(name.slice(1)));
     } else {
       const fn = commands[name];
       if (fn) fn(ctx);
@@ -127,20 +127,47 @@ function findLinkMark(view) {
   return found;
 }
 
-/** Link at the cursor/selection as { href, text } for the popover, or
- * null when the cursor isn't in a link. */
+/** Address of the link at the cursor/selection, for the popover, or null
+ * when there is none. */
 export function readLink(editor) {
   if (!editor) return null;
   return editor.action((ctx) => {
+    const mark = findLinkMark(ctx.get(editorViewCtx));
+    return mark ? { href: mark.attrs.href || "" } : null;
+  });
+}
+
+/** Start and end of the text around `$pos` that has `mark`. */
+function markRange($pos, mark) {
+  const { parent } = $pos;
+  const has = (index) => mark.isInSet(parent.maybeChild(index)?.marks ?? []);
+  let first = $pos.index();
+  // At its end, the mark is on the text before the cursor.
+  if (!has(first)) first--;
+  let last = first;
+  while (first > 0 && has(first - 1)) first--;
+  while (has(last + 1)) last++;
+  return { from: $pos.posAtIndex(first), to: $pos.posAtIndex(last + 1) };
+}
+
+/** Link the selected text, or the whole link that the cursor is in, to
+ * `href`. A cursor elsewhere gets the address itself as a link. */
+export function insertLinkCommand(editor, href) {
+  if (!editor) return;
+  editor.action((ctx) => {
     const view = ctx.get(editorViewCtx);
-    const { state } = view;
-    const { empty, from, to } = state.selection;
-    const mark = findLinkMark(view);
-    if (!mark) return null;
-    return {
-      href: mark.attrs.href || "",
-      text: empty ? "" : state.doc.textBetween(from, to),
-    };
+    const { state, dispatch } = view;
+    const { empty, $from } = state.selection;
+    const linkType = state.schema.marks.link;
+    const link = linkType.create({ href });
+    const existing = empty ? findLinkMark(view) : null;
+    if (!empty || existing) {
+      const { from, to } = existing ? markRange($from, existing) : state.selection;
+      dispatch(state.tr.addMark(from, to, link));
+    } else if ($from.parent.type.allowsMarkType(linkType)) {
+      dispatch(state.tr.insert($from.pos, state.schema.text(href, [link])));
+    }
+    view.focus();
   });
 }
 
