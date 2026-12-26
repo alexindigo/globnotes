@@ -45,8 +45,9 @@ launcher=(bash "$run/source/.devcontainer/run.sh")
 # GLOBNOTES_CHECK_LAUNCHER=<program> runs the same two steps elsewhere, such as
 # on a machine with more room. It takes run.sh's arguments and returns its result.
 if [[ -n "${GLOBNOTES_CHECK_LAUNCHER:-}" ]]; then
-    [[ -x "$GLOBNOTES_CHECK_LAUNCHER" ]] || fail "GLOBNOTES_CHECK_LAUNCHER is not a program: $GLOBNOTES_CHECK_LAUNCHER"
-    launcher=("$GLOBNOTES_CHECK_LAUNCHER")
+    program="$(type -P -- "$GLOBNOTES_CHECK_LAUNCHER")" ||
+        fail "GLOBNOTES_CHECK_LAUNCHER is not a program: $GLOBNOTES_CHECK_LAUNCHER"
+    launcher=("$program")
 fi
 status=0
 "${launcher[@]}" --source "$run/source" --run-dir "$run/run" -- \
