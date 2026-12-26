@@ -160,6 +160,28 @@ describe("editor keymap latent conflicts", () => {
     }).toEqual({ save: true, bold: true, heading: true, appLevel: true });
   });
 
+  it("editors keep the characters of a bare or shifted app shortcut", () => {
+    setLayer("custom");
+    const action = TOPICS.APP_OPEN_SETTINGS;
+    const claims = (shortcut, key, options) => {
+      setCustomBinding(action, { mac: shortcut, other: shortcut });
+      const event = () => new KeyboardEvent("keydown", { key, cancelable: true, ...options });
+      const typed = event();
+      makeView().contentDOM.dispatchEvent(typed);
+      const { handleKeyDown } = milkdownLayerKeymap().props;
+      return [typed.defaultPrevented, handleKeyDown({ state: {}, dispatch() {} }, event())];
+    };
+    try {
+      expect(claims("E", "e")).toEqual([false, false]);
+      expect(claims("Shift+E", "E", { shiftKey: true })).toEqual([false, false]);
+      expect(claims("+", "-")).toEqual([false, false]);
+      expect(claims("Ctrl+J", "j", { ctrlKey: true })).toEqual([true, true]);
+    } finally {
+      removeCustomBinding(action);
+      setLayer("obsidian");
+    }
+  });
+
   it("mounted editors give a key up when a plugin command takes it", () => {
     setLayer("custom");
     const id = "plugin:sample:stamp";

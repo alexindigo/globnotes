@@ -11,7 +11,7 @@ import {
   LAYERS,
   LAYER_ORDER,
 } from "../keybindings/layers.js";
-import { isBareKey, toCm6, toMousetrap } from "../keybindings/keys.js";
+import { isGlobalKey, toCm6, toMousetrap } from "../keybindings/keys.js";
 
 describe("keybinding layer matrix", () => {
   it("resolves every id in LAYER_ORDER (Custom resolved by the store)", () => {
@@ -115,17 +115,31 @@ describe("keybinding layer matrix", () => {
       mac: "Cmd+O",
       other: "Ctrl+O",
     });
-    expect(isBareKey(LAYERS[DEFAULT_LAYER_ID].bindings[TOPICS.APP_OPEN_SWITCHER].other)).toBe(false);
+    expect(isGlobalKey(LAYERS[DEFAULT_LAYER_ID].bindings[TOPICS.APP_OPEN_SWITCHER].other)).toBe(true);
     expect(LAYER_ORDER).not.toContain("legacy");
     expect(LAYERS.legacy).toBeUndefined();
   });
 });
 
 describe("key notation converters", () => {
-  it("lowercases for Mousetrap", () => {
-    expect(toMousetrap("Cmd+Shift+K")).toBe("cmd+shift+k");
+  it("uses Mousetrap's names, where Cmd is meta", () => {
+    expect(toMousetrap("Cmd+Shift+K")).toBe("meta+shift+k");
+    expect(toMousetrap("Ctrl+Cmd+Alt+E")).toBe("ctrl+meta+alt+e");
     expect(toMousetrap("Ctrl+Alt+N")).toBe("ctrl+alt+n");
     expect(toMousetrap("Escape")).toBe("escape");
+    expect(["+", "Shift++", "Ctrl++"].map(toMousetrap)).toEqual([
+      "+",
+      "shift++",
+      "ctrl++",
+    ]);
+  });
+
+  it("has no Mousetrap sequence for a modifier it does not know", () => {
+    expect(["Hyper+E", "Hyper+Ctrl+E", "E+K"].map(toMousetrap)).toEqual([
+      null,
+      null,
+      null,
+    ]);
   });
 
   it("maps Cmd to CM6 Mod and keeps literal Ctrl", () => {
@@ -141,9 +155,22 @@ describe("key notation converters", () => {
     expect(toCm6("Alt+C")).toBe("Alt-c");
   });
 
-  it("detects bare keys", () => {
-    expect(isBareKey("E")).toBe(true);
-    expect(isBareKey("Escape")).toBe(true);
-    expect(isBareKey("Ctrl+K")).toBe(false);
+  it("only a key with Ctrl, Cmd or Alt is global", () => {
+    const keys = [
+      ["Ctrl+K", true],
+      ["Cmd+K", true],
+      ["Alt+K", true],
+      ["Cmd+Shift+K", true],
+      ["Ctrl++", true],
+      ["E", false],
+      ["Escape", false],
+      ["Shift+E", false],
+      ["Shift+Tab", false],
+      ["+", false],
+      ["Shift++", false],
+      ["Hyper+E", false],
+      ["Hyper+Ctrl+E", false],
+    ];
+    expect(keys.map(([key]) => [key, isGlobalKey(key)])).toEqual(keys);
   });
 });

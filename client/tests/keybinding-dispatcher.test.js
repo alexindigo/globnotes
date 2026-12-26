@@ -10,6 +10,10 @@ import {
   rebindDispatcher,
   resolveAction,
 } from "../keybindings/dispatcher.js";
+import { ACTIONS, LAYERS } from "../keybindings/layers.js";
+import { effectiveBindings, removeCustomBinding, setCustomBinding, setLayer } from "../keybindings/store.js";
+import { registerPluginCommand } from "../commands.js";
+import { createCoreSettingsAdapters } from "../coreSettingsAdapters.js";
 
 // Mousetrap reads e.which (not e.key); jsdom's KeyboardEvent ignores
 // keyCode in its init dict, so define it post-construction.
@@ -168,3 +172,229 @@ describe("dispatcher", () => {
     } finally { dialog.dispose(); }
   });
 });
+
+// A US keyboard: [key code, character, character with Shift]. Digits, letters,
+// punctuation and Space, then the numeric keypad.
+const PRINTABLE_KEYS = [
+  ...[..."0123456789"].map((c, i) => [c.charCodeAt(0), c, ")!@#$%^&*("[i]]),
+  ...[..."abcdefghijklmnopqrstuvwxyz"].map((c) => [
+    c.toUpperCase().charCodeAt(0),
+    c,
+    c.toUpperCase(),
+  ]),
+  [32, " ", " "],
+  [186, ";", ":"],
+  [187, "=", "+"],
+  [188, ",", "<"],
+  [189, "-", "_"],
+  [190, ".", ">"],
+  [191, "/", "?"],
+  [192, "`", "~"],
+  [219, "[", "{"],
+  [220, "\\", "|"],
+  [221, "]", "}"],
+  [222, "'", '"'],
+  ...[..."0123456789"].map((c, i) => [96 + i, c, c]),
+  ...[[106, "*"], [107, "+"], [109, "-"], [110, "."], [111, "/"]]
+    .map(([code, c]) => [code, c, c]),
+];
+const isLetter = (character) => /[a-z]/i.test(character);
+const swapCase = (character) =>
+  character === character.toUpperCase()
+    ? character.toLowerCase()
+    : character.toUpperCase();
+
+/** Press and release one key as a browser does: the character follows only a
+ * keydown that nobody cancelled. Returns the character that arrives. */
+function strike(target, code, character, modifiers = {}) {
+  const shown = { key: character, ...modifiers };
+  const down = keyEvent("keydown", code, shown);
+  target.dispatchEvent(down);
+  let typed = "";
+  if (!down.defaultPrevented && !modifiers.ctrlKey && !modifiers.metaKey) {
+    const press = keyEvent("keypress", character.charCodeAt(0), shown);
+    target.dispatchEvent(press);
+    if (!press.defaultPrevented) typed = character;
+  }
+  target.dispatchEvent(keyEvent("keyup", code, shown));
+  return typed;
+}
+
+/** Every printable key: plain, with Shift, and both again with Caps Lock. */
+function typeEverything(target) {
+  const expected = [], typed = [];
+  for (const capsLock of [false, true]) {
+    for (const shiftKey of [false, true]) {
+      for (const [code, plain, shifted] of PRINTABLE_KEYS) {
+        const character = shiftKey ? shifted : plain;
+        const text = capsLock && isLetter(character)
+          ? swapCase(character)
+          : character;
+        const name = `${capsLock ? "Caps " : ""}${shiftKey ? "Shift " : ""}${code} `;
+        expected.push(name + text);
+        typed.push(name + strike(target, code, text, { shiftKey }));
+      }
+    }
+  }
+  return { expected, typed };
+}
+
+/** Press a shortcut written as in the layers ("Cmd+Shift+P"). */
+function pressShortcut(target, shortcut) {
+  const parts = shortcut.split("+"), name = parts.pop();
+  const [code] = PRINTABLE_KEYS.find(([, plain]) => plain === name.toLowerCase());
+  strike(target, code, name.toLowerCase(), {
+    ctrlKey: parts.includes("Ctrl"),
+    metaKey: parts.includes("Cmd"),
+    altKey: parts.includes("Alt"),
+    shiftKey: parts.includes("Shift"),
+  });
+}
+
+const APP_ACTIONS = Object.keys(ACTIONS).filter((action) =>
+  ACTIONS[action].binding === "app"
+);
+const PLUGIN_COMMAND = "plugin:sample:stamp";
+
+describe.each([["MacIntel", "mac"], ["Linux x86_64", "other"]])(
+  "typing and shortcuts on %s",
+  (platform, side) => {
+    let events, releases;
+    const field = (type) => {
+      const input = Object.assign(document.createElement("input"), { type });
+      document.body.append(input);
+      releases.push(() => input.remove());
+      return input;
+    };
+    beforeEach(() => {
+      localStorage.clear();
+      vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+      events = [];
+      releases = APP_ACTIONS.map((action) =>
+        subscribe(action, () => events.push(action))
+      );
+      releases.push(registerPluginCommand(
+        "sample",
+        { id: "stamp", label: "Stamp", target: "browser" },
+        () => events.push(PLUGIN_COMMAND),
+      ));
+      initDispatcher();
+      rebindDispatcher();
+    });
+    afterEach(() => {
+      setLayer("custom");
+      for (const action of [...APP_ACTIONS, PLUGIN_COMMAND]) {
+        removeCustomBinding(action);
+      }
+      setLayer("obsidian");
+      for (const release of releases) release();
+      vi.restoreAllMocks();
+    });
+
+    function expectTypingUntouched(label) {
+      for (const type of ["text", "password"]) {
+        const { expected, typed } = typeEverything(field(type));
+        expect(typed, `${label}, ${type} field`).toEqual(expected);
+      }
+      expect(events, label).toEqual([]);
+    }
+
+    it("no keymap takes a character from a form field", () => {
+      for (const id of Object.keys(LAYERS)) {
+        setLayer(id);
+        expectTypingUntouched(id);
+      }
+    });
+
+    it("no custom shortcut takes a character from a form field", () => {
+      setLayer("custom");
+      const modifiers = ["", "Shift+", "Cmd+", "Ctrl+Cmd+Alt+Shift+"];
+      for (const action of [TOPICS.APP_OPEN_SETTINGS, PLUGIN_COMMAND]) {
+        for (const modifier of modifiers) {
+          for (const key of ["E", "/", "+"]) {
+            const shortcut = modifier + key;
+            setCustomBinding(action, { mac: shortcut, other: shortcut });
+            expectTypingUntouched(`${action} on ${shortcut}`);
+          }
+        }
+        removeCustomBinding(action);
+      }
+    });
+
+    it("each app shortcut of each keymap works once, in and out of a field", () => {
+      const targets = [document.body, field("text"), field("password")];
+      let pressed = 0;
+      for (const id of Object.keys(LAYERS)) {
+        setLayer(id);
+        for (const [action, binding] of Object.entries(effectiveBindings())) {
+          if (!APP_ACTIONS.includes(action)) continue;
+          for (const target of targets) {
+            pressShortcut(target, binding[side]);
+            expect(events.splice(0), `${id} ${binding[side]}`)
+              .toEqual([binding.fallback ?? action]);
+            pressed++;
+          }
+        }
+      }
+      expect(pressed).toBeGreaterThan(0);
+    });
+
+    it("a recorded Cmd or Super shortcut works once, in and out of a field", async () => {
+      setLayer("custom");
+      const settings = createCoreSettingsAdapters({
+        getBrand: () => ({}), applyBrand() {}, writable: () => true,
+        writeBrand: async () => ({}), readBrand: async () => ({}),
+      });
+      releases.push(() => settings.dispose());
+      // The browser reports Cmd and the Windows/Super key alike, as meta.
+      const shortcut = "Cmd+J";
+      for (const action of [TOPICS.APP_OPEN_SETTINGS, PLUGIN_COMMAND]) {
+        settings.startCapture(action);
+        settings.captureKey(keyEvent("keydown", 74, { key: "j", metaKey: true }));
+        expect(effectiveBindings()[action].mac).toBe(shortcut);
+        for (const target of [document.body, field("text"), field("password")]) {
+          pressShortcut(target, shortcut);
+          await Promise.resolve();
+          expect(events.splice(0), `${action} on ${platform}`).toEqual([action]);
+        }
+        expectTypingUntouched(`${action} recorded as ${shortcut}`);
+        removeCustomBinding(action);
+      }
+    });
+
+    it("a bare or shifted custom key works outside a field only", async () => {
+      setLayer("custom");
+      for (const [shortcut, modifiers] of [["E", {}], ["Shift+E", { shiftKey: true }]]) {
+        for (const action of [TOPICS.APP_OPEN_SETTINGS, PLUGIN_COMMAND]) {
+          setCustomBinding(action, { mac: shortcut, other: shortcut });
+          const character = modifiers.shiftKey ? "E" : "e";
+          expect(strike(field("text"), 69, character, modifiers)).toBe(character);
+          expect(events, shortcut).toEqual([]);
+          strike(document.body, 69, character, modifiers);
+          await Promise.resolve();
+          expect(events.splice(0), shortcut).toEqual([action]);
+          removeCustomBinding(action);
+        }
+      }
+    });
+
+    it("a shortcut with an unknown modifier is skipped with one error", () => {
+      setLayer("custom");
+      const report = vi.spyOn(console, "error").mockImplementation(() => {});
+      for (const action of [TOPICS.APP_OPEN_SETTINGS, PLUGIN_COMMAND]) {
+        report.mockClear();
+        setCustomBinding(action, { mac: "Hyper+E", other: "Hyper+E" });
+        expect(report.mock.calls).toEqual([[
+          `Shortcut "Hyper+E" for ${action} has an unknown modifier and is not used.`,
+        ]]);
+        expectTypingUntouched("Hyper+E");
+        strike(document.body, 69, "e");
+        expect(events).toEqual([]);
+        // The others still work.
+        pressShortcut(document.body, LAYERS.obsidian.bindings[TOPICS.APP_OPEN_SWITCHER][side]);
+        expect(events.splice(0)).toEqual([TOPICS.APP_OPEN_SWITCHER]);
+        removeCustomBinding(action);
+      }
+    });
+  },
+);

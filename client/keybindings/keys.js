@@ -10,7 +10,9 @@
  *
  * Converters translate a resolved platform key into the notation each
  * binding mechanism expects:
- * - Mousetrap: lowercase, "cmd"/"ctrl" modifier names.
+ * - Mousetrap: lowercase, "ctrl"/"alt"/"shift" modifier names, and "meta"
+ *   for Cmd. Mousetrap ignores a modifier name it does not know, "cmd"
+ *   included, and binds the bare key instead.
  * - CodeMirror 6: dash-separated, "Mod-" = Cmd on macOS / Ctrl elsewhere
  *   (the standard editor-keymap convention — never Super/Win).
  */
@@ -26,9 +28,37 @@ export function platformKey(binding) {
   return isMac() ? binding.mac : binding.other;
 }
 
-/** Mousetrap sequence for a resolved key ("Cmd+S" → "cmd+s"). */
+const MOUSETRAP_MODIFIERS = new Map([
+  ["ctrl", "ctrl"],
+  ["cmd", "meta"],
+  ["alt", "alt"],
+  ["shift", "shift"],
+]);
+
+/** A key's modifiers under their Mousetrap names, and the key itself, which
+ * can be "+" ("Shift++"). Null when a modifier is not one of ours. */
+function mousetrapParts(key) {
+  const lower = key.toLowerCase();
+  const split = lower.slice(0, -1).lastIndexOf("+");
+  const modifiers = split < 0 ? [] : lower.slice(0, split).split("+")
+    .map((name) => MOUSETRAP_MODIFIERS.get(name));
+  if (modifiers.includes(undefined)) return null;
+  return { modifiers, name: lower.slice(split + 1) };
+}
+
+/** Mousetrap sequence for a resolved key ("Cmd+S" → "meta+s"), or null for
+ * a key with an unknown modifier, which must not be bound. */
 export function toMousetrap(key) {
-  return key.toLowerCase();
+  const parts = mousetrapParts(key);
+  return parts && [...parts.modifiers, parts.name].join("+");
+}
+
+/** Whether an app-level shortcut also works while typing in a form field or
+ * an editor: only with Ctrl, Cmd or Alt. A key that is bare or only shifted
+ * ("E", "Shift+E", "+") types text there. */
+export function isGlobalKey(key) {
+  const modifiers = mousetrapParts(key)?.modifiers ?? [];
+  return modifiers.some((name) => name !== "shift");
 }
 
 /** CodeMirror 6 / ProseMirror key name for a resolved key ("Cmd+S" →
@@ -49,9 +79,4 @@ export function toCm6(key) {
       return part;
     })
     .join("-");
-}
-
-/** A bare key (no modifiers) — "E", "Tab", "Escape". */
-export function isBareKey(key) {
-  return !key.includes("+");
 }

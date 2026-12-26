@@ -3,12 +3,13 @@
 /** Editor keymap injection: builds the mounted editor's keymap from the
  * active keybinding layer. Both builders resolve the layer's
  * binding:"editor" actions and publish them on the editor action channel,
- * and shadow app-level modifier combos so editor-internal defaults
+ * and shadow global app-level shortcuts so editor-internal defaults
  * (CM6's Mod-Enter insertBlankLine / Mod-I selectParentSyntax, Milkdown's
- * Mod-E inline code) can't double-fire under a rebound key. Bare keys are
- * never shadowed, so typing still works. A key whose action the editor cannot
- * do is not claimed at all: it stays with the editor's defaults or the browser
- * (the rich editor has no find of its own, so Mod-F is the browser's).
+ * Mod-E inline code) can't double-fire under a rebound key. Bare and shifted
+ * keys are never shadowed, so typing still works. A key whose action the
+ * editor cannot do is not claimed at all: it stays with the editor's defaults
+ * or the browser (the rich editor has no find of its own, so Mod-F is the
+ * browser's).
  *
  * Latent-conflict fixes baked in here (see the keybinding-layers plan):
  * - Mod-Enter precedence: the layer keymap is placed before the default
@@ -27,7 +28,7 @@ import { keymap as pmKeymap } from "prosemirror-keymap";
 import { TOPICS } from "../bus/topics.js";
 import { dispatchAction } from "./dispatcher.js";
 import { ACTIONS } from "./layers.js";
-import { isBareKey, platformKey, toCm6 } from "./keys.js";
+import { isGlobalKey, platformKey, toCm6 } from "./keys.js";
 import { effectiveBindings } from "./store.js";
 import { isActionAvailable } from "../modalState.js";
 import { sourceActionMap } from "../sourceEditorActions.js";
@@ -83,7 +84,7 @@ export function cm6LayerKeymap() {
           return true;
         },
       });
-    } else if (binding === "app" && !isBareKey(key)) {
+    } else if (binding === "app" && isGlobalKey(key)) {
       bindings.push({ key: name, run: () => true });
     }
   }
@@ -121,7 +122,7 @@ export function milkdownLayerKeymap() {
         dispatchAction(action);
         return true;
       };
-    } else if (binding === "app" && !isBareKey(key)) {
+    } else if (binding === "app" && isGlobalKey(key)) {
       bindings[name] = () => true;
     }
   }
