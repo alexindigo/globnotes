@@ -400,14 +400,22 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
       !(loads.has(key) && record.uncertain) && record.available &&
       !!(record.uncertain || (!record.changedDescriptor && record.status !== "conflict"));
   }
-  function retry(id) {
+  function runCheck(id, operation) {
     if (lifetime.disposed) return Promise.resolve(false);
     const record = ensure(id), { key } = record;
     if (checks.has(key)) return checks.get(key);
-    const check = checkAndRetry(id, record).finally(() => { checks.delete(key); });
+    const check = operation(id, record).finally(() => { checks.delete(key); });
     checks.set(key, check);
     return check;
   }
+  const retry = id => runCheck(id, checkAndRetry);
+  /** Check the write that the user was told is unconfirmed. After a session
+   * refresh the page may have to be read first, which brings that write back. */
+  const checkUnconfirmed = id => runCheck(id, async (id, record) => {
+    const unread = !record.loaded && !record.uncertain;
+    const done = await checkAndRetry(id, record);
+    return unread && done && record.uncertain ? checkAndRetry(id, record) : done;
+  });
   async function checkAndRetry(id, record) {
     const { key } = record;
     if (!retryAdmissible(record)) return false;
@@ -546,7 +554,7 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
     // Before a new session has read the page, its state is still in retention.
     for (const entry of [records.get(recordKey(id)), retainedFor(id)]) if (entry) entry.left = false;
   }
-  return { snapshot, edit, commit, load, retry, resolveDeparture, reconcile, leaveUnconfirmed, open,
+  return { snapshot, edit, commit, load, retry, checkUnconfirmed, resolveDeparture, reconcile, leaveUnconfirmed, open,
     settle,
     pageIds: () => currentRecords().map(record => record.id),
     hasWork: () => wires.size > 0 || currentRecords().some(record => !left(record) && (dirty(record) || record.status === "saving" || record.uncertain)),
