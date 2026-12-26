@@ -188,7 +188,8 @@
 }
 
 /* Room for numbers of two and three digits: ten items or more, or a start
-   above 9. The column's scrolling box would cut them off. */
+   above 9. The column's scrolling box would cut them off. A longer start
+   brings its own indent (shared/list_numbers.ts). */
 .toastui-editor-contents ol:has(> li:nth-child(10)),
 .toastui-editor-contents ol[start]:not([start="0"], [start="1"], [start="2"], [start="3"], [start="4"],
   [start="5"], [start="6"], [start="7"], [start="8"], [start="9"]) {

@@ -12,6 +12,7 @@ import Prism from "prismjs";
 // Loads every language grammar into the Prism singleton (mirrors the
 // ToastUI code-syntax-highlight "-all" bundle the client used).
 import loadLanguages from "prismjs/components/index.js";
+import { longNumberIndent } from "../../shared/list_numbers.ts";
 import { installTaskLists } from "./task_lists.ts";
 
 loadLanguages();
@@ -111,5 +112,12 @@ export function createMarkdown(): MarkdownIt {
     fenceHtml(tokens[idx].info, tokens[idx].content);
 
   installTaskLists(md);
+  md.core.ruler.push("long_list_numbers", ({ tokens }) => {
+    for (const token of tokens) {
+      if (token.type !== "ordered_list_open") continue;
+      const style = longNumberIndent(Number(token.attrGet("start") ?? 1));
+      if (style) token.attrSet("style", style);
+    }
+  });
   return md;
 }

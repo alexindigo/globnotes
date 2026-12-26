@@ -107,6 +107,11 @@ Deno.test("render: a numbered list keeps the number it starts with", async () =>
       '<ol data-source-line="0" data-line="L1" start="7"><li><p>seven</p>\n</li>\n' +
         '<li data-source-line="1" data-line="L2"><p>eight</p>\n</li>\n</ol>\n',
     );
+    assertEquals(
+      await renderMarkdown("2024. year\n"),
+      '<ol data-source-line="0" data-line="L1" start="2024" ' +
+        'style="--list-indent: calc(4ch + 12px)"><li><p>year</p>\n</li>\n</ol>\n',
+    );
   } finally {
     await Deno.remove(vault, { recursive: true });
   }
