@@ -153,7 +153,7 @@ export function createSettingsSession({
   // Each controller's departure, with the check its page offers. A decision
   // the user already made for all of them is passed on instead of asked again.
   const departureStep = (resolve, check, leaveUnconfirmed) => ({ resolve, check, leaveUnconfirmed });
-  const pageStep = (ids, ...decision) => departureStep(reason => pageState.resolveDeparture(ids(), reason, ...decision), page => pageState.retry(page.id), page => pageState.leaveUnconfirmed(page.id));
+  const pageStep = (ids, ...decision) => departureStep(reason => pageState.resolveDeparture(ids(), reason, ...decision), page => pageState.checkUnconfirmed(page.id), page => pageState.leaveUnconfirmed(page.id));
   const permissionStep = (ids, ...decision) => departureStep(reason => resolvePermissionDeparture(ids(), reason, ...decision), page => permissions.review(page.plugin), page => permissions.leaveUnconfirmed(page.plugin));
   function departureSteps(pageIds, permissionIds, ...decision) {
     return [

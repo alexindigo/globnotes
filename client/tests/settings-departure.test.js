@@ -187,6 +187,28 @@ describe("every row of the silent refusals", () => {
     write.resolve({ values: { message: "sent" }, revision: 2 });
     expect([await leaving, await checking]).toEqual([PROCEED, true]);
   });
+  it("row 1: after a session refresh whose read failed, the notice's check finishes and a page's Retry only reads", async () => {
+    const session = ref("before"), f = pageState({ getSession: () => session.value, getRecoveryScope: () => "same", isGuest: () => false });
+    const unread = async () => {
+      f.registry.read.mockResolvedValue({ values: { message: "old" }, revision: 1 }); f.registry.commit.mockReset().mockRejectedValueOnce(lost()).mockResolvedValue({ values: { message: "sent" }, revision: 2 });
+      await f.type("sent"); await f.controller.commit(probe.id); f.registry.read.mockRejectedValueOnce(lost());
+      session.value += "+"; await f.controller.load(probe.id); expect(f.controller.snapshot(probe.id)).toMatchObject({ loaded: false, uncertain: null });
+    };
+    const after = async check => [await f.controller[check](probe.id), !!f.controller.snapshot(probe.id).uncertain, f.registry.commit.mock.calls.length];
+    await unread(); expect(await after("retry")).toEqual([true, true, 1]);
+    expect(await after("checkUnconfirmed")).toEqual([true, false, 2]);
+    await unread(); expect(await after("checkUnconfirmed")).toEqual([true, false, 2]);
+    await unread(); f.registry.read.mockRejectedValueOnce(lost()); expect(await after("checkUnconfirmed")).toEqual([false, false, 1]);
+  });
+  it.each(["retry", "load"])("row 1: the notice's check goes on after a page %s that is still running", async running => {
+    const session = ref("before"), f = pageState({ getSession: () => session.value, getRecoveryScope: () => "same", isGuest: () => false });
+    f.registry.commit.mockRejectedValueOnce(lost()).mockResolvedValue({ values: { message: "sent" }, revision: 2 });
+    await f.type("sent"); await f.controller.commit(probe.id); f.registry.read.mockRejectedValueOnce(lost()); session.value = "after"; await f.controller.load(probe.id);
+    const read = Promise.withResolvers(); f.registry.read.mockReturnValueOnce(read.promise);
+    const reading = f.controller[running](probe.id), checking = f.controller.checkUnconfirmed(probe.id), leaving = f.leave();
+    read.resolve({ values: { message: "old" }, revision: 1 }); await reading;
+    expect([await checking, await leaving, !!f.controller.snapshot(probe.id).uncertain, f.registry.commit.mock.calls.length]).toEqual([true, PROCEED, false, 2]);
+  });
   it("row 2: a save still running after the wait is busy", async () => {
     vi.useFakeTimers(); const f = pageState(), wire = Promise.withResolvers(); f.registry.commit.mockReturnValue(wire.promise);
     await f.type("sent"); void f.controller.commit(probe.id); const leaving = f.leave();
@@ -753,6 +775,14 @@ describe("no handoff that asks Settings is refused silently", () => {
     f.visible.value = false; f.config.sessionGeneration = "next"; await nextTick(); read.reject(lost());
     await vi.waitFor(() => expect(f.shown()?.message).toBe(means("Probe", "log out")));
     f.session.stayOnPage(); expect(await settling).toBe(false);
+  });
+  it.each(names)("%s: one Check again is enough after a session refresh whose reads failed", async name => {
+    const f = await unknown(name), leaving = resolveParticipants("logout"); await f.notice();
+    f.config.sessionGeneration = "next"; await nextTick(); await f.session.pageState.load(probe.id);
+    expect([f.session.pageState.snapshot(probe.id).loaded, f.shown().message]).toEqual([false, means(kinds[name].label, "log out")]);
+    f.setOnline(true); expect([await f.session.actOnDepartureNotice(), f.shown()]).toEqual([true, null]);
+    if (["Plugins", "Permissions"].includes(name)) { await vi.waitFor(() => expect(f.session.state.departureVisible).toBe(true)); f.session.decideDeparture("discard"); }
+    expect([await leaving, f.unknown(), f.registry.commit.mock.calls.length]).toEqual(["proceed", false, name === "a plugin page" ? 1 : 0]);
   });
   it("a write of an earlier session that still runs is said too", async () => {
     vi.useFakeTimers(); let participant; const f = await settings({ registerParticipant: (_id, value) => { participant = value; return () => {}; } }), wire = Promise.withResolvers();

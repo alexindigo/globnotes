@@ -400,13 +400,28 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
       !(loads.has(key) && record.uncertain) && record.available &&
       !!(record.uncertain || (!record.changedDescriptor && record.status !== "conflict"));
   }
+  function trackCheck(key, operation) {
+    const check = operation.finally(() => { if (checks.get(key) === check) checks.delete(key); });
+    checks.set(key, check);
+    return check;
+  }
   function retry(id) {
     if (lifetime.disposed) return Promise.resolve(false);
     const record = ensure(id), { key } = record;
-    if (checks.has(key)) return checks.get(key);
-    const check = checkAndRetry(id, record).finally(() => { checks.delete(key); });
-    checks.set(key, check);
-    return check;
+    return checks.get(key) ?? trackCheck(key, checkAndRetry(id, record));
+  }
+  /** Check the write that the user was told is unconfirmed. After a session
+   * refresh the page may have to be read first, which brings that write back.
+   * A read that already runs on the page is waited for: it ends there. */
+  function checkUnconfirmed(id) {
+    if (lifetime.disposed) return Promise.resolve(false);
+    const record = ensure(id), { key } = record, running = checks.get(key);
+    return trackCheck(key, (async () => {
+      await running;
+      await loads.get(key);
+      if (!record.loaded && !record.uncertain && !await checkAndRetry(id, record)) return false;
+      return record.uncertain ? await checkAndRetry(id, record) : true;
+    })());
   }
   async function checkAndRetry(id, record) {
     const { key } = record;
@@ -546,7 +561,7 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
     // Before a new session has read the page, its state is still in retention.
     for (const entry of [records.get(recordKey(id)), retainedFor(id)]) if (entry) entry.left = false;
   }
-  return { snapshot, edit, commit, load, retry, resolveDeparture, reconcile, leaveUnconfirmed, open,
+  return { snapshot, edit, commit, load, retry, checkUnconfirmed, resolveDeparture, reconcile, leaveUnconfirmed, open,
     settle,
     pageIds: () => currentRecords().map(record => record.id),
     hasWork: () => wires.size > 0 || currentRecords().some(record => !left(record) && (dirty(record) || record.status === "saving" || record.uncertain)),
