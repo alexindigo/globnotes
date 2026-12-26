@@ -138,7 +138,6 @@ SOFTWARE.
 - **[Mermaid](https://mermaid.js.org/)** — diagram rendering
 - **[KaTeX](https://katex.org/)** — math rendering
 - **[Material Design Icons](https://pictogrammers.com/)** — icon set
-- **[Mousetrap](https://craig.is/killing/mice)** — keyboard shortcuts
 - **[axios](https://axios-http.com/)** — HTTP client
 - **[Poppins](https://fonts.google.com/specimen/Poppins)** — typeface (Open Font License)
 

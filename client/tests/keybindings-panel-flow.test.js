@@ -74,6 +74,23 @@ describe("keybindings panel flow", () => {
     );
     await flushPromises();
 
+    // A key that cannot be a shortcut is refused in the page's status line.
+    const status = () => document.querySelector("[data-settings-status]").textContent;
+    expect(status()).toBe("");
+    const headingButton = panel.querySelector(`[data-command-binding="${TOPICS.EDITOR_HEADING_1}"] button`);
+    headingButton.click();
+    await flushPromises();
+    const press = async (key) => {
+      headingButton.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      await flushPromises();
+    };
+    await press("Dead");
+    expect(status()).toBe("This key can't be a shortcut. Press another one.");
+    expect(headingButton.textContent).toContain("Press a key");
+    await press("Escape");
+    expect(status()).toBe("");
+    expect(headingButton.textContent).toContain("Ctrl+Alt+1");
+
     // The override persisted and the effective bindings use it.
     const stored = JSON.parse(
       localStorage.getItem("globnotes-keybindings-custom"),

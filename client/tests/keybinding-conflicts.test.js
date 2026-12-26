@@ -12,10 +12,10 @@ import { EditorView, keymap } from "@codemirror/view";
 import { subscribe, TOPICS } from "../bus/index.js";
 import {
   cm6LayerKeymap,
-  editorBoundKeys,
   milkdownLayerKeymap,
   SESSION_ACTIONS,
 } from "../keybindings/editor-keymap.js";
+import { boundKeys } from "../keybindings/bound.js";
 import { ACTIONS } from "../keybindings/layers.js";
 import { sourceActionMap } from "../sourceEditorActions.js";
 import { wysiwygCommandMap } from "../wysiwygEditorActions.js";
@@ -122,7 +122,7 @@ describe("editor keymap latent conflicts", () => {
 
   it("resolves editor-bound keys per layer (save alias, formatting)", () => {
     setLayer("obsidian");
-    const keys = editorBoundKeys();
+    const keys = boundKeys();
     const byKey = (key) => keys.filter((k) => k.key === key);
     // Mod+S primary with Mod+Enter alias, headings, link. (jsdom reports
     // a non-mac platform, so the "other" platform keys resolve.)
@@ -132,10 +132,10 @@ describe("editor keymap latent conflicts", () => {
       "editor:heading-1",
     ]);
     // App-rebound combos are shadowed in the editor keymap.
-    expect(byKey("Ctrl+E").map((k) => k.binding)).toEqual(["app"]);
+    expect(byKey("Ctrl+E").map((k) => k.owner)).toEqual(["app"]);
 
     setLayer("vscode-lite");
-    const vsKeys = editorBoundKeys().filter((k) => k.binding === "editor");
+    const vsKeys = boundKeys().filter((k) => k.owner === "editor");
     expect(vsKeys.map((k) => `${k.key}=${k.action}`)).toContain(
       "Ctrl+B=editor:toggle-bold",
     );

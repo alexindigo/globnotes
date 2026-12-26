@@ -19,6 +19,7 @@ import { ACTIONS, LAYERS } from "../../keybindings/layers.js";
 import { effectiveBindings, removeCustomBinding, setCustomBinding, setLayer } from "../../keybindings/store.js";
 import { sourceActionMap } from "../../sourceEditorActions.js";
 import { wysiwygCommandMap } from "../../wysiwygEditorActions.js";
+import { record, recordablePresses, reported } from "./recordable-keys.js";
 
 const LINES = ["one", "two words", "three"];
 
@@ -143,13 +144,6 @@ export function testEditorShortcuts(exceptions = []) {
 
 const PLUGIN_COMMAND = "plugin:sample:stamp";
 
-/** A keydown with exactly the fields that a browser reports. */
-function reported(key, keyCode, fields) {
-  const event = new KeyboardEvent("keydown", { key, keyCode, bubbles: true, cancelable: true, ...fields });
-  Object.defineProperty(event, "which", { value: keyCode }); // Mousetrap reads it.
-  return event;
-}
-
 /** App and plugin shortcuts beside typing, with the page's dispatcher and each
  * real editor's own keymap both listening. */
 export function testTypedCharacters() {
@@ -230,4 +224,41 @@ export function testTypedCharacters() {
       },
     );
   });
+}
+
+/** Every recordable key in each real editor, recorded for an editor action and
+ * for an app action. One editor takes them all: a shortcut leaves no text. */
+export function testRecordedShortcuts() {
+  const actions = [TOPICS.EDITOR_TOGGLE_BOLD, TOPICS.EDITOR_EXIT_EDIT, TOPICS.APP_OPEN_SETTINGS];
+  it.each(Object.keys(EDITORS))("every recordable key runs once in the %s editor, and an app shortcut never while it types", async (name) => {
+    initDispatcher();
+    const events = [], releases = Object.keys(ACTIONS).map((topic) => subscribe(topic, () => events.push(topic)));
+    const { target, close } = await EDITORS[name].open();
+    Object.defineProperty(target, "isContentEditable", { value: true });
+    const seen = [], expected = [];
+    try {
+      for (const action of actions) {
+        for (const { press, types, inField } of recordablePresses()) {
+          const app = ACTIONS[action].binding === "app";
+          // Editor actions keep any key that was recorded for them; only those
+          // that type nothing are promised here.
+          if (types && !app) continue;
+          // The editor's own default may take a key that the app leaves.
+          if (!types && app && !inField) continue;
+          const { stored } = record(action, press), event = reported(...press);
+          target.dispatchEvent(event);
+          const label = `${action} ${stored} from ${JSON.stringify(press)}`;
+          seen.push([label, events.splice(0), event.defaultPrevented]);
+          expected.push([label, types ? [] : [action], !types]);
+        }
+        setLayer("custom");
+        removeCustomBinding(action);
+      }
+    } finally {
+      close();
+      for (const release of releases) release();
+    }
+    expect(seen).toEqual(expected);
+    expect(seen.length).toBeGreaterThan(800);
+  }, 60000);
 }

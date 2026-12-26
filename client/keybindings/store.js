@@ -51,8 +51,8 @@ export function currentLayer() {
   return LAYERS[currentLayerId.value] ?? LAYERS[DEFAULT_LAYER_ID];
 }
 
-/** The base bindings without the keys that an override uses for something
- * else: the user's choice wins, also over keys the base gains later. The
+/** The base bindings of the other actions, without the keys that an override
+ * uses: the user's choice wins, also over keys the base gains later. The
  * command of a plugin that is not there takes no key. */
 function baseBindingsBeside(overrides) {
   const keys = (binding) =>
@@ -68,6 +68,7 @@ function baseBindingsBeside(overrides) {
       LAYERS[CUSTOM_BASE_LAYER_ID].bindings,
     )
   ) {
+    if (action in overrides) continue;
     const { alias, ...primary } = binding;
     const keepsAlias = alias && !taken.has(platformKey(alias));
     if (!taken.has(platformKey(primary))) {
@@ -80,7 +81,8 @@ function baseBindingsBeside(overrides) {
 }
 
 /** Effective bindings for the active layer. For Custom, the base layer's
- * bindings merged under the persisted per-binding overrides. */
+ * bindings, then the persisted per-binding overrides, the newest last: when
+ * two actions have the same key, the later one has it. */
 export function effectiveBindings() {
   if (currentLayerId.value !== CUSTOM_LAYER_ID) {
     return { ...LAYERS[currentLayerId.value].bindings };
@@ -112,7 +114,8 @@ export function setLayer(id) {
  * is the active layer; ignored otherwise. */
 export function setCustomBinding(action, binding) {
   if (!isCustomLayer()) return;
-  customOverrides.value = { ...customOverrides.value, [action]: binding };
+  const { [action]: _replaced, ...others } = customOverrides.value;
+  customOverrides.value = { ...others, [action]: binding };
   localStorage.setItem(
     CUSTOM_STORAGE_KEY,
     JSON.stringify(customOverrides.value),
