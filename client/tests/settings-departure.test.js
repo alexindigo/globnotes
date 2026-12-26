@@ -200,6 +200,15 @@ describe("every row of the silent refusals", () => {
     await unread(); expect(await after("checkUnconfirmed")).toEqual([true, false, 2]);
     await unread(); f.registry.read.mockRejectedValueOnce(lost()); expect(await after("checkUnconfirmed")).toEqual([false, false, 1]);
   });
+  it.each(["retry", "load"])("row 1: the notice's check goes on after a page %s that is still running", async running => {
+    const session = ref("before"), f = pageState({ getSession: () => session.value, getRecoveryScope: () => "same", isGuest: () => false });
+    f.registry.commit.mockRejectedValueOnce(lost()).mockResolvedValue({ values: { message: "sent" }, revision: 2 });
+    await f.type("sent"); await f.controller.commit(probe.id); f.registry.read.mockRejectedValueOnce(lost()); session.value = "after"; await f.controller.load(probe.id);
+    const read = Promise.withResolvers(); f.registry.read.mockReturnValueOnce(read.promise);
+    const reading = f.controller[running](probe.id), checking = f.controller.checkUnconfirmed(probe.id), leaving = f.leave();
+    read.resolve({ values: { message: "old" }, revision: 1 }); await reading;
+    expect([await checking, await leaving, !!f.controller.snapshot(probe.id).uncertain, f.registry.commit.mock.calls.length]).toEqual([true, PROCEED, false, 2]);
+  });
   it("row 2: a save still running after the wait is busy", async () => {
     vi.useFakeTimers(); const f = pageState(), wire = Promise.withResolvers(); f.registry.commit.mockReturnValue(wire.promise);
     await f.type("sent"); void f.controller.commit(probe.id); const leaving = f.leave();

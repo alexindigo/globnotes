@@ -400,22 +400,29 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
       !(loads.has(key) && record.uncertain) && record.available &&
       !!(record.uncertain || (!record.changedDescriptor && record.status !== "conflict"));
   }
-  function runCheck(id, operation) {
-    if (lifetime.disposed) return Promise.resolve(false);
-    const record = ensure(id), { key } = record;
-    if (checks.has(key)) return checks.get(key);
-    const check = operation(id, record).finally(() => { checks.delete(key); });
+  function trackCheck(key, operation) {
+    const check = operation.finally(() => { if (checks.get(key) === check) checks.delete(key); });
     checks.set(key, check);
     return check;
   }
-  const retry = id => runCheck(id, checkAndRetry);
+  function retry(id) {
+    if (lifetime.disposed) return Promise.resolve(false);
+    const record = ensure(id), { key } = record;
+    return checks.get(key) ?? trackCheck(key, checkAndRetry(id, record));
+  }
   /** Check the write that the user was told is unconfirmed. After a session
-   * refresh the page may have to be read first, which brings that write back. */
-  const checkUnconfirmed = id => runCheck(id, async (id, record) => {
-    const unread = !record.loaded && !record.uncertain;
-    const done = await checkAndRetry(id, record);
-    return unread && done && record.uncertain ? checkAndRetry(id, record) : done;
-  });
+   * refresh the page may have to be read first, which brings that write back.
+   * A read that already runs on the page is waited for: it ends there. */
+  function checkUnconfirmed(id) {
+    if (lifetime.disposed) return Promise.resolve(false);
+    const record = ensure(id), { key } = record, running = checks.get(key);
+    return trackCheck(key, (async () => {
+      await running;
+      await loads.get(key);
+      if (!record.loaded && !record.uncertain && !await checkAndRetry(id, record)) return false;
+      return record.uncertain ? await checkAndRetry(id, record) : true;
+    })());
+  }
   async function checkAndRetry(id, record) {
     const { key } = record;
     if (!retryAdmissible(record)) return false;
