@@ -324,7 +324,8 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
     finally { if (aclReview.value === own) aclReview.value = null; }
   }
   async function discard() {
-    if (disposed.value || departureBlocker() === "busy") return false;
+    // What was typed may go. What the server may have done keeps its record.
+    if (disposed.value || departureBlocker()) return false;
     fields.needsReview = false; submission.value = null; creation.value = null; fields.error = "";
     changes.clear();
     fields.dialog = null; fields.login = ""; fields.temporaryPassword = ""; confirmation = null; fields.confirmation = null;
@@ -336,24 +337,25 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
    * the server has answered a check. After that answer Discard is offered. */
   function departureBlocker() {
     if (inFlight.value || pending.value || reviewing.value || provisioning.value || creation.value?.running) return "busy";
-    return unknown.value && !submission.value.answered || provisioningUnknown.value ? "unconfirmed" : null;
+    // A replaced credential can never ask for this outcome again.
+    if (form.token !== token()) return null;
+    return unknown.value && !submission.value.answered || provisioningUnknown.value && !creation.value.answered ? "unconfirmed" : null;
   }
   const stopped = reason => blocked(reason, accessPage, reason === "unconfirmed" ? { note: "This decides who can use the vault, so it has to be checked first." } : {});
   async function resolveDeparture(reason, decision) {
     if (aclAction.value) await aclAction.value.observation;
     const unresolved = () => dirty.value || unknown.value || provisioningUnknown.value;
     const waiting = departureBlocker();
-    if (waiting === "busy") return stopped("busy");
+    if (waiting) return stopped(waiting);
     if (fields.confirmation) return KEPT;
     if (!unresolved()) return PROCEED;
-    if (waiting && decision === undefined) return stopped(waiting);
     const choice = decision ?? await confirmDeparture({ reason, pages: [{ page: { label: "Access" }, uncertain: unknown.value || provisioningUnknown.value, canSave: state.canSave }], canSave: state.canSave });
     if (choice === "save") {
       await requestCommit({ alreadyResolved: decision !== undefined });
       if (fields.confirmation) return KEPT;
       return unresolved() || departureBlocker() ? stopped(departureBlocker() ?? "failed") : PROCEED;
     }
-    if (choice === "discard") return await discard() ? PROCEED : stopped("busy");
+    if (choice === "discard") return await discard() ? PROCEED : stopped(departureBlocker() ?? "busy");
     return KEPT;
   }
   async function openDialog(kind) {
@@ -389,7 +391,7 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
     const payload = Object.freeze({ login: fields.login, temporaryPassword: fields.temporaryPassword, level: fields.level,
       revision: fields.view.revision, signature: fields.view.signature, operationId: createUuid() });
     const attempt = shallowReactive({ operationId: payload.operationId, login: payload.login, level: payload.level,
-      unknown: false, checking: false, committed: false, running: true });
+      unknown: false, checking: false, committed: false, running: true, answered: false });
     fields.error = ""; creation.value = attempt;
     const work = start(live, "create", { payload }, "retained");
     const wire = trackWire(work, async (result, error) => {
@@ -421,6 +423,7 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
       // A browser rejection cannot prove server settlement, and an unqualified
       // absence may have been sampled before the server admitted the POST.
       if (result.settled !== true) {
+        attempt.answered = true;
         fields.error = "The original account creation is still pending. Check its outcome again before continuing."; return false;
       }
       fields.temporaryPassword = "";

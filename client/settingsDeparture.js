@@ -41,6 +41,8 @@ export async function runDeparture(steps, reason) {
 }
 
 const TITLES = {
+  logout: "You can't be logged out yet",
+  "changing your credentials": "Your credentials can't be changed yet",
   "closing Settings": "Settings can't close yet",
   "changing pages": "This page can't be left yet",
   "creating a vault": "A vault can't be created yet",
@@ -81,7 +83,12 @@ export function departureNotice(outcome, reason, currentPageId, canLeaveUnconfir
 /** Owns the notice about the latest blocked departure. */
 export function createSettingsDepartures({ currentPageId, showPage }) {
   const shown = shallowRef(null), checking = ref(false);
-  const dismiss = () => { shown.value = null; };
+  function show(next) {
+    const previous = shown.value?.departure;
+    shown.value = next;
+    if (previous && previous !== next?.departure) previous.ended?.();
+  }
+  const dismiss = () => show(null);
 
   /** `current` guards the context the user acted in, `commit` runs in the same
    * turn as that check, `relevant` is false when the goal was met elsewhere. */
@@ -90,9 +97,16 @@ export function createSettingsDepartures({ currentPageId, showPage }) {
     let { outcome, check, leaveUnconfirmed } = await runDeparture(steps(), reason);
     if (!wanted()) return false;
     if (canLeave(outcome) && !current()) outcome = blocked("changed");
-    if (canLeave(outcome)) { dismiss(); commit(); return true; }
-    shown.value = outcome.status === "blocked" && relevant() ? { departure, outcome, check, leaveUnconfirmed: outcome.reason === "unconfirmed" ? leaveUnconfirmed : undefined } : null;
+    if (canLeave(outcome)) { commit(); dismiss(); return true; }
+    show(outcome.status === "blocked" && relevant() ? { departure, outcome, check, leaveUnconfirmed: outcome.reason === "unconfirmed" ? leaveUnconfirmed : undefined } : null);
     return false;
+  }
+  /** For a caller that waits: the answer comes when the notice is resolved. */
+  function settle(departure) {
+    return new Promise((resolve, reject) => {
+      const waiting = { ...departure, commit: () => resolve(true), ended: () => resolve(false) };
+      leave(waiting).then(() => { if (shown.value?.departure !== waiting) resolve(false); }, reject);
+    });
   }
   /** Run the named page's own check, then leave as the user asked. */
   async function checkAgain() {
@@ -110,8 +124,7 @@ export function createSettingsDepartures({ currentPageId, showPage }) {
     // A check may still send the write again, so it finishes first.
     if (!own?.leaveUnconfirmed || checking.value) return false;
     own.leaveUnconfirmed(own.outcome.page);
-    dismiss();
-    return await leave(own.departure);
+    return await leave(own.departure, () => shown.value === own);
   }
   function goToPage() {
     const page = shown.value?.outcome.page;
@@ -125,5 +138,5 @@ export function createSettingsDepartures({ currentPageId, showPage }) {
     return checking.value ? { ...view, checking: true, actionLabel: "Checking..." } : { ...view, checking: false };
   });
   const act = () => notice.value?.action === "page" ? goToPage() : checkAgain();
-  return { notice, leave, stay: dismiss, act, leaveAnyway };
+  return { notice, leave, settle, stay: dismiss, act, leaveAnyway };
 }

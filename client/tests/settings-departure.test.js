@@ -12,6 +12,7 @@ import { createPluginInventoryController } from "../pluginInventoryController.js
 import { createSettingsPageState } from "../settingsPageState.js";
 import { createSettingsSession } from "../settingsSession.js";
 import { identitySessionKey } from "../appSessionPolicy.js";
+import { registerSessionParticipant, resolveParticipants } from "../sessionActions.js";
 import * as api from "../api.js";
 
 vi.mock("../pluginRuntime.js", async () => {
@@ -72,7 +73,7 @@ function identity({ access = {}, account = {}, confirmDeparture = vi.fn(async ()
     refresh: vi.fn(async () => true), invalidate() {}, logout() {}, beginCredentialHandoff: () => () => {} };
   const controllers = createIdentitySettingsControllers({ session, access: io, account: accountIO, navigate() {}, toast: { add() {} }, confirmDeparture, resolve: async () => "proceed" });
   closes.push(controllers.dispose);
-  return { controllers, config, access: io, account: accountIO, confirmDeparture };
+  return { controllers, config, token, access: io, account: accountIO, confirmDeparture };
 }
 async function settings(options = {}) {
   const config = reactive({ ...accountProjection(), brand: { name: "Brand" } }), visible = ref(true);
@@ -84,6 +85,10 @@ async function settings(options = {}) {
     pages, registry, registerParticipant: () => () => {}, canCreateVault: () => true, onCreateVault, onSelectVault, ...options });
   closes.push(session.dispose);
   return { session, config, visible, pages, registry, onCreateVault, onSelectVault, shown: () => session.state.departureNotice };
+}
+async function lostCreation(f) {
+  const { access } = f.controllers; f.access.createAccount.mockRejectedValueOnce(lost()); f.access.readCreation.mockRejectedValue(lost());
+  await access.load(); await access.openDialog("create"); access.setField("login", "jordan"); access.setField("temporaryPassword", "temporary"); await access.submitDialog();
 }
 async function decide(f, leaving, decision) {
   await vi.waitFor(() => expect(f.session.state.departureVisible).toBe(true));
@@ -305,11 +310,18 @@ describe("every row of the silent refusals", () => {
     f.access.readStatus.mockResolvedValue({ matched: false }); await f.controllers.check();
     expect([await f.controllers.resolveDeparture("leaving"), access.state.grants.sam, f.confirmDeparture.mock.calls.length]).toEqual([PROCEED, "edit", 1]);
   });
-  it("row 12: an unresolved account creation is unconfirmed, and an explicit Discard drops it", async () => {
-    const f = identity(), { access } = f.controllers; f.access.createAccount.mockRejectedValueOnce(lost()); f.access.readCreation.mockRejectedValue(lost());
-    await access.load(); await access.openDialog("create"); access.setField("login", "jordan"); access.setField("temporaryPassword", "temporary"); await access.submitDialog();
-    expect(await f.controllers.resolveDeparture("leaving")).toEqual(unknownAccess);
+  it("row 12: an unresolved account creation keeps its operation ID against every decision until the server answers a check", async () => {
+    const f = identity(), { access } = f.controllers, unsettled = { committed: false, settled: false }; await lostCreation(f);
+    const [{ operationId }] = f.access.createAccount.mock.calls[0];
+    expect([await f.controllers.resolveDeparture("leaving"), await f.controllers.resolveDeparture("logout", "discard"), await f.controllers.resolveDeparture("logout", "save"), await access.discard()])
+      .toEqual([unknownAccess, unknownAccess, unknownAccess, false]);
+    f.access.readCreation.mockResolvedValue({ operationId, ...unsettled }); await f.controllers.check();
+    expect([f.access.readCreation.mock.lastCall[0], access.state.provisioningUnknown, access.state.login]).toEqual([operationId, true, "jordan"]);
     expect([await f.controllers.resolveDeparture("logout", "discard"), access.state.login, access.retainedWork()]).toEqual([PROCEED, "", false]);
+  });
+  it("row 12: a form whose sign-in was replaced can't be checked any more, so Discard is offered", async () => {
+    const f = identity(), { access } = f.controllers; await lostCreation(f); f.token.value = "renewed"; await nextTick();
+    expect([await f.controllers.resolveDeparture("leaving"), f.confirmDeparture.mock.calls.length, access.retainedWork()]).toEqual([PROCEED, 1, false]);
   });
   it("row 13: Discard leaves even if Access cannot be read again", async () => {
     const f = identity(), { access } = f.controllers; await access.load(); access.setLevel("sam", "view"); f.access.read.mockRejectedValue(lost());
@@ -487,5 +499,42 @@ describe("Close anyway leaves an unconfirmed page as it is", () => {
     const f = await settings({ identityControllers: { resolveDeparture: async () => unknownAccess, access: { load: async () => {} } } }); await f.session.requestClose();
     expect([f.shown(), await f.session.leaveAnyway(), f.visible.value]).toEqual([notice(closeTitle,
       "It is not known whether your change to Access was saved. This decides who can use the vault, so it has to be checked first.", "check"), false, true]);
+  });
+});
+
+describe("logout and session handoffs do not go around an unknown Access write", () => {
+  const checkFirst = "It is not known whether your change to Access was saved. This decides who can use the vault, so it has to be checked first.";
+  async function unknown(kind) {
+    const f = identity(), registered = { registerParticipant: (id, callbacks) => { const release = registerSessionParticipant(id, callbacks); closes.push(release); return release; } };
+    if (kind === "creation") await lostCreation(f);
+    else { const { access } = f.controllers; f.access.write.mockRejectedValueOnce(lost()); f.access.readStatus.mockRejectedValue(lost()); await access.load(); access.setLevel("sam", "view"); await access.requestCommit(); }
+    return { ...await settings({ identityControllers: f.controllers, ...registered }), io: f.access, access: f.controllers.access,
+      answer() { const id = f.access.createAccount.mock.calls[0]?.[0].operationId; f.access.readCreation.mockResolvedValue({ operationId: id, committed: false, settled: false }); f.access.readStatus.mockResolvedValue({ matched: false }); } };
+  }
+  const waitForNotice = f => vi.waitFor(() => expect(f.shown()).not.toBeNull());
+  it.each([
+    ["creation", "logout", "You can't be logged out yet"], ["change", "logout", "You can't be logged out yet"],
+    ["creation", "changing your credentials", "Your credentials can't be changed yet"], ["creation", "switching vaults", "The vault can't be switched yet"],
+  ])("an unknown %s refuses %s and says so", async (kind, action, title) => {
+    const f = await unknown(kind), leaving = resolveParticipants(action); await waitForNotice(f);
+    expect([f.shown(), f.session.state.departureVisible]).toEqual([notice(title, checkFirst, "check"), false]);
+    f.session.stayOnPage();
+    expect([await leaving, f.shown(), f.access.retainedWork()]).toEqual(["cancel", null, true]);
+  });
+  it.each(["creation", "change"])("Check again goes on with the logout: an answered %s can then be discarded", async kind => {
+    const f = await unknown(kind), leaving = resolveParticipants("logout"); await waitForNotice(f);
+    expect([await f.session.actOnDepartureNotice(), f.shown().checking, f.access.retainedWork()]).toEqual([false, false, true]);
+    f.answer(); await f.session.actOnDepartureNotice(); await vi.waitFor(() => expect(f.session.state.departureVisible).toBe(true));
+    f.session.decideDeparture("discard");
+    expect([await leaving, f.shown(), f.access.retainedWork()]).toEqual(["proceed", null, false]);
+  });
+  it("Check again goes on with the logout: a confirmed creation has nothing left to ask", async () => {
+    const f = await unknown("creation"), leaving = resolveParticipants("logout"); await waitForNotice(f);
+    f.io.readCreation.mockResolvedValue({ operationId: f.io.createAccount.mock.calls[0][0].operationId, committed: true, accountId: "jordan" });
+    expect([await f.session.actOnDepartureNotice(), await leaving, f.session.state.departureVisible]).toEqual([true, "proceed", false]);
+  });
+  it("closing the app while the notice waits cancels the handoff", async () => {
+    const f = await unknown("creation"), leaving = resolveParticipants("logout"); await waitForNotice(f); f.session.dispose();
+    expect(await leaving).toBe("cancel");
   });
 });

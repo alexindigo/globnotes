@@ -132,7 +132,7 @@ export function createSettingsSession({
   const driverSnapshot = computed(() => drivers.state);
   const participant = {
     hasUnsavedChanges: () => !!identityControllers?.hasWork() || drivers.hasWork() || inventory.hasWork() || pageState.hasWork() || permissions.hasWork() || core.hasWork(),
-    settlePending: async () => (!identityControllers || await identityControllers.settle()) && await drivers.settle() && await inventory.settle() && await pageState.settle() && await permissions.settle() && await core.settle(),
+    settlePending: async action => (!identityControllers || await settleIdentity(action)) && await drivers.settle() && await inventory.settle() && await pageState.settle() && await permissions.settle() && await core.settle(),
     requestDecision: reason => {
       const pages = pageState.pageIds().map(id => pageState.snapshot(id)).filter(page => (page.dirty || page.pending) && !(page.left && page.uncertain));
       const permissionPages = permissions.recoveryIds().map(id => ({ page: { label: `Permissions for ${pluginName(id)}` }, canSave: !!permissions.snapshot(id).draft }));
@@ -158,6 +158,16 @@ export function createSettingsSession({
       permissionStep(permissionIds, ...decision),
       departureStep(reason => resolveCoreDeparture(reason, ...decision), () => core.reviewBrand(), () => core.leaveUnconfirmed()),
     ];
+  }
+  /** An unknown Access write holds every handoff until a check is answered; the
+   * handoff waits for that, and goes on if the check resolves it. */
+  async function settleIdentity(reason) {
+    const settled = await identityControllers.settle();
+    if (!identityControllers.blocker()) return settled;
+    return await departures.settle({ reason, steps: () => [departureStep(async () => {
+      await identityControllers.settle();
+      return identityControllers.blocker() ?? PROCEED;
+    }, () => identityControllers.check())] });
   }
   const everyStep = (...decision) => departureSteps(() => pageState.pageIds(), () => permissions.recoveryIds(), ...decision);
   const resolveHandoff = async decision => canLeave((await runDeparture(everyStep(decision), "session handoff")).outcome);

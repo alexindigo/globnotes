@@ -127,7 +127,15 @@ export function createIdentitySettingsControllers({ session, config = session.sn
   const departurePages = () => work().map(kind => ({ page: { label: kind === "account" ? "Your account" : "Access" },
     canSave: kind === "access" && active.value.access.state.canSave,
     uncertain: kind === "access" && (active.value.access.state.unknown || active.value.access.state.provisioningUnknown) }));
-  return Object.freeze({ sessionKey: session.key, captureSession: session.capture, captureCredential: session.captureCredential,
+  /** A sent write no decision may go around: still running, or unknown. */
+  function blocker() {
+    for (const kind of work()) {
+      const reason = active.value[kind].departureBlocker();
+      if (reason) return kind === "access" ? active.value.access.stopped(reason) : blocked(reason, identityPages[kind]);
+    }
+    return null;
+  }
+  return Object.freeze({ blocker, sessionKey: session.key, captureSession: session.capture, captureCredential: session.captureCredential,
     get account() { return active.value.account; }, get access() { return active.value.access; },
     retainedWork, work, hasWork: () => work().length > 0, departurePages,
     async settle() {
@@ -139,10 +147,8 @@ export function createIdentitySettingsControllers({ session, config = session.sn
       for (const kind of work()) await active.value[kind][kind === "account" ? "waitForWrite" : "settle"]();
       const group = active.value, kinds = work();
       if (!kinds.length) { synchronize(); return PROCEED; }
-      for (const kind of kinds) {
-        const waiting = group[kind].departureBlocker();
-        if (waiting === "busy" || waiting && decision === undefined) return kind === "access" ? group.access.stopped(waiting) : blocked(waiting, identityPages[kind]);
-      }
+      const waiting = blocker();
+      if (waiting) return waiting;
       const pages = departurePages();
       const choice = decision ?? await confirmDeparture({ reason, pages, canSave: pages.every(page => page.canSave) });
       if (!["save", "discard"].includes(choice)) return KEPT;
@@ -153,7 +159,7 @@ export function createIdentitySettingsControllers({ session, config = session.sn
         synchronize(); return saved;
       }
       resolvingDeparture = true;
-      try { for (const kind of kinds) if (!await group[kind].discard()) return blocked("busy", identityPages[kind]); }
+      try { for (const kind of kinds) if (!await group[kind].discard()) return blocker() ?? blocked("busy", identityPages[kind]); }
       finally { resolvingDeparture = false; }
       synchronize(false); return PROCEED;
     },
