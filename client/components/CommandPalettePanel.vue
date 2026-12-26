@@ -46,6 +46,7 @@ import { computed, nextTick, ref, watch } from "vue";
 
 import TextInput from "./TextInput.vue";
 import { commandHint, commandRegistry } from "../commands.js";
+import { editorCanDo } from "../mountedEditor.js";
 import { commandPaletteEntries, filterCommandEntries, commandGroups, commandGroupEntries } from "../commandPalette.js";
 
 const query = ref("");
@@ -55,7 +56,7 @@ const root = ref();
 const emit = defineEmits(["run"]);
 
 const entries = computed(() =>
-  commandPaletteEntries(commandRegistry.value, commandHint),
+  commandPaletteEntries(commandRegistry.value.filter(({ id }) => editorCanDo(id)), commandHint),
 );
 
 const results = computed(() => filterCommandEntries(entries.value, query.value));

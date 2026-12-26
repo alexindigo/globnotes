@@ -21,6 +21,7 @@ import { onBeforeUnmount, onMounted, ref } from "vue";
 
 import { subscribe, TOPICS } from "../bus/index.js";
 import { isActionAvailable } from "../modalState.js";
+import { mountEditor, SOURCE_ACTIONS } from "../mountedEditor.js";
 import { cm6LayerKeymap } from "../keybindings/editor-keymap.js";
 import { sourceActionMap } from "../sourceEditorActions.js";
 import { textChanges } from "../editorChanges.js";
@@ -238,6 +239,7 @@ onMounted(() => {
     subscribe(topic, () => {
       if (view && isActionAvailable(topic)) run(view);
     }));
+  actionUnsubs.push(mountEditor(SOURCE_ACTIONS));
   // Reconfigure the layer keymap when the active layer (or a Custom-layer
   // override) changes.
   actionUnsubs.push(

@@ -30,7 +30,8 @@ vi.mock("@milkdown/vue", () => ({
 let wrapper, modal;
 afterEach(() => { wrapper?.unmount(); wrapper = null; modal?.dispose(); modal = null; fixture.editor = null; vi.clearAllMocks(); });
 function editor() {
-  const commands = { call: vi.fn() }, view = { focus: vi.fn() };
+  const commands = { call: vi.fn() };
+  const view = { focus: vi.fn(), dispatch: vi.fn(), state: { tr: { setMeta: () => null } } };
   const context = { get: key => key === commandsCtx ? commands : key === editorViewCtx ? view : undefined };
   return { commands, view, action: fn => fn(context) };
 }
@@ -40,10 +41,6 @@ const commands = [
   [TOPICS.EDITOR_TOGGLE_STRIKETHROUGH, toggleStrikethroughCommand],
   [TOPICS.EDITOR_TOGGLE_INLINE_CODE, commonmark.toggleInlineCodeCommand],
   [TOPICS.EDITOR_PARAGRAPH, commonmark.turnIntoTextCommand],
-  [TOPICS.EDITOR_BULLET_LIST, commonmark.wrapInBulletListCommand],
-  [TOPICS.EDITOR_ORDERED_LIST, commonmark.wrapInOrderedListCommand],
-  [TOPICS.EDITOR_CODE_BLOCK, commonmark.createCodeBlockCommand],
-  [TOPICS.EDITOR_BLOCKQUOTE, commonmark.wrapInBlockquoteCommand],
   [TOPICS.EDITOR_UNDO, undoCommand], [TOPICS.EDITOR_REDO, redoCommand],
   [TOPICS.EDITOR_HARD_BREAK, commonmark.insertHardbreakCommand],
   [TOPICS.EDITOR_LIST_INDENT, commonmark.sinkListItemCommand],
@@ -62,7 +59,8 @@ describe("WYSIWYG plain-module topic adapters", () => {
     callCommand(target, wysiwygCommandMap[TOPICS[`EDITOR_HEADING_${level}`]]);
     expect(target.commands.call).toHaveBeenCalledExactlyOnceWith(commonmark.wrapInHeadingCommand.key, level);
   });
-  // The checklist command is covered in milkdown-checklist.test.js.
+  // The checklist command is covered in milkdown-checklist.test.js; the lists,
+  // quote and code block are our own and run in rich-editor-actions.test.js.
   it("inserting a link belongs to the toolbar, not the inner editor", () => {
     expect(wysiwygCommandMap[TOPICS.EDITOR_INSERT_LINK]).toBeUndefined();
     expect(wysiwygToolbarActionMap).toEqual({ [TOPICS.EDITOR_INSERT_LINK]: "openLinkPopover" });
