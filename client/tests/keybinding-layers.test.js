@@ -142,17 +142,36 @@ describe("key notation converters", () => {
     ]);
   });
 
-  it("maps Cmd to CM6 Mod and keeps literal Ctrl", () => {
-    expect(toCm6("Cmd+S")).toBe("Mod-s");
+  it("names Cmd Meta for the editors, never Mod, and keeps literal Ctrl", () => {
+    expect(toCm6("Cmd+S")).toBe("Meta-s");
     expect(toCm6("Ctrl+S")).toBe("Ctrl-s");
-    expect(toCm6("Cmd+Alt+1")).toBe("Mod-Alt-1");
+    expect(toCm6("Cmd+Alt+1")).toBe("Meta-Alt-1");
     expect(toCm6("Shift+Tab")).toBe("Shift-Tab");
     expect(toCm6("Escape")).toBe("Escape");
-    expect(toCm6("Cmd+Enter")).toBe("Mod-Enter");
+    expect(toCm6("Cmd+Enter")).toBe("Meta-Enter");
     // Shift+letter stays uppercase: the libraries build lookup keys from
     // event.key, which browsers report uppercase for shift+letter.
     expect(toCm6("Ctrl+Shift+K")).toBe("Ctrl-Shift-K");
     expect(toCm6("Alt+C")).toBe("Alt-c");
+  });
+
+  it("names the + and - keys for the editors", () => {
+    const names = [
+      ["+", "+"],
+      ["Ctrl++", "Ctrl-+"],
+      ["Cmd++", "Meta-+"],
+      ["Ctrl+Shift++", "Ctrl-+"],
+      ["Ctrl+-", "Ctrl--"],
+    ];
+    expect(names.map(([key]) => [key, toCm6(key)])).toEqual(names);
+  });
+
+  it("has no editor name for a modifier it does not know", () => {
+    expect(["Hyper+E", "Hyper+Ctrl+E", "E+K"].map(toCm6)).toEqual([
+      null,
+      null,
+      null,
+    ]);
   });
 
   it("only a key with Ctrl, Cmd or Alt is global", () => {

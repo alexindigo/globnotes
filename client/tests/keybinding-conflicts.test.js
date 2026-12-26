@@ -20,11 +20,13 @@ import { ACTIONS } from "../keybindings/layers.js";
 import { sourceActionMap } from "../sourceEditorActions.js";
 import { wysiwygCommandMap } from "../wysiwygEditorActions.js";
 import {
+  effectiveBindings,
   removeCustomBinding,
   setCustomBinding,
   setLayer,
 } from "../keybindings/store.js";
 import { registerPluginCommand } from "../commands.js";
+import { createCoreSettingsAdapters } from "../coreSettingsAdapters.js";
 
 const views = [];
 afterEach(() => { for (const view of views.splice(0)) view.destroy(); });
@@ -177,6 +179,72 @@ describe("editor keymap latent conflicts", () => {
       expect(claims("+", "-")).toEqual([false, false]);
       expect(claims("Ctrl+J", "j", { ctrlKey: true })).toEqual([true, true]);
     } finally {
+      removeCustomBinding(action);
+      setLayer("obsidian");
+    }
+  });
+
+  it("a recorded shortcut answers to its own keys in both editors", () => {
+    setLayer("custom");
+    const action = TOPICS.EDITOR_TOGGLE_BOLD, events = [];
+    const unsubscribe = subscribe(action, () => events.push(action));
+    const settings = createCoreSettingsAdapters({
+      getBrand: () => ({}), applyBrand() {}, writable: () => true,
+      writeBrand: async () => ({}), readBrand: async () => ({}),
+    });
+    const press = (key, keyCode, modifiers = {}) =>
+      new KeyboardEvent("keydown", { key, keyCode, cancelable: true, ...modifiers });
+    const ctrlKey = true, metaKey = true, shiftKey = true;
+    // [stored as, the keys pressed to record it, others that must do nothing]
+    const shortcuts = [
+      ["Cmd+J", ["j", 74, { metaKey }], [["j", 74, { ctrlKey }], ["j", 74]]],
+      ["Ctrl+J", ["j", 74, { ctrlKey }], [["j", 74, { metaKey }], ["j", 74]]],
+      ["Ctrl+Cmd+J", ["j", 74, { ctrlKey, metaKey }], [["j", 74, { ctrlKey }], ["j", 74, { metaKey }]]],
+      // "+" on the numeric keypad, then with Shift on a US keyboard.
+      ["Ctrl++", ["+", 107, { ctrlKey }], [["-", 109, { ctrlKey }], ["-", 189, { ctrlKey }]]],
+      ["Ctrl+Shift++", ["+", 187, { ctrlKey, shiftKey }], [["-", 189, { ctrlKey }], ["_", 189, { ctrlKey, shiftKey }], ["=", 187, { ctrlKey }]]],
+      ["Cmd+Shift++", ["+", 187, { metaKey, shiftKey }], [["+", 187, { ctrlKey, shiftKey }], ["-", 189, { metaKey }]]],
+      ["Ctrl+-", ["-", 189, { ctrlKey }], [["+", 187, { ctrlKey, shiftKey }]]],
+    ];
+    try {
+      const seen = shortcuts.map(([stored, own, others]) => {
+        settings.startCapture(action);
+        settings.captureKey(press(...own));
+        const { handleKeyDown } = milkdownLayerKeymap().props;
+        const inBoth = (keys) => {
+          makeView().contentDOM.dispatchEvent(press(...keys));
+          const source = events.splice(0).length;
+          handleKeyDown({ state: {}, dispatch() {} }, press(...keys));
+          return [source, events.splice(0).length];
+        };
+        const { mac, other } = effectiveBindings()[action];
+        return [mac, other, inBoth(own), others.map(inBoth)];
+      });
+      expect(seen).toEqual(shortcuts.map(([stored, , others]) =>
+        [stored, stored, [1, 1], others.map(() => [0, 0])]));
+    } finally {
+      settings.dispose();
+      unsubscribe();
+      removeCustomBinding(action);
+      setLayer("obsidian");
+    }
+  });
+
+  it("both editors leave out a shortcut with an unknown modifier and keep the others", () => {
+    setLayer("custom");
+    const action = TOPICS.EDITOR_TOGGLE_BOLD, events = [];
+    const releases = [action, TOPICS.EDITOR_TOGGLE_ITALIC].map((topic) =>
+      subscribe(topic, () => events.push(topic)));
+    setCustomBinding(action, { mac: "Hyper+E", other: "Hyper+E" });
+    try {
+      const { handleKeyDown } = milkdownLayerKeymap().props;
+      for (const [key, options] of [["e", {}], ["i", { ctrlKey: true }]]) {
+        keydown(makeView(), key, options);
+        handleKeyDown({ state: {}, dispatch() {} }, new KeyboardEvent("keydown", { key, ...options }));
+      }
+      expect(events).toEqual([TOPICS.EDITOR_TOGGLE_ITALIC, TOPICS.EDITOR_TOGGLE_ITALIC]);
+    } finally {
+      for (const release of releases) release();
       removeCustomBinding(action);
       setLayer("obsidian");
     }
