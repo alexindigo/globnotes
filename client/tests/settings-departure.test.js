@@ -613,6 +613,20 @@ describe("Sync, plugin switches and permissions wait with their account and vaul
     await f.session.openSettings(f.kind.page); await flushPromises();
     expect([f.unknown(), f.session.state.expandedPluginId, await f.session.requestClose(), f.shown()]).toEqual([true, name === "Permissions" ? "probe" : null, false, why(f)]);
   });
+  it.each(["Sync", "Plugins", "Permissions"])("%s: a discard confirmed after a vault switch touches neither vault", async name => {
+    const f = await lostChange(name); online = true; await (name === "Sync" ? f.session.drivers : name === "Plugins" ? f.session.inventory : f.session.permissions).review("probe");
+    if (name === "Sync") f.session.drivers.edit("home", "url", "alpha text");
+    const discard = () => name === "Sync" ? f.session.discardDriverDraft("home") : name === "Plugins" ? f.session.discardInventoryChoice() : f.session.discardPermission("probe");
+    const kept = () => name === "Sync" ? f.session.drivers.state.instances[0].fields[0].value : name === "Plugins" ? f.session.inventory.snapshot().intent?.type : !!f.session.permissions.snapshot("probe").draft;
+    const alpha = kept(), confirming = discard(); await flushPromises(); expect(f.session.state.riskVisible).toBe(true);
+    await f.enter("beta"); f.session.resolveRisk(true); expect(await confirming).toBe(false);
+    await f.enter("alpha"); expect(kept()).toBe(alpha);
+  });
+  it("Sync: goes on reading when access is lost and restored with the page on screen", async () => {
+    const f = await lostChange("Sync"); online = true; await f.session.drivers.review(); const reads = api.getDrivers.mock.calls.length;
+    await f.enter(null); await f.enter("alpha");
+    expect([api.getDrivers.mock.calls.length > reads, f.session.drivers.state.loaded, f.session.drivers.state.stale, f.session.drivers.state.canAdd]).toEqual([true, true, false, true]);
+  });
   it("Sync: a typed key is asked about, and Discard keeps the unknown action", async () => {
     const f = await lostChange("Sync"); f.session.drivers.editKey("home", "token", "secret"); const input = () => f.session.drivers.state.instances[0].secrets[0].input;
     await f.session.requestClose();

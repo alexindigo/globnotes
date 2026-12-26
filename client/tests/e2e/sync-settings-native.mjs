@@ -95,9 +95,11 @@ await syncCase("sync-settings-native",async f=>{
       await f.api("access","PUT",{everybody:everybody==='view'?'none':'view',grants,revision,signature,updateId:crypto.randomUUID()});
       await until(()=>reads.length>0,"Sync settings read again after an access change");
       await s.poll("[...document.querySelectorAll('[data-sync-settings] button')].some(button=>button.textContent.trim()==='Add')");
-      const changed=await f.api("access");
+      // Let every read of the first change finish, then count from there.
+      await s.poll("document.querySelector('[data-settings-status]')?.textContent!=='Loading sync settings...'");
+      const changed=await f.api("access"),baseline=reads.length;
       await f.api("access","PUT",{everybody,grants,revision:changed.revision,signature:changed.signature,updateId:crypto.randomUUID()});
-      await until(()=>reads.length>1,"Sync settings read again after access was restored");
+      await until(()=>reads.length>baseline,"Sync settings read again after access was restored");
       await s.poll("[...document.querySelectorAll('[data-sync-settings] button')].some(button=>button.textContent.trim()==='Add')");
       f.results.push({label:'add-after-access-change',reads:reads.length});
     } finally {stopReads();}

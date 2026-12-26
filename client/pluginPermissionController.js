@@ -181,7 +181,7 @@ export function createPluginPermissionController({ readView, writeView, readPend
     for (const space of new Set([previous, namespace()])) {
       space.requestDrafts.clear(); space.deferred.clear();
       for (const [id, record] of space.records) {
-        if (retained(record)) { record.view = null; record.loadGeneration++; } else space.records.delete(id);
+        if (retained(record)) { record.view = null; record.readBack = false; record.loadGeneration++; } else space.records.delete(id);
       }
     }
   }
@@ -268,7 +268,7 @@ export function createPluginPermissionController({ readView, writeView, readPend
   }
   async function reviewCurrent(id, record) {
     await load(id, { force: true });
-    if (record.pending || record.inFlight || !record.readBack || !record.draft || !record.available) return !record.draft;
+    if (record.pending || record.inFlight || !record.view || !record.readBack || !record.draft || !record.available) return !record.draft;
     if (record.draft.intent.type === "decision" && !record.view.pendingRequests.some(request => request.id === record.draft.intent.requestId)) {
       record.needsReview = true; record.error = "That request is no longer pending. Your choices are retained for review; no decision was retried."; return false;
     }

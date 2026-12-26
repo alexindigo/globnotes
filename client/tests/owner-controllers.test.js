@@ -125,6 +125,12 @@ describe("Plugin permissions belong to an account in a vault", () => {
     f.enter("2", "alpha"); wire.reject(lost());
     expect([await saving, f.unknown()]).toEqual([false, [true, true, true]]);
   });
+  it("a request decision that was read back before an access change can still be checked while the server is gone", async () => {
+    const f = permissions(), asked = { ...view, pendingRequests: [request] }; f.controller.reconcile({ plugins: [{ id: "p", runtime: { server: true }, permissions: asked }] });
+    f.decideRequest.mockRejectedValue(lost()); f.readView.mockResolvedValue(asked); await f.controller.decide("p", request, "approve", true); expect(f.controller.snapshot("p").readBack).toBe(true);
+    f.controller.setSession("2", { owner: "alpha", active: true, canWrite: true }); f.controller.reconcile({ plugins: [{ id: "p", runtime: { server: true } }] }); f.readView.mockRejectedValue(lost());
+    expect([await f.controller.retry("p"), f.controller.snapshot("p")]).toEqual([false, expect.objectContaining({ unknown: true, readBack: false, error: "Network Error" })]);
+  });
   it("a write that was saved while access changed is not kept", async () => {
     const f = permissions(), wire = Promise.withResolvers(); f.writeView.mockReturnValueOnce(wire.promise); const saving = f.controller.setMaster("p", true); await flushPromises();
     f.enter("2", "alpha"); wire.resolve({ view: { ...view, revision: 2, allowNetwork: true } });

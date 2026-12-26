@@ -275,9 +275,10 @@ export function createSettingsSession({
     return await inventories.current.setAutoEnable(!catalogPolicy.value.effectiveAutoEnable, catalogPolicy.value);
   }
   async function discardInventoryChoice() {
-    if (!inventories.current.snapshot().canDiscard) return false;
-    if (!await askRisk("Discard choice?", "Discard this retained plugin choice? This does not undo a committed request. Turning a plugin on again is a new request.", 'Discard choice', 'danger')) return false;
-    return inventories.current.discard();
+    const inventory = inventories.current;
+    if (!inventory.snapshot().canDiscard) return false;
+    if (!await askDiscard("Discard choice?", "Discard this retained plugin choice? This does not undo a committed request. Turning a plugin on again is a new request.", 'Discard choice')) return false;
+    return inventory.discard();
   }
   const stopPages = watch([pages, sessionKey, canManageVault], () => pageState.reconcile());
   const stopCatalog = watch([catalog, writable, sessionKey, canManageVault], () => {
@@ -300,8 +301,9 @@ export function createSettingsSession({
     if (isVisible()) { focus(); return; }
     setVisible(true); reopenPage();
     if (currentPage.value?.kind === 'plugin-page') await pageState.load(currentPageId.value);
-    if (currentPage.value?.kind === 'sync') syncs.current.activate();
   }
+  // Sync reads while it is on screen, whichever account and vault it is for.
+  const stopSync = watch(() => isVisible() && currentPage.value?.kind === 'sync' ? syncs.current : null, sync => sync?.activate(), { flush: "sync" });
   const currentPageSteps = () => departureSteps(() => [currentPageId.value],
     () => currentPage.value?.kind === 'plugins' && expandedPluginId.value ? [expandedPluginId.value] : []);
   const departures = createSettingsDepartures({ currentPageId: () => currentPageId.value, showPage: showBlockedPage });
@@ -331,7 +333,6 @@ export function createSettingsSession({
       await identityControllers?.[currentPage.value.kind].load();
     }
     if (currentPage.value?.kind === 'plugin-page') await pageState.load(id);
-    if (currentPage.value?.kind === 'sync') syncs.current.activate();
   }
   async function selectPage(id) {
     if (!navigable(id)) return false;
@@ -390,6 +391,11 @@ export function createSettingsSession({
     riskTitle.value = title; riskMessage.value = message; riskConfirmText.value = confirmText; riskConfirmStyle.value = confirmStyle; riskVisible.value = true;
     return new Promise(resolve => { riskResolve = resolve; });
   }
+  /** A confirmed discard is only for the account, vault and access it was asked in. */
+  async function askDiscard(title, message, confirmText) {
+    const session = sessionKey();
+    return await askRisk(title, message, confirmText, 'danger') && session === sessionKey();
+  }
   function resolveRisk(value) { riskVisible.value = false; riskResolve?.(value); riskResolve = null; }
   async function approveScope(id, kind, scope) {
     const view = permissions.snapshot(id).view;
@@ -404,7 +410,7 @@ export function createSettingsSession({
   const togglePermissionMaster = id => permissions.setMaster(id, !permissions.snapshot(id).view?.allowNetwork);
   const permissionHostAction = (id, kind, row) => row.action?.kind === 'remove' ? deleteScope(id, kind, row) : approveScope(id, kind, row.scope);
   async function discardPermission(id) {
-    if (!await askRisk("Discard choice?", `Discard retained unsaved permission choices for ${pluginName(id)}? This does not undo a committed server decision.`, 'Discard choice', 'danger')) return false;
+    if (!await askDiscard("Discard choice?", `Discard retained unsaved permission choices for ${pluginName(id)}? This does not undo a committed server decision.`, 'Discard choice')) return false;
     return permissions.discard(id);
   }
   async function resolvePermissionDeparture(ids, reason, confirmedDecision) {
@@ -471,8 +477,9 @@ export function createSettingsSession({
   }
   async function cancelBranding() { const current = captureBrand(); return await core.settle() && current() && core.discardBrand(); }
   async function discardDriverDraft(id) {
-    if (!await askRisk('Discard edits?', 'Discard your unsaved settings and key input for this sync instance?', 'Discard edits', 'danger')) return false;
-    return syncs.current.discard(id);
+    const sync = syncs.current;
+    if (!await askDiscard('Discard edits?', 'Discard your unsaved settings and key input for this sync instance?', 'Discard edits')) return false;
+    return sync.discard(id);
   }
   async function cancelDriverAdd() { return await syncs.current.cancelAdd(); }
   async function resetCoreBranding() {
@@ -508,7 +515,7 @@ export function createSettingsSession({
   function dispose() {
     departures.stay(); decideDeparture("cancel"); resolveRisk(false); closePathChoice(); disposeParticipant();
     syncs.dispose(); inventories.dispose(); const pagesClosing = pageState.dispose(); core.dispose(); if (ownsPermissions) permissions.dispose();
-    stopPages(); stopCatalog(); stopPathSession();
+    stopPages(); stopSync(); stopCatalog(); stopPathSession();
     return Promise.all([pathOwner.dispose(), pagesClosing]);
   }
   return {
