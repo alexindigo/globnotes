@@ -145,6 +145,10 @@ const EXPECTED = {
     ["5. o|ne\n6. two\n7. thr|ee\n8. four\n", "one\n\ntwo\n\nthree\n\n8. four\n"],
     ["* one\n* two\n  1. thr|ee\n", "* one\n* two\n* three\n"],
     ["1. t|wo\n   1. one\n2. [x] three\n", "two\n\n1. one\n2. [x] three\n"],
+    // A number that would change keeps the lists apart.
+    ["5. t|wo\n   1. one\n6. [x] three\n", "two\n\n1. one\n\n6) [x] three\n"],
+    ["* one\n\n  5. t|wo\n  6. three\n", "* one\n* two\n  1. three\n"],
+    ["1. one\n\nt|wo\n\n7. three\n", "1. one\n2. two\n\n7) three\n"],
   ] },
   [TOPICS.EDITOR_CHECKLIST_TOGGLE]: { cases: [["one\n\nt|wo\n", "one\n\n* [ ] two\n"]] },
   [TOPICS.EDITOR_CODE_BLOCK]: { button: "Code block", cases: [

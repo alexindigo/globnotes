@@ -128,7 +128,15 @@ function liftOneItem(tr, pos, liftItem) {
     // Now an item of the outer list, which can be of the other kind.
     const $lifted = tr.doc.resolve(mapping.map(inItem));
     const lifted = $lifted.before($lifted.depth - 1);
-    tr.setNodeMarkup(lifted, null, { ...tr.doc.nodeAt(lifted).attrs, ...itemAttrs(outer) });
+    const item = tr.doc.nodeAt(lifted);
+    tr.setNodeMarkup(lifted, null, { ...item.attrs, ...itemAttrs(outer) });
+    if (index < list.childCount - 1) {
+      // The items after it are now a list in it. That starts at 1: Markdown
+      // takes another number right below a line for text.
+      const rest = lifted + item.nodeSize - 1 - item.lastChild.nodeSize;
+      if ("order" in list.attrs) tr.setNodeMarkup(rest, null, { ...list.attrs, order: 1 });
+      joinListsAt(tr, rest);
+    }
   } else if (index < list.childCount - 1) {
     const rest = mapping.map(end) - 1;
     // The items after it keep their numbers.
@@ -147,13 +155,15 @@ export function joinAdjacentLists(tr, pos) {
   joinListsAt(tr, pos);
 }
 
-/** Join two lists of one kind that meet at `pos`. Side by side, the second
- * ordered one would lose its ticks in Markdown. A list made from paragraphs is
- * tight, so the one already there sets the spacing; between a tight and a
- * loose list, loose wins. */
+/** Join two lists of one kind that meet at `pos`, unless that changes a number
+ * that the second one starts at. A list made from paragraphs is tight, so the
+ * one already there sets the spacing; between a tight and a loose list, loose
+ * wins. */
 function joinListsAt(tr, pos) {
   const { nodeBefore, nodeAfter } = tr.doc.resolve(pos);
   if (!nodeBefore || nodeBefore.type !== nodeAfter?.type || !isList(nodeBefore)) return;
+  const start = nodeAfter.attrs.order ?? 1;
+  if (start !== 1 && start !== nodeBefore.attrs.order + nodeBefore.childCount) return;
   const spread = nodeBefore.attrs.spread || nodeAfter.attrs.spread;
   tr.join(pos);
   tr.setNodeMarkup(pos - nodeBefore.nodeSize, null, { ...nodeBefore.attrs, spread });
