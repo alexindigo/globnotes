@@ -22,6 +22,7 @@ const MODIFIER_PROPS = ["ctrlKey", "metaKey", "shiftKey", "altKey"];
 function keyEvent(type, which, options = {}) {
   const event = new KeyboardEvent(type, {
     key: options.key ?? String.fromCharCode(which),
+    modifierAltGraph: options.altGraph ?? false,
     bubbles: true,
     cancelable: true,
   });
@@ -256,7 +257,7 @@ const APP_ACTIONS = Object.keys(ACTIONS).filter((action) =>
 );
 const PLUGIN_COMMAND = "plugin:sample:stamp";
 
-describe.each([["MacIntel", "mac"], ["Linux x86_64", "other"]])(
+describe.each([["MacIntel", "mac"], ["Linux x86_64", "other"], ["Win32", "other"]])(
   "typing and shortcuts on %s",
   (platform, side) => {
     let events, releases;
@@ -374,6 +375,81 @@ describe.each([["MacIntel", "mac"], ["Linux x86_64", "other"]])(
           await Promise.resolve();
           expect(events.splice(0), shortcut).toEqual([action]);
           removeCustomBinding(action);
+        }
+      }
+    });
+
+    // Option types characters on a Mac. Alt types none elsewhere.
+    it("a custom Alt shortcut works in a field unless it types there", async () => {
+      setLayer("custom");
+      const typesInField = side === "mac";
+      for (const [shortcut, character, modifiers] of [
+        ["Alt+L", typesInField ? "@" : "l", { altKey: true }],
+        ["Alt+Shift+L", typesInField ? "\uFB02" : "L", { altKey: true, shiftKey: true }],
+      ]) {
+        for (const action of [TOPICS.APP_OPEN_SETTINGS, PLUGIN_COMMAND]) {
+          setCustomBinding(action, { mac: shortcut, other: shortcut });
+          for (const type of ["text", "password"]) {
+            const typed = strike(field(type), 76, character, modifiers);
+            await Promise.resolve();
+            expect([typed, events.splice(0)], `${action} on ${shortcut}, ${type} field`)
+              .toEqual(typesInField ? [character, []] : ["", [action]]);
+          }
+          strike(document.body, 76, character, modifiers);
+          await Promise.resolve();
+          expect(events.splice(0), `${action} on ${shortcut}`).toEqual([action]);
+          removeCustomBinding(action);
+        }
+      }
+    });
+
+    it("a custom Alt shortcut with a named key works in and out of a field", async () => {
+      setLayer("custom");
+      for (const [shortcut, code, key] of [["Alt+Enter", 13, "Enter"], ["Alt+F2", 113, "F2"]]) {
+        for (const action of [TOPICS.APP_OPEN_SETTINGS, PLUGIN_COMMAND]) {
+          setCustomBinding(action, { mac: shortcut, other: shortcut });
+          for (const target of [document.body, field("text"), field("password")]) {
+            strike(target, code, key, { altKey: true });
+            await Promise.resolve();
+            expect(events.splice(0), `${action} on ${shortcut}`).toEqual([action]);
+          }
+          removeCustomBinding(action);
+        }
+      }
+    });
+
+    // Chromium and Firefox report a character typed with AltGr, or with Ctrl+Alt
+    // in its place on Windows, as AltGraph without Ctrl and Alt.
+    it.runIf(side === "other")("AltGr types into a field beside Ctrl+Alt shortcuts", () => {
+      setLayer("custom");
+      for (const action of [TOPICS.APP_OPEN_SETTINGS, PLUGIN_COMMAND]) {
+        for (const shortcut of ["Ctrl+Alt+Q", "Ctrl+Alt+Shift+L"]) {
+          setCustomBinding(action, { mac: shortcut, other: shortcut });
+          for (const type of ["text", "password"]) {
+            for (const [code, character, shiftKey] of [
+              [78, "\u0144"], [72, "\u0127"], [81, "@"], [76, "\u0141", true],
+            ]) {
+              expect(strike(field(type), code, character, { altGraph: true, shiftKey }))
+                .toBe(character);
+            }
+          }
+          expect(events, `${action} on ${shortcut}`).toEqual([]);
+        }
+        removeCustomBinding(action);
+      }
+    });
+
+    it("Ctrl+Alt+N and Ctrl+Alt+H work once, in and out of a field", () => {
+      for (const target of [document.body, field("text"), field("password")]) {
+        for (const [code, key, action] of [
+          [78, side === "mac" ? "Dead" : "n", TOPICS.APP_NEW_NOTE],
+          [72, side === "mac" ? "\u02D9" : "h", TOPICS.APP_GO_HOME],
+        ]) {
+          // Firefox on a Mac reports AltGraph for every Option key.
+          for (const altGraph of side === "mac" ? [false, true] : [false]) {
+            strike(target, code, key, { ctrlKey: true, altKey: true, altGraph });
+            expect(events.splice(0), `${key} on ${platform}`).toEqual([action]);
+          }
         }
       }
     });

@@ -1,6 +1,6 @@
 // Layer matrix correctness: every layer's bindings must reference known
 // actions, carry per-platform keys, and include the cross-layer constants.
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TOPICS } from "../bus/topics.js";
 import {
@@ -122,6 +122,8 @@ describe("keybinding layer matrix", () => {
 });
 
 describe("key notation converters", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it("uses Mousetrap's names, where Cmd is meta", () => {
     expect(toMousetrap("Cmd+Shift+K")).toBe("meta+shift+k");
     expect(toMousetrap("Ctrl+Cmd+Alt+E")).toBe("ctrl+meta+alt+e");
@@ -173,22 +175,37 @@ describe("key notation converters", () => {
       .toEqual(names.map(([key, cm6, proseMirror = cm6]) => [key, cm6, proseMirror]));
   });
 
-  it("only a key with Ctrl, Cmd or Alt is global", () => {
-    const keys = [
-      ["Ctrl+K", true],
-      ["Cmd+K", true],
-      ["Alt+K", true],
-      ["Cmd+Shift+K", true],
-      ["Ctrl++", true],
-      ["E", false],
-      ["Escape", false],
-      ["Shift+E", false],
-      ["Shift+Tab", false],
-      ["+", false],
-      ["Shift++", false],
-      ["Hyper+E", false],
-      ["Hyper+Ctrl+E", false],
-    ];
-    expect(keys.map(([key]) => [key, isGlobalKey(key)])).toEqual(keys);
-  });
+  it.each([["MacIntel", false], ["iPad", false], ["Win32", true], ["Linux x86_64", true]])(
+    "only a shortcut that types nothing in a text field is global on %s",
+    (platform, altWithCharacter) => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+      const keys = [
+        ["Ctrl+K", true],
+        ["Cmd+K", true],
+        ["Cmd+Shift+K", true],
+        ["Ctrl++", true],
+        ["Ctrl+Alt+N", true],
+        ["Cmd+Alt+1", true],
+        // Option types a character on a Mac.
+        ["Alt+K", altWithCharacter],
+        ["Alt+Shift+K", altWithCharacter],
+        ["Shift+Alt+K", altWithCharacter],
+        ["Alt+@", altWithCharacter],
+        ["Alt++", altWithCharacter],
+        ["Alt+ ", altWithCharacter],
+        ["Alt+Enter", true],
+        ["Alt+Shift+ArrowLeft", true],
+        ["Alt+F2", true],
+        ["E", false],
+        ["Escape", false],
+        ["Shift+E", false],
+        ["Shift+Tab", false],
+        ["+", false],
+        ["Shift++", false],
+        ["Hyper+E", false],
+        ["Hyper+Ctrl+E", false],
+      ];
+      expect(keys.map(([key]) => [key, isGlobalKey(key)])).toEqual(keys);
+    },
+  );
 });
