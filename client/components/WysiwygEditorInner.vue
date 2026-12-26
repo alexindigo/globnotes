@@ -10,6 +10,7 @@ import {
   Editor,
   editorViewCtx,
   prosePluginsCtx,
+  remarkStringifyOptionsCtx,
   rootCtx,
 } from "@milkdown/core";
 import { history } from "@milkdown/plugin-history";
@@ -38,6 +39,7 @@ import {
 } from "../frontmatter-node.js";
 import { milkdownLayerKeymap } from "../keybindings/editor-keymap.js";
 import { activeFormatting, callCommand, insertLinkCommand, readActive, readLink, removeLinkCommand } from "./milkdown-commands.js";
+import { withListTicks } from "./milkdown-markdown.js";
 import { createWysiwygDocument } from "../wysiwygDocument.js";
 
 const props = defineProps({
@@ -64,6 +66,7 @@ const { get: getEditor } = useEditor((root) =>
     .config((ctx) => {
       ctx.set(rootCtx, root);
       ctx.set(defaultValueCtx, props.initialValue ?? "");
+      ctx.update(remarkStringifyOptionsCtx, withListTicks);
       ctx.get(listenerCtx).mounted(ctx => {
         documentAdapter.mounted(ctx);
         emit("activeChange", activeFormatting(ctx));
