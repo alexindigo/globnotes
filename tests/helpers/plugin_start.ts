@@ -32,11 +32,21 @@ export class PluginStarts {
   /** Which starts to hold; reassign to change it. */
   hold: (message: InitMessage) => boolean = () => false;
   watch: (message: InitMessage) => boolean = () => false;
+  /** Plugins whose Workers never answer that they are ready to be told. */
+  holdPrepare: string[] = [];
+  readonly prepared: Pick<PluginStart, "deliver" | "worker">[] = [];
 
   constructor(scope: FixtureScope) {
     scope.defer(() => this.gate.restore());
     this.gate.holdHeartbeat = false;
     this.gate.holdOutbound = (message, deliver, worker) => {
+      if (
+        message.type === "prepare" &&
+        this.holdPrepare.some((id) => worker.dir?.endsWith(`/${id}`))
+      ) {
+        this.prepared.push({ deliver, worker });
+        return true;
+      }
       if (message.type !== "init") return false;
       const start = { message, deliver, worker };
       if (this.watch(message)) this.attempts.push(start);

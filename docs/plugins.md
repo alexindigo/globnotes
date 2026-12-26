@@ -256,6 +256,11 @@ This additive contract-2 hook is not a scheduler, automatic retry, persistent jo
 history, arbitrary dependency graph or exactly-once effect guarantee. Managed
 timers are not a replacement for it. Backup is its first consumer.
 
+A service that is lost is started again by itself only if its code never ran or it
+declares `runtime.restartSafe`; see "Restarting a service by itself" in
+[plugin-api.md](plugin-api.md). Backup declares it: its journal makes a repeated
+start safe. Versions replaced while backup is down are not backed up.
+
 The plugin-host catalogue also exposes a read-only, generation-qualified `work`
 summary: separate startup state and admitted/contiguous-settled/pending counts for
 ordinary, versioning and guard lanes, with cumulative failures and the latest

@@ -767,6 +767,28 @@ and releases ordering, allowing later genuine captures to retry journal recovery
 There is no automatic job retry. Active timeout fails the Worker and revokes
 contexts; old queued offers are never redirected to a replacement.
 
+### Restarting a service by itself
+
+Starting a service again repeats its startup work: `activate`, module code and
+every `afterActivation` job. The host therefore restarts a service unattended only
+when one of these holds:
+
+| # | Case | Restarted by itself |
+|---|---|---|
+| 1 | The Worker was never told to run the service's code before it was lost or missed the startup budget | Yes, whatever the manifest says |
+| 2 | The manifest declares `"runtime": { "server": "service.js", "restartSafe": true }` | Yes, after a missed startup budget, a crash, lost heartbeats or a call past its deadline |
+| 3 | Any other service, including one that was told to run and did not answer | No. One attempt; turning the plugin off and on starts it again |
+
+`restartSafe` is an optional boolean and defaults to `false`. Declare it only when
+running all startup work again cannot repeat an effect (a message sent, a file
+added) or lose data, for example because a journal records what is already done.
+It is not a permission and needs no approval. Earlier globnotes versions reject a
+manifest that has it. The first retry comes after 5 seconds, doubling to 5 minutes;
+5 minutes without a loss reset the delay. Later attempts of services and render
+plugins take turns, one at a time in the whole server. The service's own errors, refused
+permissions and changed code are never retried. A save waits for a first start at
+most, never for a later attempt; a `pre-*` plugin keeps refusing until it runs.
+
 Runtime/catalogue `jobs` contains `{ id, state, code? }`, with state `pending`,
 `running`, `succeeded`, `failed` or `cancelled`. Failures use value-free
 `plugin_job_failed` or `plugin_job_deadline` codes, existing diagnostics and

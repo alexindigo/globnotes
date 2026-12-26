@@ -267,6 +267,11 @@ interface Slot {
   exports: Set<string>;
   startIdentity: object;
   initialization: "pending" | "running" | "complete";
+  /** The Worker was told to run plugin code. A service that was not is proven
+   * to have had no effect; one that was told and stayed silent is not. */
+  activated: boolean;
+  /** Tells the Worker to run plugin code, once. */
+  activate(): void;
   heartbeatEstablished: boolean;
   lastHeartbeatReceipt: number | null;
   activationDeadline: number;
@@ -747,6 +752,30 @@ export class PluginHost {
         exports: new Set(),
         startIdentity: identity,
         initialization: "pending",
+        activated: false,
+        activate: () => {
+          if (slot.activated) return;
+          slot.activated = true;
+          worker.postMessage(
+            {
+              type: "init",
+              generation: slot.generation,
+              role: this.role,
+              pluginUrl,
+              endpointsUrl,
+              hooks: this.manifest.hooks,
+              snapshot: this.options.snapshot ?? {},
+              context: slot.background.reference,
+              permissionsSource: slot.source,
+              ...(this.role === "driver"
+                ? {
+                  instance: this.options.instance,
+                  driverCapabilities: this.manifest.driver!.capabilities,
+                }
+                : {}),
+            } satisfies HostMessage,
+          );
+        },
         heartbeatEstablished: false,
         lastHeartbeatReceipt: null,
         lastWorkerLateMs: null,
@@ -812,6 +841,18 @@ export class PluginHost {
           slot.lastHeartbeatReceipt = received;
           slot.heartbeatEstablished = true;
           this.tryQualifySlot(slot, identity);
+          return;
+        }
+        if (data.type === "prepared") {
+          if (
+            !this.livenessCurrent(slot, identity) ||
+            this.activationExpired(slot)
+          ) return;
+          try {
+            slot.activate();
+          } catch {
+            this.fail(slot, "plugin initialization envelope failed");
+          }
           return;
         }
         if (data.type === "initError") {
@@ -1374,25 +1415,14 @@ export class PluginHost {
         );
       };
       try {
-        worker.postMessage(
-          {
-            type: "init",
-            generation: slot.generation,
-            role: this.role,
-            pluginUrl,
-            endpointsUrl,
-            hooks: this.manifest.hooks,
-            snapshot: this.options.snapshot ?? {},
-            context: slot.background.reference,
-            permissionsSource: slot.source,
-            ...(this.role === "driver"
-              ? {
-                instance: this.options.instance,
-                driverCapabilities: this.manifest.driver!.capabilities,
-              }
-              : {}),
-          } satisfies HostMessage,
-        );
+        if (this.role === "service") {
+          worker.postMessage(
+            {
+              type: "prepare",
+              generation: slot.generation,
+            } satisfies HostMessage,
+          );
+        } else slot.activate();
       } catch (error) {
         this.retireSlot(slot, "plugin initialization envelope failed");
         throw error;
@@ -2119,7 +2149,7 @@ export class PluginHost {
     kind: StartFailureKind = "plugin-error",
   ) {
     if (!this.valid(slot)) return;
-    const failure = new StartFailure(detail, kind);
+    const failure = new StartFailure(detail, kind, slot.activated);
     const recoverable = this.role === "render" && slot.ready;
     const identity = this.startIdentity;
     if (this.role === "render") this.slots.splice(this.slots.indexOf(slot), 1);

@@ -661,6 +661,8 @@ export class PluginManager {
         settingsEnvironment: this.settingsEnvironment,
         ownerEpoch: (id) => this.epoch(id),
         ownerEnabled: (id) => this.enabled(id),
+        vaultName: this.vaultName,
+        scheduler: this.options.scheduler,
         vaultPath: this.vaultPath,
         statePath: this.statePath,
       },

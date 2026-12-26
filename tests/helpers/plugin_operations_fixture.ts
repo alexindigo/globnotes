@@ -29,6 +29,7 @@ import type { OperationFact } from "../../server/plugins/contracts.ts";
 import { installFixtureState } from "./state.ts";
 import { currentBaseFrom } from "./storage.ts";
 import { VaultHub } from "../../server/hub/hub.ts";
+import type { MonotonicScheduler } from "../../server/observed_time.ts";
 import { PluginActions } from "../../server/plugins/actions.ts";
 import { HubGate } from "../../server/hub/gate.ts";
 import type { PluginLimits } from "../../server/plugins/contracts.ts";
@@ -61,6 +62,7 @@ export interface PluginOperationsOptions {
   fixture?: ScopedPluginFixture & { dispose?: () => Promise<void> };
   fault?: RpcFault;
   limits?: Partial<PluginLimits>;
+  scheduler?: MonotonicScheduler;
   /** Instance service eligibility for prepared identity compositions. */
   serviceEligibility?: PluginServiceEligibility;
   changeLimit?: number;
@@ -157,6 +159,7 @@ async function constructPluginOperationsFixture(
           options.environment,
         ),
         persistence: { commit: (effect) => lifecycle.gate.run(effect) },
+        scheduler: options.scheduler,
         env,
       },
     ), (manager) => manager.stop())).value;

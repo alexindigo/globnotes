@@ -84,7 +84,12 @@ export interface PluginManifest {
   entry?: string;
   clientEntry: string;
   hasClient: boolean;
-  runtime: { server?: string; client?: string };
+  runtime: {
+    server?: string;
+    client?: string;
+    /** The service's startup work may run again unattended. */
+    restartSafe?: boolean;
+  };
   driver?: DriverDeclaration;
   changes?: { apiVersion: 1 };
   hooks: HookName[];
@@ -321,7 +326,7 @@ export function readManifest(
     : record(raw.runtime, "runtime");
   if (
     Object.keys(runtimeInput).some((key) =>
-      key !== "server" && key !== "client"
+      !["server", "client", "restartSafe"].includes(key)
     )
   ) throw new Error("unsupported runtime manifest property");
   const runtime: PluginManifest["runtime"] = {};
@@ -331,6 +336,15 @@ export function readManifest(
       entryExists(dir, name, true, source);
       runtime[role] = name;
     }
+  }
+  if (runtimeInput.restartSafe !== undefined) {
+    if (typeof runtimeInput.restartSafe !== "boolean") {
+      throw new Error("runtime.restartSafe must be true or false");
+    }
+    if (!runtime.server) {
+      throw new Error("runtime.restartSafe requires runtime.server");
+    }
+    runtime.restartSafe = runtimeInput.restartSafe;
   }
   if (runtime.server && runtime.server === entry) {
     throw new Error("server runtime and rendering entries must be distinct");

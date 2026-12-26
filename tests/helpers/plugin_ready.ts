@@ -38,26 +38,37 @@ export function pluginMilestone<S extends { status: string }, T>(
   );
 }
 
+type StartState = {
+  status: string;
+  failure?: { retry: "scheduled" | "manual" | "none" };
+};
 /** Enablement can still be in policy/admission before a startup owner exists.
- * Unlike pluginSettled's terminal-state assertion, wait for that admission too. */
-export async function pluginReady<S extends { status: string }>(
+ * Unlike pluginSettled's terminal-state assertion, wait for that admission too,
+ * and for the next attempt when the product has planned one. */
+export async function pluginReady<S extends StartState>(
   runtime: {
     settlement(id: string): WorkSettlement & { status: S | null | undefined };
   },
   id: string,
 ): Promise<S> {
-  const state = await ownerSettled(
-    () => {
-      const snapshot = runtime.settlement(id);
-      return { ...snapshot, state: snapshot.status };
-    },
-    (state) => state?.status === "ready" || state?.status === "failed",
-    `plugin '${id}' ready`,
-  );
-  if (state?.status !== "ready") {
-    throw new Error(`plugin '${id}' failed: ${JSON.stringify(state)}`);
+  for (;;) {
+    const state = await ownerSettled(
+      () => {
+        const snapshot = runtime.settlement(id);
+        return { ...snapshot, state: snapshot.status };
+      },
+      (state) => state?.status === "ready" || state?.status === "failed",
+      `plugin '${id}' ready`,
+    );
+    if (state?.status === "ready") return state;
+    if (state?.failure?.retry !== "scheduled") {
+      throw new Error(`plugin '${id}' failed: ${JSON.stringify(state)}`);
+    }
+    await waitUntil(() => {
+      const { status } = runtime.settlement(id);
+      return status?.status === "failed" ? pending(status) : done();
+    }, { label: `plugin '${id}' next attempt` });
   }
-  return state;
 }
 
 /** The named render plugins run. A start that was too slow is tried again by
