@@ -5,6 +5,7 @@
 // Cmd shortcuts work. Chromium only reports the Mac platform here.
 // A custom editor shortcut with the Cmd or Windows/Super key, and one with
 // "+", work with their own keys and no others, in both editors.
+// Typora's Ctrl+Shift+K makes a code block; CodeMirror's own deletes the line.
 import { bootServer } from "../../../tests/helpers/boot.ts";
 import { applicationServer } from "./http-origin.mjs";
 import { nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
@@ -220,6 +221,24 @@ try {
   }
   await checkBold("Linux", "Cmd+J", { ...keyJ, modifiers: META }, { ...keyJ, modifiers: CTRL });
   await checkBold("Linux", "Ctrl+Shift++", { ...plus, modifiers: CTRL | SHIFT }, { ...minus, modifiers: CTRL });
+
+  // -- Typora keymap: Ctrl+Shift+K in the source editor --------------------
+  await page.evaluate(`localStorage.setItem("globnotes-keybindings", "typora")`);
+  await Deno.writeTextFile(`${vault}/code-block.md`, "one\ntwo\nthree");
+  await page.goto(`${server.baseUrl}/code-block#source`);
+  const sourceLines = `[...document.querySelectorAll(".cm-content .cm-line")].map((line) => line.textContent)`;
+  await page.poll(`${sourceLines}.length === 3`);
+  await page.click(".cm-line:nth-child(2)");
+  await page.key("Home", { windowsVirtualKeyCode: 36 });
+  await page.key("End", { modifiers: SHIFT, windowsVirtualKeyCode: 35 });
+  await page.key("K", { modifiers: CTRL | SHIFT, code: "KeyK", windowsVirtualKeyCode: 75 });
+  const fenced = await page.evaluate(sourceLines);
+  check(
+    "Typora's Ctrl+Shift+K makes a code block of the line and loses none",
+    JSON.stringify(fenced) === JSON.stringify(["one", "```", "two", "```", "three"]),
+    JSON.stringify(fenced),
+  );
+  await page.evaluate(`localStorage.removeItem("globnotes-keybindings")`);
 
   // -- Mac keyboard: typing in form fields, then the Cmd shortcuts ----------
   await page.close();

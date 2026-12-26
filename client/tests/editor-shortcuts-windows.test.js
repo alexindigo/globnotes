@@ -1,0 +1,11 @@
+import { vi } from "vitest";
+import { testEditorShortcuts } from "./helpers/editor-shortcuts.js";
+
+vi.mock("../api.js", async (original) => ({ ...await original(), getPlugins: async () => [] }));
+// Only the key's way to the action is tested here, not the action itself.
+vi.mock("../components/milkdown-commands.js", async (original) => ({ ...await original(), callCommand: () => true }));
+vi.hoisted(() => {
+  Object.defineProperty(navigator, "platform", { value: "Win32" });
+});
+
+testEditorShortcuts();

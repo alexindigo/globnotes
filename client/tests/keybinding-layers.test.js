@@ -11,7 +11,7 @@ import {
   LAYERS,
   LAYER_ORDER,
 } from "../keybindings/layers.js";
-import { isGlobalKey, toCm6, toMousetrap } from "../keybindings/keys.js";
+import { isGlobalKey, toCm6, toMousetrap, toProseMirror } from "../keybindings/keys.js";
 
 describe("keybinding layer matrix", () => {
   it("resolves every id in LAYER_ORDER (Custom resolved by the store)", () => {
@@ -142,36 +142,35 @@ describe("key notation converters", () => {
     ]);
   });
 
-  it("names Cmd Meta for the editors, never Mod, and keeps literal Ctrl", () => {
-    expect(toCm6("Cmd+S")).toBe("Meta-s");
-    expect(toCm6("Ctrl+S")).toBe("Ctrl-s");
-    expect(toCm6("Cmd+Alt+1")).toBe("Meta-Alt-1");
-    expect(toCm6("Shift+Tab")).toBe("Shift-Tab");
-    expect(toCm6("Escape")).toBe("Escape");
-    expect(toCm6("Cmd+Enter")).toBe("Meta-Enter");
-    // Shift+letter stays uppercase: the libraries build lookup keys from
-    // event.key, which browsers report uppercase for shift+letter.
-    expect(toCm6("Ctrl+Shift+K")).toBe("Ctrl-Shift-K");
-    expect(toCm6("Alt+C")).toBe("Alt-c");
-  });
-
-  it("names the + and - keys for the editors", () => {
+  it("names a key for CodeMirror and ProseMirror", () => {
+    // [key, both, or CodeMirror then ProseMirror]
     const names = [
-      ["+", "+"],
-      ["Ctrl++", "Ctrl-+"],
-      ["Cmd++", "Meta-+"],
-      ["Ctrl+Shift++", "Ctrl-+"],
-      ["Ctrl+-", "Ctrl--"],
+      // Cmd is Meta, never Mod, which is Ctrl outside macOS.
+      ["Cmd+S", ["Meta-s"]],
+      ["Ctrl+S", ["Ctrl-s"]],
+      ["Alt+C", ["Alt-c"]],
+      ["Cmd+Alt+1", ["Meta-Alt-1"]],
+      ["Cmd+Enter", ["Meta-Enter"]],
+      ["Shift+Tab", ["Shift-Tab"]],
+      ["Escape", ["Escape"]],
+      // The libraries look up "K" or "k", depending on the other modifiers.
+      ["Ctrl+Shift+K", ["Ctrl-Shift-K", "Ctrl-Shift-k"]],
+      ["Shift+E", ["Shift-E", "Shift-e"]],
+      ["Ctrl+Shift+1", ["Ctrl-Shift-1"]],
+      ["Ctrl+Shift+`", ["Ctrl-Shift-`"]],
+      ["Ctrl+-", ["Ctrl--"]],
+      ["Ctrl++", ["Ctrl-+"]],
+      ["Cmd++", ["Meta-+"]],
+      ["Ctrl+Shift++", ["Ctrl-+"], ["Ctrl-Shift-+"]],
+      ["Ctrl+Shift+!", ["Ctrl-!"], ["Ctrl-Shift-!"]],
+      ["Ctrl+Shift+Л", ["Ctrl-Л"], ["Ctrl-Shift-Л", "Ctrl-Shift-л"]],
+      // Not bound.
+      ["Hyper+E", []],
+      ["Hyper+Ctrl+E", []],
+      ["E+K", []],
     ];
-    expect(names.map(([key]) => [key, toCm6(key)])).toEqual(names);
-  });
-
-  it("has no editor name for a modifier it does not know", () => {
-    expect(["Hyper+E", "Hyper+Ctrl+E", "E+K"].map(toCm6)).toEqual([
-      null,
-      null,
-      null,
-    ]);
+    expect(names.map(([key]) => [key, toCm6(key), toProseMirror(key)]))
+      .toEqual(names.map(([key, cm6, proseMirror = cm6]) => [key, cm6, proseMirror]));
   });
 
   it("only a key with Ctrl, Cmd or Alt is global", () => {

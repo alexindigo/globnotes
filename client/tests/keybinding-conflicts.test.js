@@ -123,24 +123,24 @@ describe("editor keymap latent conflicts", () => {
   it("resolves editor-bound keys per layer (save alias, formatting)", () => {
     setLayer("obsidian");
     const keys = editorBoundKeys();
-    const byName = (name) => keys.filter((k) => k.name === name);
+    const byKey = (key) => keys.filter((k) => k.key === key);
     // Mod+S primary with Mod+Enter alias, headings, link. (jsdom reports
     // a non-mac platform, so the "other" platform keys resolve.)
-    expect(byName("Ctrl-s").map((k) => k.action)).toEqual(["editor:save"]);
-    expect(byName("Ctrl-Enter").map((k) => k.action)).toContain("editor:save");
-    expect(byName("Ctrl-Alt-1").map((k) => k.action)).toEqual([
+    expect(byKey("Ctrl+S").map((k) => k.action)).toEqual(["editor:save"]);
+    expect(byKey("Ctrl+Enter").map((k) => k.action)).toContain("editor:save");
+    expect(byKey("Ctrl+Alt+1").map((k) => k.action)).toEqual([
       "editor:heading-1",
     ]);
     // App-rebound combos are shadowed in the editor keymap.
-    expect(byName("Ctrl-e").map((k) => k.binding)).toEqual(["app"]);
+    expect(byKey("Ctrl+E").map((k) => k.binding)).toEqual(["app"]);
 
     setLayer("vscode-lite");
     const vsKeys = editorBoundKeys().filter((k) => k.binding === "editor");
-    expect(vsKeys.map((k) => `${k.name}=${k.action}`)).toContain(
-      "Ctrl-b=editor:toggle-bold",
+    expect(vsKeys.map((k) => `${k.key}=${k.action}`)).toContain(
+      "Ctrl+B=editor:toggle-bold",
     );
-    expect(vsKeys.map((k) => `${k.name}=${k.action}`)).toContain(
-      "Ctrl-i=editor:toggle-italic",
+    expect(vsKeys.map((k) => `${k.key}=${k.action}`)).toContain(
+      "Ctrl+I=editor:toggle-italic",
     );
   });
 
@@ -226,6 +226,23 @@ describe("editor keymap latent conflicts", () => {
       settings.dispose();
       unsubscribe();
       removeCustomBinding(action);
+      setLayer("obsidian");
+    }
+  });
+
+  it("VS Code-lite leaves Ctrl+Shift+K to the source editor, which deletes the line", () => {
+    setLayer("vscode-lite");
+    const events = [];
+    const releases = Object.keys(ACTIONS).map((topic) => subscribe(topic, () => events.push(topic)));
+    try {
+      const view = makeView("one\ntwo\nthree");
+      view.dispatch({ selection: EditorSelection.cursor(5) });
+      view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "K", keyCode: 75, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true,
+      }));
+      expect([view.state.doc.toString(), events]).toEqual(["one\nthree", []]);
+    } finally {
+      for (const release of releases) release();
       setLayer("obsidian");
     }
   });

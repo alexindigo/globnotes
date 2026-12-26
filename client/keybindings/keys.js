@@ -64,23 +64,32 @@ export function isGlobalKey(key) {
   return modifiers.some((modifier) => modifier !== SHIFT);
 }
 
-/** CodeMirror 6 / ProseMirror key name for a resolved key ("Cmd+S" →
- * "Meta-s", "Ctrl+Shift+K" → "Ctrl-Shift-K"), or null for a key with an
- * unknown modifier, which must not be bound. A letter under Shift must
- * stay uppercase: both libraries build lookup keys from `event.key`,
- * which browsers report uppercase for shift+letter. "+" is named without
- * Shift: CodeMirror looks up the character that Shift made on its own. */
+const editorName = (modifiers, name) =>
+  [...modifiers.map(({ editor }) => editor), name].join("-");
+
+/** ProseMirror's names for a resolved key ("Cmd+S" → ["Meta-s"]), or none for
+ * a key with an unknown modifier, which must not be bound. A letter under
+ * Shift has two ("Ctrl-Shift-K", "Ctrl-Shift-k"): the library looks up the
+ * character that the browser reports, and only with some modifiers and
+ * platforms also the letter on the key. */
+export function toProseMirror(key) {
+  const parts = keyParts(key);
+  if (!parts) return [];
+  const { modifiers, name } = parts;
+  if (name.length > 1) return [editorName(modifiers, name)];
+  const cases = modifiers.includes(SHIFT)
+    ? [name.toUpperCase(), name.toLowerCase()]
+    : [name.toLowerCase()];
+  return [...new Set(cases)].map((name) => editorName(modifiers, name));
+}
+
+/** CodeMirror 6's names for a resolved key: ProseMirror's, but a character
+ * that Shift made ("+", "!") is looked up without Shift. Letters, digits and
+ * the punctuation that needs no Shift are found by their key instead. */
 export function toCm6(key) {
   const parts = keyParts(key);
-  if (!parts) return null;
-  const { modifiers, name } = parts;
-  const shifted = modifiers.includes(SHIFT);
-  const named = name === "+"
-    ? modifiers.filter((modifier) => modifier !== SHIFT)
-    : modifiers;
-  const character = shifted ? name.toUpperCase() : name.toLowerCase();
-  return [
-    ...named.map(({ editor }) => editor),
-    name.length === 1 ? character : name,
-  ].join("-");
+  const madeByShift = parts?.modifiers.includes(SHIFT) &&
+    parts.name.length === 1 && !/[a-z0-9 `\-=[\]\\;',./]/i.test(parts.name);
+  if (!madeByShift) return toProseMirror(key);
+  return [editorName(parts.modifiers.filter((modifier) => modifier !== SHIFT), parts.name)];
 }
