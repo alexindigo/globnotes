@@ -40,6 +40,19 @@ function setupState(vault: string, plugins: PluginManager | null): void {
   );
 }
 
+Deno.test("render: an ordered list keeps the number it starts at", async () => {
+  const vault = await Deno.makeTempDir();
+  try {
+    setupState(vault, null);
+    assertEquals(
+      await renderMarkdown("3. three"),
+      `<ol data-source-line="0" data-line="L1" start="3"><li><p>three</p>\n</li>\n</ol>\n`,
+    );
+  } finally {
+    await Deno.remove(vault, { recursive: true });
+  }
+});
+
 Deno.test("render: default markdown-it output (no plugins)", async () => {
   const vault = await Deno.makeTempDir();
   try {
