@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { editorViewCtx } from "@milkdown/core";
-import { TextSelection } from "prosemirror-state";
+import { AllSelection, TextSelection } from "prosemirror-state";
 
 import { TOPICS } from "../bus/index.js";
 import { runCommand } from "../commands.js";
@@ -26,12 +26,13 @@ let wrapper;
 afterEach(() => { wrapper?.unmount(); wrapper = null; });
 
 /** Open Markdown with "two" selected ("|two|") or the caret in it ("t|wo"). */
-async function open(marked) {
+async function open(marked, { select = true } = {}) {
   wrapper = mount(WysiwygEditor, {
     attachTo: document.body,
     props: { initialValue: marked.replaceAll("|", "") },
   });
   await vi.waitFor(() => expect(wrapper.vm.getSnapshot().ready).toBe(true));
+  if (!select) return;
   const view = held.editor().action((ctx) => ctx.get(editorViewCtx));
   let start;
   view.state.doc.descendants((node, pos) => {
@@ -39,8 +40,11 @@ async function open(marked) {
   });
   const [from, to] = marked.includes("|two|") ? [start, start + 3] : [start + 1, start + 1];
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
+  return view;
 }
 const markdown = () => wrapper.vm.getMarkdown();
+/** Titles of the highlighted toolbar buttons. */
+const lit = () => wrapper.findAll(".toolbar-btn.active").map((found) => found.attributes("title")).sort();
 const button = (title) => wrapper.find(`.toolbar-btn[title="${title}"]`);
 
 const heading = (level) => [
@@ -139,10 +143,83 @@ describe("a link in the rich editor", () => {
       expect(wrapper.find(".link-input").exists()).toBe(false);
     });
   });
-  it("Remove link keeps the text", async () => {
-    await open("one [|two|](http://old.test/)\n");
+  it.each([
+    ["the whole link at a caret", "one [t|wo **words**](http://old.test/) end\n", "one two **words** end\n"],
+    ["only that link", "[a](http://a.test/)[t|wo](http://old.test/)[b](http://a.test/)\n", "[a](http://a.test/)two[b](http://a.test/)\n"],
+    ["the selected text's link", "one [|two| words](http://old.test/)\n", "one two [words](http://old.test/)\n"],
+    ["nothing outside a link", "one t|wo [three](http://old.test/)\n", "one two [three](http://old.test/)\n"],
+  ])("Remove link removes %s and keeps the text", async (_case, before, after) => {
+    await open(before);
     await button("Link").trigger("click");
     await button("Remove link").trigger("click");
-    expect(markdown()).toBe("one two\n");
+    expect(markdown()).toBe(after);
+    expect(lit()).toEqual([]);
+  });
+});
+
+describe("the toolbar highlights what is active", () => {
+  // [document, exactly the buttons that are lit]
+  const STATES = [
+    ["t|wo\n", []],
+    ["|two|\n", []],
+    ["one **bold** *italic* ~~strike~~ `code` [link](http://old.test/) t|wo\n", []],
+    ["**t|wo**\n", ["Bold"]],
+    ["**|two|**\n", ["Bold"]],
+    ["*t|wo*\n", ["Italic"]],
+    ["*|two|*\n", ["Italic"]],
+    ["~~t|wo~~\n", ["Strikethrough"]],
+    ["~~|two|~~\n", ["Strikethrough"]],
+    ["`t|wo`\n", ["Inline code"]],
+    ["`|two|`\n", ["Inline code"]],
+    ["[t|wo](http://old.test/)\n", ["Link"]],
+    ["[|two|](http://old.test/)\n", ["Link"]],
+    ["***~~t|wo~~***\n", ["Bold", "Italic", "Strikethrough"]],
+    ["# t|wo\n", ["Heading 1"]],
+    ["## t|wo\n", ["Heading 2"]],
+    ["### t|wo\n", ["Heading 3"]],
+    ["#### t|wo\n", []],
+    ["```\nt|wo\n```\n", ["Code block"]],
+    ["> t|wo\n", ["Quote"]],
+    ["* t|wo\n", ["Bullet list"]],
+    ["1. t|wo\n", ["Ordered list"]],
+    // There is no checklist button: a checklist is a bullet or ordered list.
+    ["* [ ] t|wo\n", ["Bullet list"]],
+    ["1. [x] t|wo\n", ["Ordered list"]],
+    // The innermost list decides.
+    ["* one\n  1. t|wo\n", ["Ordered list"]],
+    ["1. one\n   * t|wo\n", ["Bullet list"]],
+    ["1. t|wo\n   * one\n", ["Ordered list"]],
+    ["* one\n\nt|wo\n", []],
+    ["> * *t|wo*\n", ["Bullet list", "Italic", "Quote"]],
+  ];
+  it("covers every toolbar button", async () => {
+    await open("t|wo\n");
+    const titles = wrapper.findAll(".toolbar-btn").map((found) => found.attributes("title"));
+    expect([...new Set(STATES.flatMap(([, buttons]) => buttons))].sort()).toEqual(titles.sort());
+  });
+  it.each(STATES)("%j lights %j", async (document, buttons) => {
+    await open(document);
+    await flushPromises();
+    expect(lit()).toEqual(buttons);
+  });
+  it.each(["Bold", "Italic", "Strikethrough"])("%s lights for the text that will be typed", async (title) => {
+    await open("t|wo\n");
+    await button(title).trigger("click");
+    await flushPromises();
+    expect(lit()).toEqual([title]);
+    await button(title).trigger("click");
+    await flushPromises();
+    expect(lit()).toEqual([]);
+  });
+  it.each([["* two\n", "Bullet list"], ["## two\n\nthree\n", "Heading 2"]])("%j with everything selected lights %s", async (document, title) => {
+    const view = await open(document);
+    view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
+    await flushPromises();
+    expect(lit()).toEqual([title]);
+  });
+  it("shows the state of the start of the note when it opens", async () => {
+    await open("# two\n", { select: false });
+    await flushPromises();
+    expect(lit()).toEqual(["Heading 1"]);
   });
 });
