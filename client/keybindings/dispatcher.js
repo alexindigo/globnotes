@@ -8,8 +8,9 @@
  *
  * - App-level actions ("binding: app" in ACTIONS) are bound here via
  *   Mousetrap from the active layer, rebound on every layer change.
- *   Modifier combos bind globally so they work inside the editors;
- *   bare keys bind normally so they never fire while typing.
+ *   Combos with Ctrl, Cmd or Alt bind globally so they work inside the
+ *   editors; bare and shifted keys bind normally so they never fire
+ *   while typing.
  * - Editor-internal actions ("binding: editor") are injected into the
  *   mounted editor's keymap (CM6 compartment / Milkdown keymap), which
  *   publish editor:* actions on the bus.
@@ -28,7 +29,7 @@ import { commandRegistry, hasCommand, runCommand } from "../commands.js";
 import { watch } from "vue";
 import { isActionAvailable } from "../modalState.js";
 import { ACTIONS } from "./layers.js";
-import { isBareKey, platformKey, toMousetrap } from "./keys.js";
+import { isGlobalKey, platformKey, toMousetrap } from "./keys.js";
 import { effectiveBindings } from "./store.js";
 
 /** Publish an action on the bus. Every input source funnels through here. */
@@ -57,6 +58,20 @@ function mousetrapHandler(action, binding) {
   };
 }
 
+/** Bind one app-level or plugin shortcut. */
+function bindShortcut(action, key, handler) {
+  const sequence = toMousetrap(key);
+  if (sequence === null) {
+    console.error(
+      `Shortcut "${key}" for ${action} has an unknown modifier and is not used.`,
+    );
+  } else if (isGlobalKey(key)) {
+    Mousetrap.bindGlobal(sequence, handler);
+  } else {
+    Mousetrap.bind(sequence, handler);
+  }
+}
+
 let initialized = false;
 
 /** Bind the active layer's app-level actions via Mousetrap and rebind on
@@ -78,18 +93,13 @@ export function rebindDispatcher() {
   for (const [action, binding] of Object.entries(bindings)) {
     if (action.startsWith("plugin:")) {
       if (!hasCommand(action)) continue;
-      const sequence = toMousetrap(platformKey(binding));
       const handler = () => {
         runCommand(action, {}).catch((error) => {
           console.error(`command '${action}' failed`, error);
         });
         return false;
       };
-      if (isBareKey(platformKey(binding))) {
-        Mousetrap.bind(sequence, handler);
-      } else {
-        Mousetrap.bindGlobal(sequence, handler);
-      }
+      bindShortcut(action, platformKey(binding), handler);
       continue;
     }
     const meta = ACTIONS[action];
@@ -97,12 +107,7 @@ export function rebindDispatcher() {
     const keys = [platformKey(binding)];
     if (binding.alias) keys.push(platformKey(binding.alias));
     for (const key of keys) {
-      const sequence = toMousetrap(key);
-      if (isBareKey(key)) {
-        Mousetrap.bind(sequence, mousetrapHandler(action, binding));
-      } else {
-        Mousetrap.bindGlobal(sequence, mousetrapHandler(action, binding));
-      }
+      bindShortcut(action, key, mousetrapHandler(action, binding));
     }
   }
 }

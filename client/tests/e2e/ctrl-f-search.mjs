@@ -1,6 +1,8 @@
 // WS4 (issue #5 quirk 3): Ctrl+F in source mode opens the in-editor find
 // panel (CM6 searches the whole doc, not the viewport DOM); WYSIWYG and
 // preview keep native browser find. Esc closes the panel before exiting.
+// Issue #211: with a Mac keyboard, form fields get every typed letter and the
+// Cmd shortcuts work. Chromium only reports the Mac platform here.
 import { bootServer } from "../../../tests/helpers/boot.ts";
 import { applicationServer } from "./http-origin.mjs";
 import { nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
@@ -13,6 +15,8 @@ const vault = await Deno.makeTempDir({ prefix: "ctrlf-vault-" });
 const artifacts = Deno.env.get("GLOBNOTES_E2E_ARTIFACTS") ?? await Deno.makeTempDir({ prefix: "ctrlf-artifacts-" });
 const observations = [], requests = new Map();
 const started = performance.now();
+// A login name is not case-sensitive; the password must arrive as typed.
+const letters = "abcdefghijklmnoPqrs";
 let page, failure, initialViewerMs;
 const filler = Array.from(
   { length: 200 },
@@ -34,7 +38,10 @@ function check(name, cond, detail = "") {
 
 const server = await bootServer({
   GLOBNOTES_GLOBNOTES_PATH: vault,
-  ...await nativeFixtureInput(nativeAccountScenario()),
+  ...await nativeFixtureInput(nativeAccountScenario({
+    account: { login: letters.toLowerCase(), password: letters },
+    everybody: "edit",
+  })),
   GLOBNOTES__SERVER_PATHPREFIX: "",
 }, applicationServer());
 const browser = await launchBrowser({ port: CDP_PORT });
@@ -170,6 +177,62 @@ try {
     `document.querySelector(".cm-panel.cm-search") === null`,
   );
   check("preview keeps native find (no CM panel)", noPanelPreview);
+
+  // -- Mac keyboard: typing in form fields, then the Cmd shortcuts ----------
+  await page.close();
+  page = await connect({ port: CDP_PORT, binding: browser });
+  await page.send("Emulation.setUserAgentOverride", {
+    userAgent: await page.evaluate("navigator.userAgent"),
+    platform: "MacIntel",
+  });
+  const fields = ["#identity-login-name", "#identity-login-password"];
+  await page.goto(`${server.baseUrl}/_/login`);
+  await page.poll(
+    `navigator.platform === "MacIntel" && !!document.querySelector("${fields[0]}")`,
+  );
+  const keyOf = (letter) => ({
+    code: `Key${letter.toUpperCase()}`,
+    windowsVirtualKeyCode: letter.toUpperCase().charCodeAt(0),
+  });
+  for (const field of fields) {
+    await page.click(field);
+    for (const letter of letters) {
+      const key = {
+        key: letter,
+        modifiers: letter === letter.toUpperCase() ? 8 : 0,
+        ...keyOf(letter),
+      };
+      await page.send("Input.dispatchKeyEvent", { type: "keyDown", text: letter, ...key });
+      await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+    }
+  }
+  const values = await page.read(
+    fields,
+    `${JSON.stringify(fields)}.map((id) => document.querySelector(id).value)`,
+  );
+  check(
+    "the login name and password fields get every letter typed on a Mac",
+    JSON.stringify(values) === JSON.stringify([letters, letters]),
+    JSON.stringify(values),
+  );
+  await page.clickText("Continue");
+  await page.poll(`!document.querySelector("${fields[0]}")`);
+  check("the typed password signs in", true);
+  const cmd = (letter) => page.key(letter, { modifiers: 4, ...keyOf(letter) });
+  const editor = ".cm-content[contenteditable=true], .ProseMirror[contenteditable=true]";
+  await page.goto(`${server.baseUrl}/long`);
+  await page.poll(`document.querySelector(".rendered-markdown") !== null`);
+  await cmd("e");
+  await page.poll(`document.querySelector("${editor}") !== null`);
+  await page.click(editor);
+  await cmd("e");
+  await page.poll(
+    `document.querySelector("${editor}") === null && document.querySelector(".rendered-markdown") !== null`,
+  );
+  check("Cmd+E opens the editor and closes it from inside", true);
+  await cmd("o");
+  await page.poll(`document.querySelector("ul.switcher-results") !== null`);
+  check("Cmd+O opens the quick switcher", true);
 
   if (failures > 0) {
     console.log(`CTRLF: ${failures} failure(s)`);
