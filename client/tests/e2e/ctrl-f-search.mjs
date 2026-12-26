@@ -3,6 +3,8 @@
 // preview keep native browser find. Esc closes the panel before exiting.
 // Issue #211: with a Mac keyboard, form fields get every typed letter and the
 // Cmd shortcuts work. Chromium only reports the Mac platform here.
+// A custom editor shortcut with the Cmd or Windows/Super key, and one with
+// "+", work with their own keys and no others, in both editors.
 import { bootServer } from "../../../tests/helpers/boot.ts";
 import { applicationServer } from "./http-origin.mjs";
 import { nativeAccountScenario, nativeFixtureInput } from "./config-fixture.mjs";
@@ -178,6 +180,47 @@ try {
   );
   check("preview keeps native find (no CM panel)", noPanelPreview);
 
+  // -- Custom shortcuts with the Windows/Super or Cmd key, and with "+" ----
+  const CTRL = 2, META = 4, SHIFT = 8;
+  const keyJ = { key: "j", code: "KeyJ", windowsVirtualKeyCode: 74 };
+  const plus = { key: "+", code: "Equal", windowsVirtualKeyCode: 187 };
+  const minus = { key: "-", code: "Minus", windowsVirtualKeyCode: 189 };
+  /** Bold on a custom shortcut: another key does nothing, its own toggles. */
+  async function checkBold(platform, shortcut, own, other) {
+    const binding = { "editor:toggle-bold": { mac: shortcut, other: shortcut } };
+    await page.evaluate(`localStorage.setItem("globnotes-keybindings", "custom");
+      localStorage.setItem("globnotes-keybindings-custom", ${JSON.stringify(JSON.stringify(binding))});`);
+    for (const [mode, text, bold] of [
+      ["source", ".cm-content", `document.querySelector(".cm-content").textContent === "**word**"`],
+      ["edit", ".ProseMirror p", `document.querySelector(".ProseMirror strong")?.textContent === "word"`],
+    ]) {
+      const note = `bold-${platform}-${own.code}-${mode}`;
+      await Deno.writeTextFile(`${vault}/${note}.md`, "word");
+      await page.goto(`${server.baseUrl}/${note}#${mode}`);
+      await page.poll(`document.querySelector("${text}")?.textContent === "word"`);
+      await page.click(text);
+      const press = async ({ key, ...at }) => {
+        await page.key("a", { modifiers: platform === "Mac" ? META : CTRL, code: "KeyA", windowsVirtualKeyCode: 65 });
+        await page.key(key, at);
+      };
+      await press(other);
+      const otherWorks = await page.evaluate(bold);
+      await press(own);
+      const ownWorks = await page.evaluate(bold);
+      check(
+        `${platform}, #${mode}: Bold on ${shortcut} answers to its own keys only`,
+        ownWorks && !otherWorks,
+        JSON.stringify({ ownWorks, otherWorks }),
+      );
+      // Toggled back, so that leaving the note asks nothing.
+      if (ownWorks) await press(otherWorks ? other : own);
+    }
+    await page.evaluate(`localStorage.removeItem("globnotes-keybindings");
+      localStorage.removeItem("globnotes-keybindings-custom");`);
+  }
+  await checkBold("Linux", "Cmd+J", { ...keyJ, modifiers: META }, { ...keyJ, modifiers: CTRL });
+  await checkBold("Linux", "Ctrl+Shift++", { ...plus, modifiers: CTRL | SHIFT }, { ...minus, modifiers: CTRL });
+
   // -- Mac keyboard: typing in form fields, then the Cmd shortcuts ----------
   await page.close();
   page = await connect({ port: CDP_PORT, binding: browser });
@@ -233,6 +276,7 @@ try {
   await cmd("o");
   await page.poll(`document.querySelector("ul.switcher-results") !== null`);
   check("Cmd+O opens the quick switcher", true);
+  await checkBold("Mac", "Cmd+J", { ...keyJ, modifiers: META }, { ...keyJ, modifiers: CTRL });
 
   if (failures > 0) {
     console.log(`CTRLF: ${failures} failure(s)`);

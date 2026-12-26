@@ -51,7 +51,8 @@ const stillBound = (action, key) =>
     bound.action === action && bound.key === key
   );
 
-/** Every editor-resolved key of the active layer, in CM6/PM notation. */
+/** Every editor-resolved key of the active layer, in CM6/PM notation. A key
+ * that has no name there is left out. */
 export function editorBoundKeys() {
   const keys = [];
   for (const [action, binding] of Object.entries(effectiveBindings())) {
@@ -60,7 +61,8 @@ export function editorBoundKeys() {
     const keyList = [platformKey(binding)];
     if (binding.alias) keyList.push(platformKey(binding.alias));
     for (const key of keyList) {
-      keys.push({ action, key, binding: meta.binding, name: toCm6(key) });
+      const name = toCm6(key);
+      if (name !== null) keys.push({ action, key, binding: meta.binding, name });
     }
   }
   return keys;
