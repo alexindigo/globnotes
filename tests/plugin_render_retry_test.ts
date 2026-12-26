@@ -130,6 +130,11 @@ Deno.test("render retry: delays grow and nobody waits for a later attempt", () =
     const { starts, alpha } = await missed(f);
     starts.advance(5_000);
     await starts.heldStarts(2);
+    const { status, failure } = await row(alpha);
+    assertEquals([status, failure], ["starting", {
+      detail: "it did not start in time",
+      retry: "scheduled",
+    }]);
     await bounded(alpha.plugins.ensureStarted(), "a view during a retry");
     assert((await bounded(html(alpha, "alpha"), "a note during a retry"))
       .includes("<pre"));

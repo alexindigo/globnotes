@@ -433,6 +433,9 @@ export class PluginManager {
             }
             const runtime = this.serviceRuntime?.status(id);
             const render = this.renderOwners.get(id);
+            const failure = enabled
+              ? runtime?.failure ?? render?.failure
+              : undefined;
             const status: PluginStatus = !enabled
               ? "disabled"
               : diagnostic
@@ -455,6 +458,7 @@ export class PluginManager {
                     !manifest?.entry)
                 ? runtime.status
                 : status,
+              ...failure ? { failure } : {},
               client: manifest?.hasClient ?? false,
               ...this.browserSource(manifest ? fingerprint : undefined),
               runsInBrowser: !!manifest?.hasClient ||

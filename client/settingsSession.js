@@ -13,6 +13,7 @@ import {
   pluginCatalog, refreshPluginRuntimeCatalog, capturePluginCatalogOwnership,
   acknowledgePluginPolicy,
 } from "./pluginRuntime.js";
+import { pluginFailureText } from "./pluginFailureText.js";
 import { registerSessionParticipant } from "./sessionActions.js";
 import { createSettingsPageState } from "./settingsPageState.js";
 import { admitsSettingsPage, commitPluginPage, findPage, isPluginSettingsPage, readPluginPage, settingsPages, settingsNavigation } from "./settingsRegistry.js";
@@ -238,7 +239,8 @@ export function createSettingsSession({
     const attention = [];
     const count = items.length;
     if (count) attention.push({ key:'requests', text:`${count} access request${count === 1 ? '' : 's'}`, tone:'quiet' });
-    if (plugin.status === 'failed') attention.push({ key:'failure', text:`Failed: ${plugin.diagnostics?.[0]?.detail ?? 'runtime error'}`, tone:'danger' });
+    const failure = pluginFailureText(plugin);
+    if (failure) attention.push({ key:'failure', text:failure, tone:'danger' });
     if (plugin.blocking?.actions?.length) attention.push({ key:'blocking', text:`${plugin.blocking.active===false ? 'Can block when on' : 'Can block'}: ${plugin.blocking.actions.join(', ')}`, tone:'warning' });
     return { id:plugin.id, name:plugin.name ?? plugin.id, enabled:plugin.enabled, runsInBrowser:!!plugin.runsInBrowser, syncDriver:!!plugin.driver, attention,
       canToggle:!!inventorySnapshot.value.canMutate && catalogPlugins.value.some(item => item.id === plugin.id),

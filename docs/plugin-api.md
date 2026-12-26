@@ -595,6 +595,22 @@ or use `ctx.fs` keep working. To migrate a writer: read the note or file first
 (`version` or the text), pass it as `base`, choose `onStale` for content that
 cannot merge, and handle `saveResult` and `base_stale` in your receipts.
 
+## Failed starts
+
+For an Admin, `GET /_/api/plugin-host` adds `failure` to an enabled plugin that is
+not running after a failed start or a lost Worker:
+
+```ts
+{ detail: string, retry: "scheduled" | "manual" | "none" }
+```
+
+`detail` is the reason in plain words. `scheduled` means the server tries again by
+itself, `manual` that turning the plugin off and on can help, `none` that trying
+again cannot help until the plugin or its permissions change. The field stays while
+a later attempt has `status: "starting"` and is gone once the plugin runs.
+`renderReturn`, also visible to readers, is an opaque token that changes when a
+render plugin runs again after a failure.
+
 ## Service work observation
 
 `GET /_/api/plugin-host` adds read-only `work` to each plugin entry. It is

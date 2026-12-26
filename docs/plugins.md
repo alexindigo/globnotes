@@ -372,7 +372,8 @@ in [plugin-api.md](plugin-api.md).
   The plugin's own errors, refused permissions and changed code are not retried.
   Every failed attempt is one log line with the vault, plugin, reason and next
   attempt. Turning the plugin off, replacing it, a permission change and closing
-  the vault cancel the waiting attempt.
+  the vault cancel the waiting attempt. **Settings > Plugins** shows the reason and
+  "Trying again."
 - Liveness and every plugin deadline use observed time
   (`server/observed_time.ts`): monotonic, and a stall of the globnotes process
   itself (a paused VM, a starved NAS, the server's own synchronous work) counts

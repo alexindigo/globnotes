@@ -72,6 +72,10 @@ const comesBack = (
     () => runtime.status(plugin)?.status === "ready",
     `${plugin} running again`,
   );
+/** What Settings is told about this plugin. */
+const shown = async (bundle: VaultServices, plugin = id) =>
+  (await bundle.plugins.catalog()).plugins.find((row) => row.id === plugin)!
+    .failure;
 const jobDone = (bundle: VaultServices) =>
   until(
     () => status(bundle).jobs[0]?.state === "succeeded",
@@ -108,7 +112,10 @@ Deno.test("service retry: startup work with an effect runs exactly once when its
       await alpha.plugins.runtime!.settleWork(backup);
       assertEquals([starts.attempts.length, sent(root)], [1, 1]);
       assertEquals(starts.about(id), [failed("it crashed", null)]);
-      assertEquals(status(alpha).status, "failed");
+      assertEquals([status(alpha).status, await shown(alpha)], ["failed", {
+        detail: "it crashed",
+        retry: "manual",
+      }]);
 
       // A person can still restart it, exactly as before.
       await setEnabled(alpha, id, false);
@@ -366,9 +373,14 @@ Deno.test("service retry: backup that starts too slowly comes back and the next 
       await alpha.operations.createNote({ path: "n", content: "one" }, origin);
       await save(alpha, "one", "two");
       assertEquals(backups(root), []);
+      assertEquals(await shown(alpha, backup), {
+        detail: "it did not start in time",
+        retry: "scheduled",
+      });
       starts.hold = () => false;
       starts.advance(5_000);
       await comesBack(runtime, backup);
+      assertEquals(await shown(alpha, backup), undefined);
       assertEquals(starts.about(backup)[1], back("1 failed attempt", backup));
       await save(alpha, "two", "three");
       await runtime.settleWork(backup);
