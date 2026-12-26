@@ -325,6 +325,8 @@ export type HostMessage =
 export type WorkerMessage =
   /** Answers `prepare`; only then is a service told to run plugin code. */
   | { type: "prepared"; generation: string }
+  /** Its own startup failed; `initError` follows once its cleanup has ended. */
+  | { type: "failing"; generation: string }
   | { type: "ready"; generation: string; exports: string[] }
   | { type: "rpcReceipt"; generation: string; id: number }
   /** lateMs: how late the worker's own heartbeat timer fired (diagnostic). */

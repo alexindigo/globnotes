@@ -805,6 +805,8 @@ self.onmessage = async (event: MessageEvent<HostMessage>) => {
         ),
       });
     } catch (error) {
+      // A cleanup that never ends must not look like a slow start.
+      if (role !== "driver") send({ type: "failing", generation });
       await cleanup();
       send({
         type: "initError",

@@ -108,6 +108,8 @@ export interface RuntimeAdapters {
   settingsEnvironment?: PluginSettingsEnvironment;
   ownerEpoch?(id: string): number;
   ownerEnabled?(id: string): boolean;
+  /** A service runs again after a failure, with these permissions. */
+  restarted?(id: string, fingerprint: string): void;
   hub?: VaultHub;
   metadata?: import("../metadata/projection.ts").MetadataProjection;
   /** Names this vault in the log. */
@@ -651,7 +653,7 @@ export class PluginRuntime implements Versioning {
       entry.retrying = false;
       entry.failure = undefined;
       if (this.retries.running(manifest.id) && policy) {
-        this.adapters.network?.restarted(manifest.id, policy.fingerprint);
+        this.adapters.restarted?.(manifest.id, policy.fingerprint);
       }
       if (this.adapters.metadata) {
         entry.metadata = new MetadataWatches({

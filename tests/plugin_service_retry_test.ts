@@ -22,6 +22,7 @@ import {
   until,
   withStartVaults,
 } from "./helpers/plugin_start.ts";
+import { done, pending, waitUntil } from "./helpers/wait.ts";
 import { bounded } from "./helpers/worker_liveness.ts";
 
 const id = "start-service", backup = "globnotes-backup";
@@ -362,6 +363,79 @@ Deno.test("service retry: waiting for a stuck reconcile gives the turn back", ()
       await comesBack(runtime);
     },
     service(announce, { restartSafe: true }),
+  ));
+
+Deno.test("service retry: a failed start whose cleanup never ends is the plugin's own error, not a slow start", () =>
+  withStartVaults(
+    ["alpha"],
+    async ({ starts, activate, bundles: [alpha] }) => {
+      starts.watch = isService;
+      await activate();
+      await pluginReady(alpha.plugins.runtime!, backup);
+      await until(
+        () =>
+          starts.gate.workers.some(({ received }) =>
+            received.some(({ type }) => type === "failing")
+          ),
+        "the failure reported before cleanup",
+      );
+      starts.advance(10_000);
+      starts.advance(3_600_000);
+      assertEquals([starts.attempts.length, starts.about(id)], [1, [
+        failed("its own code failed", null),
+      ]]);
+    },
+    service(
+      "export function activate(ctx){ctx.register(()=>new Promise(()=>{}));throw new Error('own');}",
+      { restartSafe: true },
+    ),
+  ));
+
+Deno.test("service retry: a render comeback does not end a permission reload whose service is still down", () =>
+  withStartVaults(
+    ["alpha"],
+    async ({ starts, activate, approve, bundles: [alpha] }) => {
+      const runtime = alpha.plugins.runtime!;
+      const isRender = isPlugin(id, "main.js");
+      await activate();
+      await pluginReady(runtime, id);
+      await pluginReady(runtime, backup);
+      await alpha.plugins.ensureStarted();
+      const reload = async () =>
+        (await alpha.pluginNetwork.view(id)).reload.state;
+      starts.hold = isService;
+      await approve(alpha, id, "example.test");
+      await starts.heldStarts(1);
+      starts.advance(10_000);
+      await until(() => status(alpha).status === "failed", "the service down");
+      await waitUntil(
+        async () =>
+          await reload() === "failed" ? done() : pending(await reload()),
+        { label: "the failed permission reload" },
+      );
+      starts.hold = isRender;
+      const viewed = alpha.plugins.ensureStarted();
+      await starts.heldStarts(2);
+      starts.advance(10_000);
+      await viewed;
+      starts.hold = () => false;
+      starts.advance(5_000);
+      await until(() => alpha.plugins.hosts.has(id), "the render half back");
+      assertEquals([status(alpha).status, await reload()], [
+        "failed",
+        "failed",
+      ]);
+      await setEnabled(alpha, id, false);
+      await setEnabled(alpha, id, true);
+      await pluginReady(runtime, id);
+    },
+    (instancePath) => {
+      service("export function activate(){}")(instancePath);
+      Deno.writeTextFileSync(
+        `${instancePath}/plugins/${id}/main.js`,
+        renderProbe.code(),
+      );
+    },
   ));
 
 Deno.test("service retry: the service's own error is one attempt and one line even when declared safe", () =>

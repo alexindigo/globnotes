@@ -25,11 +25,12 @@ export function createIdentityPluginRuntime({ sessionKey, ...adapters }) {
   return createPluginRuntime({ ...adapters, getSession: sessionKey });
 }
 
-/** Ids of enabled render plugins whose comeback token is new, and the tokens
- * now seen. A plugin that never failed has no token. */
+/** Ids of enabled render plugins whose comeback token is new, and every token
+ * seen so far: turning a plugin off and on does not make its token new. A plugin
+ * that never failed has no token. */
 export function returnedRenderPlugins(seen, plugins) {
   const current = new Map(plugins.filter(plugin => plugin.enabled && plugin.renderReturn).map(plugin => [plugin.id, plugin.renderReturn]));
-  return { seen: current, ids: [...current].filter(([id, token]) => seen.get(id) !== token).map(([id]) => id) };
+  return { seen: new Map([...seen, ...current]), ids: [...current].filter(([id, token]) => seen.get(id) !== token).map(([id]) => id) };
 }
 
 /** Internal injectable owner; the application uses the singleton below. */

@@ -354,6 +354,38 @@ Deno.test("render retry: a lost pool whose replacement also fails is started aga
     },
   ));
 
+Deno.test("render retry: a Worker lost between its start and ready is started again", () =>
+  withStartVaults(["alpha"], async (f) => {
+    const { starts, activate, bundles: [alpha] } = f;
+    const { network } = alpha.plugins, read = network.policy.bind(network);
+    const reached = fixtureGate<void>(f.scope);
+    const release = fixtureGate<void>(f.scope);
+    let reads = 0;
+    network.policy = async (id) => {
+      const policy = await read(id);
+      if (id === probe && ++reads === 3) {
+        reached.resolve();
+        await release.promise;
+      }
+      return policy;
+    };
+    starts.watch = isProbe;
+    await activate();
+    const viewed = alpha.plugins.ensureStarted();
+    await bounded(reached.promise, "the final permission read");
+    starts.hold = isProbe; // Its immediate replacement is not ready in time.
+    starts.crash(starts.attempts[0]);
+    release.resolve();
+    await viewed;
+    assertEquals([has(alpha), starts.about(probe)], [false, [
+      `plugin '${probe}' (render) in vault 'alpha' failed: it crashed; next attempt in 5 s`,
+    ]]);
+    assertEquals(starts.live(), []);
+    starts.hold = () => false;
+    starts.advance(5_000);
+    await until(() => has(alpha), "the plugin back");
+  }));
+
 Deno.test("render retry: a plugin's own error is one attempt and one line without its text", () =>
   withStartVaults(
     ["alpha"],

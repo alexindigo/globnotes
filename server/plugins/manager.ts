@@ -57,7 +57,7 @@ import { permissionFingerprint } from "./network_permissions.ts";
 import { PluginSettingsEnvironment } from "./settings_environment.ts";
 import type { ViewerAuthority } from "../auth/authority.ts";
 import {
-  type StartFailure,
+  StartFailure,
   startFailure,
   type StartFailureView,
   StartRetries,
@@ -665,6 +665,7 @@ export class PluginManager {
         settingsEnvironment: this.settingsEnvironment,
         ownerEpoch: (id) => this.epoch(id),
         ownerEnabled: (id) => this.enabled(id),
+        restarted: (id, fingerprint) => this.restarted(id, fingerprint),
         vaultName: this.vaultName,
         scheduler: this.options.scheduler,
         vaultPath: this.vaultPath,
@@ -898,8 +899,10 @@ export class PluginManager {
           );
         }
         if (!host.available) {
-          throw new Error(
+          // A qualified Worker was lost and its replacement is not ready yet.
+          throw new StartFailure(
             "demanded render Worker unavailable before ready publication",
+            "crashed",
           );
         }
         owner.state = "ready";
@@ -910,7 +913,7 @@ export class PluginManager {
         logger.info(`plugin '${id}' loaded (${this.workerCount} workers)`);
         if (this.renderRetries.running(id)) {
           this.renderReturns.set(id, createUuid());
-          this.network.restarted(id, policy.fingerprint);
+          this.restarted(id, policy.fingerprint);
           this.inventoryChanged("catalog");
         }
         return this.renderOutcome(owner);
@@ -941,6 +944,12 @@ export class PluginManager {
       },
     );
     return owner.starting;
+  }
+  /** A failed permission reload is over only when no half is still failed. */
+  private restarted(id: string, fingerprint: string): void {
+    const render = this.renderOwners.get(id);
+    if (render?.failure || this.serviceRuntime?.status(id)?.failure) return;
+    this.network.restarted(id, fingerprint);
   }
   /** Every failed start and lost pool ends here: stop it, say so, maybe retry. */
   private renderFailed(

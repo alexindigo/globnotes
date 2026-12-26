@@ -270,6 +270,8 @@ interface Slot {
   /** The Worker was told to run plugin code. A service that was not is proven
    * to have had no effect; one that was told and stayed silent is not. */
   activated: boolean;
+  /** The plugin's own startup failed; its cleanup may still be running. */
+  failing: boolean;
   /** Tells the Worker to run plugin code, once. */
   activate(): void;
   heartbeatEstablished: boolean;
@@ -753,6 +755,7 @@ export class PluginHost {
         startIdentity: identity,
         initialization: "pending",
         activated: false,
+        failing: false,
         activate: () => {
           if (slot.activated) return;
           slot.activated = true;
@@ -853,6 +856,10 @@ export class PluginHost {
           } catch {
             this.fail(slot, "plugin initialization envelope failed");
           }
+          return;
+        }
+        if (data.type === "failing") {
+          slot.failing = true;
           return;
         }
         if (data.type === "initError") {
@@ -2149,7 +2156,11 @@ export class PluginHost {
     kind: StartFailureKind = "plugin-error",
   ) {
     if (!this.valid(slot)) return;
-    const failure = new StartFailure(detail, kind, slot.activated);
+    const failure = new StartFailure(
+      detail,
+      slot.failing ? "plugin-error" : kind,
+      slot.activated,
+    );
     const recoverable = this.role === "render" && slot.ready;
     const identity = this.startIdentity;
     if (this.role === "render") this.slots.splice(this.slots.indexOf(slot), 1);

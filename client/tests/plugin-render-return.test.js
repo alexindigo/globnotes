@@ -12,6 +12,12 @@ describe("returnedRenderPlugins", () => {
     expect(returnedRenderPlugins(first.seen, [plugin("a", "1"), plugin("b")]).ids).toEqual([]);
     expect(returnedRenderPlugins(first.seen, [plugin("a", "2"), plugin("b", "1")]).ids).toEqual(["a", "b"]);
   });
+  it("does not take turning a plugin off and on for a comeback", () => {
+    const { seen } = returnedRenderPlugins(new Map(), [plugin("a", "1")]);
+    const off = returnedRenderPlugins(seen, [plugin("a", "1", false)]), gone = returnedRenderPlugins(off.seen, []);
+    expect([off.ids, gone.ids, returnedRenderPlugins(gone.seen, [plugin("a", "1")]).ids]).toEqual([[], [], []]);
+    expect(returnedRenderPlugins(gone.seen, [plugin("a", "2")]).ids).toEqual(["a"]);
+  });
 });
 
 describe("plugin runtime: render plugins that come back", () => {
