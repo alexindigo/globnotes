@@ -268,11 +268,16 @@ describe("every row of the silent refusals", () => {
     expect([await leaving, f.shown()]).toEqual([false, notice(closeTitle, "Your change to Permissions for Probe is still being saved or checked.", "check")]);
     wire.reject(lost()); await vi.advanceTimersByTimeAsync(0);
   });
-  it("row 8: a new session says that permission choices are lost", async () => {
+  it("row 8: a new session keeps a permission choice and says that request choices are lost", async () => {
+    const g = await settings(); await permissionChoice(g);
+    g.session.permissions.editRequest({ id: "r", pluginId: "probe", source: permissionView.source, scopes: [] }, { allowNetwork: true });
+    const closing = g.session.requestClose(); await vi.waitFor(() => expect(g.session.state.departureVisible).toBe(true));
+    g.config.sessionGeneration = "next"; await nextTick(); g.session.decideDeparture("cancel");
+    expect([await closing, g.shown()]).toEqual([false, notice(closeTitle, "Your account, access or vault changed in the meantime. Your edits to Permissions for Probe could not be kept.", null)]);
     const f = await settings(); await permissionChoice(f); api.putPluginPermissions.mockRejectedValue(refused()); await f.session.permissions.setMaster("probe", true);
     const leaving = f.session.requestClose(); await vi.waitFor(() => expect(f.session.state.departureVisible).toBe(true));
     f.config.sessionGeneration = "next"; await nextTick(); f.session.decideDeparture("cancel");
-    expect([await leaving, f.shown()]).toEqual([false, notice(closeTitle, "Your account, access or vault changed in the meantime. Your edits to Permissions for Probe could not be kept.", null)]);
+    expect([await leaving, f.shown()]).toEqual([false, notice(closeTitle, "Your account, access or vault changed in the meantime. Your edits to Permissions for Probe are kept.", null)]);
   });
   it("row 9: Discard drops a permission choice whose outcome is unread", async () => {
     const f = await settings(); await permissionChoice(f); api.putPluginPermissions.mockRejectedValue(lost()); api.getPluginPermissions.mockRejectedValue(lost());
@@ -354,7 +359,7 @@ describe("every row of the silent refusals", () => {
   });
   it.each([["creating a vault", "A vault can't be created yet"], ["switching vaults", "The vault can't be switched yet"]])("row 16: a context that changes while %s is said", async (reason, title) => {
     const held = Promise.withResolvers(), allowed = ref(true);
-    const f = await settings({ canCreateVault: () => allowed.value, createDrivers: () => ({ state: {}, resolveDeparture: () => held.promise, dispose() {} }) });
+    const f = await settings({ canCreateVault: () => allowed.value, createDrivers: () => ({ state: {}, resolveDeparture: () => held.promise, retains: () => false, dispose() {} }) });
     f.config.vaultId = "alpha";
     const leaving = reason === "creating a vault" ? f.session.requestCreateVault() : f.session.requestSelectVault({ id: "beta" });
     f.config.vaultId = "gamma"; allowed.value = false; held.resolve(PROCEED);

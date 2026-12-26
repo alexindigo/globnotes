@@ -73,12 +73,14 @@ function intentControls(view, intent) {
  * and callbacks. Request admission never changes local effective permissions. */
 export function createPluginPermissionController({ readView, writeView, readPending,
   decideRequest, changed = () => {}, timeout = 10000, clock = globalThis }) {
-  const sessionKey = ref("initial"), eligible = ref(false), writable = ref(false), pendingRequests = ref([]);
+  const sessionKey = ref("initial"), ownerKey = ref("initial"), eligible = ref(false), writable = ref(false), pendingRequests = ref([]);
   const namespaces = new Map(), queues = new Map(), reviews = new Map();
   let epoch = 0, pendingGeneration = 0, disposed = false;
+  const retained = record => !!record.draft || record.pending > 0 || record.inFlight > 0 || record.unknown;
+  /** Records belong to an account in a vault; the session only fences requests. */
   function namespace() {
-    let value = namespaces.get(sessionKey.value);
-    if (!value) { value = { records: reactive(new Map()), requestDrafts: reactive(new Map()), deferred: reactive(new Set()) }; namespaces.set(sessionKey.value, value); }
+    let value = namespaces.get(ownerKey.value);
+    if (!value) { value = { records: reactive(new Map()), requestDrafts: reactive(new Map()), deferred: reactive(new Set()) }; namespaces.set(ownerKey.value, value); }
     return value;
   }
   function ensure(id) {
@@ -170,10 +172,22 @@ export function createPluginPermissionController({ readView, writeView, readPend
       return !view || (request.source.key === view.source.key && request.source.revision === view.source.revision && view.pendingRequests.some(item => item.id === request.id));
     });
   }
-  function setSession(key, { active, canWrite }) {
+  /** A new session reads everything again. Only open permission work stays. */
+  function enterSession(key, owner) {
+    const previous = namespace();
+    sessionKey.value = key; ownerKey.value = owner;
+    for (const space of new Set([previous, namespace()])) {
+      space.requestDrafts.clear(); space.deferred.clear();
+      for (const [id, record] of space.records) {
+        if (retained(record)) { record.view = null; record.loadGeneration++; } else space.records.delete(id);
+      }
+    }
+  }
+  function setSession(key, { owner = key, active, canWrite }) {
     if (key !== sessionKey.value || active !== eligible.value || canWrite !== writable.value) {
       epoch++; pendingGeneration++; pendingRequests.value = [];
-      sessionKey.value = key; eligible.value = active; writable.value = canWrite;
+      if (key !== sessionKey.value) enterSession(key, owner);
+      eligible.value = active; writable.value = canWrite;
     }
   }
   async function admit(id, intent, reviewed = false, expectedView) {
@@ -194,7 +208,7 @@ export function createPluginPermissionController({ readView, writeView, readPend
     const ownerEpoch = epoch, version = ++record.intentVersion;
     const active = () => !disposed && eligible.value && ownerEpoch === epoch;
     record.draft = { intent: copy(intent), base, controls, version }; record.pending++; ++record.loadGeneration;
-    const queueKey = `${sessionKey.value}\0${id}`, previous = queues.get(queueKey) ?? Promise.resolve();
+    const queueKey = `${ownerKey.value}\0${id}`, previous = queues.get(queueKey) ?? Promise.resolve();
     const task = previous.then(async () => {
       if (!active()) return false;
       if (!sameAdmission(base, record.view)) {
@@ -206,7 +220,7 @@ export function createPluginPermissionController({ readView, writeView, readPend
       const wire = Promise.resolve().then(() => intent.type === "decision"
         ? decideRequest(id, intent.requestId, controls) : writeView(id, controls));
       wire.then(result => {
-        if (!observed && active() && record.status === "unknown") {
+        if (!observed && !disposed && record.status === "unknown") {
           install(record, result.view);
           if (sameSource(base, record.view) && record.draft?.version === version) {
             record.draft = null; record.unknown = false; record.needsReview = false;
@@ -218,22 +232,24 @@ export function createPluginPermissionController({ readView, writeView, readPend
       try {
         const result = await bounded(() => wire);
         observed = true;
-        if (!active()) return false;
+        if (disposed) return false;
+        // The outcome belongs to the record, also if the session has changed.
         install(record, result.view);
         if (record.draft?.version === version) record.draft = null;
         record.needsReview = false; record.unknown = false; record.status = "idle";
+        if (!active()) return false;
         if (intent.type === "decision") namespace().requestDrafts.delete(intent.requestId);
         await refreshPending();
         Promise.resolve(changed(result.view)).catch(() => { if (active()) record.error = "Permission decision saved; catalogue refresh failed. Review current status."; });
         return true;
       } catch (error) {
-        if (!active()) return false;
+        if (disposed) return false;
         const code = error.response?.data?.code;
         const rejected = ["permission_revision_conflict", "permission_source_conflict", "invalid_permission_scope", "invalid_permission_control", "permission_request_conflict"].includes(code);
         record.error = error.response?.data?.detail ?? error.message;
         record.needsReview = error.response?.status === 409; record.unknown = !rejected;
         record.status = record.unknown ? "unknown" : "conflict";
-        if (record.unknown) await load(id, { force: true });
+        if (record.unknown && active()) await load(id, { force: true });
         return false;
       }
     }).finally(() => { record.pending--; if (queues.get(queueKey) === task) queues.delete(queueKey); });
@@ -296,7 +312,7 @@ export function createPluginPermissionController({ readView, writeView, readPend
     setMaster: (id, value) => admit(id, { type: "master", value }),
     decide: (id, request, decision, allowNetwork, scopes = []) => admit(id, { type: "decision", requestId: request.id, kind: request.kind, decision, allowNetwork, scopes }),
     review, retry, discard, defer, nextRequest, settle,
-    hasWork: () => [...namespace().records.values()].some(record => record.draft || record.pending || record.inFlight || record.unknown) || [...namespace().requestDrafts.values()].some(draft => draft.edited),
+    hasWork: () => [...namespace().records.values()].some(retained) || [...namespace().requestDrafts.values()].some(draft => draft.edited),
     recoveryIds: () => [...new Set([...namespace().records.values()].filter(record => record.draft).map(record => record.id).concat([...namespace().requestDrafts.values()].filter(draft => draft.edited).map(draft => draft.pluginId)))],
     dispose() { disposed = true; epoch++; pendingGeneration++; pendingRequests.value = []; } };
 }

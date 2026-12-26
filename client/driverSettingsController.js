@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-import { computed, reactive, readonly, shallowRef } from "vue";
+import { computed, reactive, readonly, shallowRef, watch } from "vue";
 import { getDrivers, postDriver, putDriver, deleteDriver, putDriverSecret, deleteDriverSecret, syncDriver, decideDriver } from "./api.js";
 import { subscribe, TOPICS } from "./bus/index.js";
 import { acquireVaultChanges } from "./vaultChanges.js";
@@ -26,13 +26,14 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
   const inputs = reactive(new Map()), inputVersions = new Map();
   let disposed = false, active = false, generation = 0, readTicket = 0, flight = null, dirty = false;
   const operation = shallowRef(null);
-  let wire = null, checking = null, releases = [], failureVersion = 0, identity = getSession();
+  let wire = null, checking = null, releases = [], failureVersion = 0;
+  const identity = shallowRef(getSession()), live = () => identity.value != null && identity.value === getSession();
   const inputId = (id, key) => `${id}:${key}`;
   const hasDraft = record => Object.keys(record.drafts).length > 0;
   const hasInputs = () => [...inputs.values()].some(Boolean);
   const hasWork = () => !!operation.value || data.busy || data.reviewing || data.unknown || hasInputs() || data.adding && !!data.label || [...data.records.values()].some(hasDraft);
   const updateUnload = () => unload.set(hasWork());
-  const canMutate = () => !disposed && identity === getSession() && writable() && data.loaded && !data.busy && !data.reviewing && !operation.value && !data.stale;
+  const canMutate = () => !disposed && live() && writable() && data.loaded && !data.busy && !data.reviewing && !operation.value && !data.stale;
   async function observe(promise) {
     let timer;
     try { return await Promise.race([promise, new Promise((_, reject) => { timer = clock.setTimeout(() => reject(Error("Sync response deadline")), timeout); })]); }
@@ -59,12 +60,15 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
     }
     data.loaded = true; data.stale = false; data.error = "";
   }
+  /** End every read. What is on screen stays, but has to be read again. */
+  function retireReads() {
+    generation++; readTicket++; flight = null; dirty = false;
+    data.loading = false; data.stale = data.loaded;
+  }
   async function refresh() {
-    if (disposed || !active) return false;
-    if (identity !== getSession()) {
-      if (hasWork()) { data.stale = true; data.error = "The session changed. Your Sync work is retained for recovery in its original session."; return false; }
-      identity = getSession(); generation++; data.records.clear(); data.loaded = false;
-    }
+    if (disposed || !active || getSession() == null) return false;
+    // Another session of the same account and vault keeps the work.
+    if (!live()) { identity.value = getSession(); retireReads(); }
     if (data.busy) { dirty = true; return false; }
     if (flight) { dirty = true; return flight; }
     const own = generation, ticket = ++readTicket;
@@ -73,7 +77,7 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
       await Promise.resolve();
       try {
         const result = await observe(Promise.resolve().then(read));
-        if (disposed || identity !== getSession() || own !== generation || ticket !== readTicket || dirty) return false;
+        if (disposed || !live() || own !== generation || ticket !== readTicket || dirty) return false;
         accept(result); return true;
       } catch {
         if (!disposed && own === generation && ticket === readTicket) { data.error = "Could not load sync settings. Your edits are retained."; data.stale = true; }
@@ -93,6 +97,11 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
     releases = [on(TOPICS.VAULT_DRIVERS, refresh), on(TOPICS.VAULT_RESET, refresh)];
     releases.push(acquireChanges()); void refresh();
   }
+  function deactivate() {
+    if (!active) return;
+    active = false; releases.splice(0).forEach(release => release()); retireReads();
+  }
+  const stopSession = watch(getSession, () => { if (!live()) void refresh(); }, { flush: "sync" });
   function values(record) {
     return { label:record.drafts.label ?? record.base.label, enabled:record.drafts.enabled ?? record.base.enabled, settings:{ ...record.base.settings, ...record.drafts.settings } };
   }
@@ -153,7 +162,8 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
     const name = inputId(id, key); inputs.set(name, value); inputVersions.set(name, (inputVersions.get(name) ?? 0) + 1); updateUnload(); return true;
   }
   function acknowledged(target, result) {
-    if (disposed || identity !== getSession() || operation.value !== target || target.generation !== generation) return false;
+    // The reply belongs to this account and vault, whichever session sent it.
+    if (disposed || operation.value !== target) return false;
     if (target.kind === "remove" ? result?.removed !== true || result.id !== target.id : !Number.isSafeInteger(result?.revision) || typeof result.id !== "string" || target.kind !== "create" && result.id !== target.id) throw Error("Incomplete sync acknowledgement");
     const record = data.records.get(target.id);
     if (target.kind === "update" && record) {
@@ -177,12 +187,12 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
   }
   async function dispatch(kind, id, payload, send, extra = {}) {
     if (!canMutate()) return false;
-    const target = { kind, id, payload, generation, ...extra };
+    const target = { kind, id, payload, ...extra }, session = identity.value;
     operation.value = target; data.busy = true; data.message = ""; data.feedback = "Saving sync settings..."; data.error = "";
     ++readTicket; flight = null; data.loading = false; updateUnload();
     let observed = false;
     const original = Promise.resolve().then(() => {
-      if (disposed || identity !== getSession() || target.generation !== generation || !writable()) throw Object.assign(Error("Retired sync request"), { unsent:true });
+      if (disposed || session !== getSession() || !writable()) throw Object.assign(Error("Retired sync request"), { unsent:true });
       return send();
     }); wire = original;
     original.then(result => {
@@ -220,7 +230,7 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
         // Own the accepted follow-up when invalidations supersede a read.
         while (flight && !disposed && own === generation) await flight;
       })());
-      return !disposed && own === generation && identity === getSession() && !data.stale && data.loaded;
+      return !disposed && own === generation && live() && !data.stale && data.loaded;
     } catch { return false; }
   }
   function review() {
@@ -233,7 +243,7 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
     data.reviewing = true; updateUnload();
     try {
       if (!await refreshSnapshot()) return false;
-      if (disposed || own !== generation || identity !== getSession() || target !== operation.value || data.stale || !data.loaded) return false;
+      if (disposed || own !== generation || !live() || target !== operation.value || data.stale || !data.loaded) return false;
       // A rejected transport may still have reached the server. Fresh CAS bases,
       // not equality of write-only key status, fence the next explicit operation.
       operation.value = null; data.unknown = data.needsReview = false;
@@ -326,12 +336,11 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
     return hasWork() ? saveRefused() : PROCEED;
   }
   function dispose() {
-    disposed = true; active = false; generation++; readTicket++;
-    releases.splice(0).forEach(release => release());
+    deactivate(); disposed = true; stopSession();
     inputs.clear(); inputVersions.clear(); if (operation.value?.kind === "key") operation.value.payload.value = "";
     operation.value = null; data.records.clear(); unload.dispose();
   }
-  return { state, activate, refresh, edit, editKey, startAdd, editAdd, createInstance, cancelAdd, save, toggle,
+  return { state, activate, deactivate, retains:hasWork, refresh, edit, editKey, startAdd, editAdd, createInstance, cancelAdd, save, toggle,
     remove:removeInstance, saveKey:(id, key) => secret(id, key), clearKey:(id, key) => secret(id, key, true),
     syncNow, decision, review, discard, hasWork, settle, departurePages, resolveDeparture, dispose };
 }

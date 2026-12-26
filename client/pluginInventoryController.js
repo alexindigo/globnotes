@@ -131,12 +131,16 @@ export function createPluginInventoryController({ getCatalog, getSession, writab
     return checking = check;
   }
   async function reviewCurrent() {
-    const target = task, ticket = ++reviewTicket; state.reviewing = true;
+    const target = task, ticket = ++reviewTicket, session = getSession();
+    if (session == null) return false;
+    state.reviewing = true;
     try {
       const receipt = await observe(Promise.resolve().then(() => refreshCatalog()), "Current inventory could not be read; your choice is retained.");
-      if (disposed || task !== target || ticket !== reviewTicket || target.key !== getSession() || receipt?.status !== "accepted") return false;
+      if (disposed || task !== target || ticket !== reviewTicket || session !== getSession() || receipt?.status !== "accepted") return false;
       const fresh = receipt.catalog?.policy;
       if (!fresh) throw Error("Accepted catalogue contains no current policy.");
+      // This read answers for the choice, also if an earlier session made it.
+      if (!current(target)) { target.key = session; target.owner = captureOwner(); }
       state.reviewed = true;
       if (state.committed) {
         if (fresh.revision < target.committed.revision) throw Error("The accepted read has not observed the committed policy yet.");
@@ -189,7 +193,7 @@ export function createPluginInventoryController({ getCatalog, getSession, writab
     if (choice === "save" || choice === "retry") return await retry() && !hasWork() ? PROCEED : refused();
     return KEPT;
   }
-  return { snapshot, hasWork, settle, review, retry, discard, resolveDeparture,
+  return { snapshot, hasWork, retains: hasWork, settle, review, retry, discard, resolveDeparture,
     setEnabled: (id, value, expected) => admit({ type: "enabled", id, value }, expected),
     setAutoEnable: (value, expected) => admit({ type: "auto-enable", value }, expected),
     dispose() { disposed = true; reviewTicket++; } };

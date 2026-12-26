@@ -85,6 +85,23 @@ await syncCase("sync-settings-native",async f=>{
     boundary.settingsOpened=true;
   } finally {s.poll=poll;s.click=click;stop();await s.send('Fetch.disable');}
   await f.capture("empty");
+  // Someone changes access while Sync is on screen: the page reads its
+  // settings again in the new session and still offers Add.
+  {
+    const reads=[],stopReads=s.page.onEvent(({method,params})=>{if(method==='Network.requestWillBeSent'&&params.request.method==='GET'&&new URL(params.request.url).pathname.endsWith('/_/api/drivers'))reads.push(params.requestId);});
+    try {
+      await s.poll("[...document.querySelectorAll('[data-sync-settings] button')].some(button=>button.textContent.trim()==='Add')");
+      const {everybody,grants,revision,signature}=await f.api("access");
+      await f.api("access","PUT",{everybody:everybody==='view'?'none':'view',grants,revision,signature,updateId:crypto.randomUUID()});
+      await until(()=>reads.length>0,"Sync settings read again after an access change");
+      await s.poll("[...document.querySelectorAll('[data-sync-settings] button')].some(button=>button.textContent.trim()==='Add')");
+      const changed=await f.api("access");
+      await f.api("access","PUT",{everybody,grants,revision:changed.revision,signature:changed.signature,updateId:crypto.randomUUID()});
+      await until(()=>reads.length>1,"Sync settings read again after access was restored");
+      await s.poll("[...document.querySelectorAll('[data-sync-settings] button')].some(button=>button.textContent.trim()==='Add')");
+      f.results.push({label:'add-after-access-change',reads:reads.length});
+    } finally {stopReads();}
+  }
   // This case is selected by CI. Observe both shared lanes at the real pages,
   // including the narrow width that previously wrapped the policy control.
   for(const width of [1280,1600,360]){

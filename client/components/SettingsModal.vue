@@ -75,13 +75,13 @@
             <AppearanceSettingsPage v-if="currentPage.preference === 'appearance'" :snapshot="appearanceSnapshot" :selected="core.currentTheme.value" :on-select="core.setTheme" />
             <KeybindingsSettingsPage v-else-if="currentPage.preference === 'keybindings'" :layers="core.layers" :snapshot="keybindingSnapshot" :on-layer="core.setLayer" :on-capture="core.startCapture" :on-reset="core.resetBinding" />
              <BrandingSettingsPage v-else-if="currentPage.kind === 'branding'" :snapshot="brandingSnapshot" :on-edit="core.editBrand" :on-clear-accent="core.clearAccent" :on-pick-file="core.chooseFile" :on-discard-file="core.discardFile" :on-remove-file="core.removeFile" :on-save="()=>core.saveBrand()" :on-reset="resetCoreBranding" :on-review="core.reviewBrand" :on-cancel="session.cancelBranding" />
-             <SyncSettingsPage v-else-if="currentPage.kind === 'sync'" :snapshot="driverSnapshot" :controller="drivers" :on-plugins="()=>selectPage('core:plugins')" :on-manage="managePlugin" :on-discard="session.discardDriverDraft" :on-cancel-add="session.cancelDriverAdd" />
+             <SyncSettingsPage v-else-if="currentPage.kind === 'sync'" :snapshot="driverSnapshot" :controller="session.drivers" :on-plugins="()=>selectPage('core:plugins')" :on-manage="managePlugin" :on-discard="session.discardDriverDraft" :on-cancel-add="session.cancelDriverAdd" />
             <!-- Plugins: vault-owned inventory + enablement (the old
              localStorage switches are legacy preferences, shown once). -->
             <PluginInventorySettingsPage v-else-if="currentPage.kind === 'plugins'"
               :rows="pluginRows" :auto-enable="autoEnableView" :on-expansion="toggleExpansion"
               :on-open-page="selectPage" :on-auto-enable="toggleAutoEnable" :on-enabled="togglePluginRow"
-              :on-policy-review="inventory.review" :on-policy-retry="inventory.retry" :on-policy-discard="discardInventoryChoice"
+              :on-policy-review="session.inventory.review" :on-policy-retry="session.inventory.retry" :on-policy-discard="discardInventoryChoice"
               :on-master="session.togglePermissionMaster" :on-host="session.permissionHostAction"
               :on-review="permissions.review" :on-retry="permissions.retry" :on-discard="discardPermission" />
             <SettingRow v-else-if="currentPage.preference === 'editor'" label="Line numbers when reading" help="Show line numbers beside code blocks when reading notes. This preference is stored in this browser." short v-slot="row">
@@ -189,7 +189,7 @@ const session = createSettingsSession({
   showVaultScope: () => props.vaultScope?.showSelector,
   onSelectVault: (vault, page) => emit("select-vault", vault, page),
 });
-const { core, permissions, pageState, inventory, drivers,
+const { core, permissions, pageState,
   openSettings, selectPage, requestClose, requestCreateVault, requestSelectVault, reloadCurrentPage, decideDeparture,
    togglePluginRow, toggleAutoEnable, discardInventoryChoice, managePlugin, toggleExpansion,
    discardPermission, resolveRisk,

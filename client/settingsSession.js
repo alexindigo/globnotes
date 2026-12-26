@@ -22,6 +22,7 @@ import { attention } from './attention.js';
 import { createDriverSettings } from './driverSettingsController.js';
 import { createOperationOwner } from "./operationOwner.js";
 import { bindContext } from "./sessionContext.js";
+import { createOwnerControllers } from "./ownerControllers.js";
 import { blocked, canLeave, createSettingsDepartures, KEPT, PROCEED, runDeparture } from "./settingsDeparture.js";
 
 const brandingPage = Object.freeze({ id: "core:branding", label: "Branding" });
@@ -67,7 +68,7 @@ export function createSettingsSession({
   const ownsPermissions = !permissionController;
   const permissionContext = () => {
     const key = sessionKey(), active = key != null && canManageVault();
-    return [key, { active, canWrite: active && writable() }];
+    return [key, { owner: identityOwnerKey(config()), active, canWrite: active && writable() }];
   };
   const permissions = permissionController ?? createPermissions({ readView: getPluginPermissions, writeView: putPluginPermissions,
     readPending: getPluginPermissionRequests, decideRequest: decidePluginPermissionRequest, changed: refreshCatalog });
@@ -100,7 +101,7 @@ export function createSettingsSession({
   function askDeparture({ reason, pages, canSave }) {
     if (departureRequest) return departureRequest;
     departureCanSave.value = canSave;
-    departureConfirmText.value = pages.some(page => page.uncertain || page.status === 'error') || core.brandSnapshot().canRetry || inventory.snapshot().unknown ? 'Retry' : 'Save';
+    departureConfirmText.value = pages.some(page => page.uncertain || page.status === 'error') || core.brandSnapshot().canRetry || inventories.current.snapshot().unknown ? 'Retry' : 'Save';
     departureMessage.value = `Unsaved changes on ${pages.map(page => page.page.label).join(", ")}. Save your changes before ${reason}, or keep editing. Invalid or unavailable drafts must be kept or explicitly discarded.`;
     departureVisible.value = true;
     departureRequest = new Promise(resolve => { departureResolve = resolve; }).finally(() => { departureRequest = null; });
@@ -117,28 +118,31 @@ export function createSettingsSession({
     captureSession: identityControllers?.captureSession,
     captureCredential: identityControllers?.captureCredential,
     canRead: page => !isPluginSettingsPage(page) || sessionKey() != null && canManageVault(), canWrite: writable });
-  const inventory = createInventory({
+  // Sync and plugin switches stay with their account and vault.
+  const ownerKey = () => identityOwnerKey(config());
+  const sessionOf = isCurrent => () => isCurrent() ? sessionKey() : null;
+  const inventories = createOwnerControllers({ ownerKey, create: isCurrent => createInventory({
     getCatalog: () => catalog.value,
-    getSession: sessionKey,
+    getSession: sessionOf(isCurrent),
     writable,
     captureOwner: capturePluginCatalogOwnership, acknowledge: acknowledgePluginPolicy,
     writeEnabled: putPluginEnabled, writePolicy: putPluginPolicy, refreshCatalog,
     prepareDisable: async id => canLeave(await pageState.resolveDeparture(pageState.pageIds().filter(pageId => pageState.snapshot(pageId).page.owner === id), "disabling plugin")) && canLeave(await resolvePermissionDeparture([id], "disabling plugin")),
     confirm: request=>askDeparture({...request,pages:request.pages.map(page=>({...page,page:{...page.page,label:'Plugins'}}))}),
-  });
-  const inventorySnapshot = computed(() => inventory.snapshot());
-  const drivers = createDrivers({ writable, getSession:sessionKey, confirm:askDeparture,
-    confirmRemove:label => askRisk(`Remove ${label}?`, `Files in this vault and on ${label} stay as they are.`, 'Remove', 'danger') });
-  const driverSnapshot = computed(() => drivers.state);
+  }) });
+  const inventorySnapshot = computed(() => inventories.current.snapshot());
+  const syncs = createOwnerControllers({ ownerKey, create: isCurrent => createDrivers({ writable, getSession:sessionOf(isCurrent), confirm:askDeparture,
+    confirmRemove:label => askRisk(`Remove ${label}?`, `Files in this vault and on ${label} stay as they are.`, 'Remove', 'danger') }) });
+  const driverSnapshot = computed(() => syncs.current.state);
   const participant = {
-    hasUnsavedChanges: () => !!identityControllers?.hasWork() || drivers.hasWork() || inventory.hasWork() || pageState.hasWork() || permissions.hasWork() || core.hasWork(),
-    settlePending: async action => (!identityControllers || await settleIdentity(action)) && await drivers.settle() && await inventory.settle() && await pageState.settle() && await permissions.settle() && await core.settle(),
+    hasUnsavedChanges: () => !!identityControllers?.hasWork() || syncs.current.hasWork() || inventories.current.hasWork() || pageState.hasWork() || permissions.hasWork() || core.hasWork(),
+    settlePending: async action => (!identityControllers || await settleIdentity(action)) && await syncs.current.settle() && await inventories.current.settle() && await pageState.settle() && await permissions.settle() && await core.settle(),
     requestDecision: reason => {
       const pages = pageState.pageIds().map(id => pageState.snapshot(id)).filter(page => (page.dirty || page.pending) && !(page.left && page.uncertain));
       const permissionPages = permissions.recoveryIds().map(id => ({ page: { label: `Permissions for ${pluginName(id)}` }, canSave: !!permissions.snapshot(id).draft }));
       const corePages = core.hasWork() ? [{ page: { label: 'Branding' }, canSave: writable() }] : [];
-      const inventoryPages = inventory.hasWork() ? [{ page: { label: 'Plugins' }, canSave: inventory.snapshot().canRetry }] : [];
-      const all = [...pages, ...permissionPages, ...corePages, ...inventoryPages, ...(drivers.hasWork() ? drivers.departurePages() : []), ...(identityControllers?.departurePages() ?? [])];
+      const inventoryPages = inventories.current.hasWork() ? [{ page: { label: 'Plugins' }, canSave: inventories.current.snapshot().canRetry }] : [];
+      const all = [...pages, ...permissionPages, ...corePages, ...inventoryPages, ...(syncs.current.hasWork() ? syncs.current.departurePages() : []), ...(identityControllers?.departurePages() ?? [])];
       return askDeparture({ reason, pages: all, canSave: all.every(page => page.canSave) });
     },
     save: () => resolveHandoff("save"),
@@ -152,8 +156,8 @@ export function createSettingsSession({
   function departureSteps(pageIds, permissionIds, ...decision) {
     return [
       ...(identityControllers ? [departureStep(reason => identityControllers.resolveDeparture(reason, ...decision), () => identityControllers.check())] : []),
-      departureStep(reason => drivers.resolveDeparture(reason, ...decision), () => drivers.review()),
-      departureStep(reason => inventory.resolveDeparture(reason, ...decision), () => inventory.review()),
+      departureStep(reason => syncs.current.resolveDeparture(reason, ...decision), () => syncs.current.review()),
+      departureStep(reason => inventories.current.resolveDeparture(reason, ...decision), () => inventories.current.review()),
       pageStep(pageIds, ...decision),
       permissionStep(permissionIds, ...decision),
       departureStep(reason => resolveCoreDeparture(reason, ...decision), () => core.reviewBrand(), () => core.leaveUnconfirmed()),
@@ -259,7 +263,7 @@ export function createSettingsSession({
     return await refreshRuntimeCatalog({ joinLatest: true });
   }
   async function togglePlugin(plugin, enabled) {
-    return await inventory.setEnabled(plugin.id, enabled, catalogPolicy.value);
+    return await inventories.current.setEnabled(plugin.id, enabled, catalogPolicy.value);
   }
   const togglePluginRow = id => {
     const plugin = catalogPlugins.value.find(plugin => plugin.id === id);
@@ -268,12 +272,12 @@ export function createSettingsSession({
   const toggleLineNumbers = () => core.saveViewLineNumbers(!core.viewLineNumbers.value);
   const toggleDebug = () => core.toggleDebug();
   async function toggleAutoEnable() {
-    return await inventory.setAutoEnable(!catalogPolicy.value.effectiveAutoEnable, catalogPolicy.value);
+    return await inventories.current.setAutoEnable(!catalogPolicy.value.effectiveAutoEnable, catalogPolicy.value);
   }
   async function discardInventoryChoice() {
-    if (!inventory.snapshot().canDiscard) return false;
+    if (!inventories.current.snapshot().canDiscard) return false;
     if (!await askRisk("Discard choice?", "Discard this retained plugin choice? This does not undo a committed request. Turning a plugin on again is a new request.", 'Discard choice', 'danger')) return false;
-    return inventory.discard();
+    return inventories.current.discard();
   }
   const stopPages = watch([pages, sessionKey, canManageVault], () => pageState.reconcile());
   const stopCatalog = watch([catalog, writable, sessionKey, canManageVault], () => {
@@ -296,7 +300,7 @@ export function createSettingsSession({
     if (isVisible()) { focus(); return; }
     setVisible(true); reopenPage();
     if (currentPage.value?.kind === 'plugin-page') await pageState.load(currentPageId.value);
-    if (currentPage.value?.kind === 'sync') drivers.activate();
+    if (currentPage.value?.kind === 'sync') syncs.current.activate();
   }
   const currentPageSteps = () => departureSteps(() => [currentPageId.value],
     () => currentPage.value?.kind === 'plugins' && expandedPluginId.value ? [expandedPluginId.value] : []);
@@ -320,7 +324,7 @@ export function createSettingsSession({
       await identityControllers?.[currentPage.value.kind].load();
     }
     if (currentPage.value?.kind === 'plugin-page') await pageState.load(id);
-    if (currentPage.value?.kind === 'sync') drivers.activate();
+    if (currentPage.value?.kind === 'sync') syncs.current.activate();
   }
   async function selectPage(id) {
     if (!navigable(id)) return false;
@@ -459,9 +463,9 @@ export function createSettingsSession({
   async function cancelBranding() { const current = captureBrand(); return await core.settle() && current() && core.discardBrand(); }
   async function discardDriverDraft(id) {
     if (!await askRisk('Discard edits?', 'Discard your unsaved settings and key input for this sync instance?', 'Discard edits', 'danger')) return false;
-    return drivers.discard(id);
+    return syncs.current.discard(id);
   }
-  async function cancelDriverAdd() { return await drivers.cancelAdd(); }
+  async function cancelDriverAdd() { return await syncs.current.cancelAdd(); }
   async function resetCoreBranding() {
     const current = captureBrand();
     if (await askRisk('Reset branding?', core.resetMessage(), 'Reset branding', 'danger') && current()) await core.saveBrand(true);
@@ -494,7 +498,7 @@ export function createSettingsSession({
   const choosePathEntry = entry => entry.directory ? loadPathChoices(entry.path) : selectPath(entry.path);
   function dispose() {
     departures.stay(); decideDeparture("cancel"); resolveRisk(false); closePathChoice(); disposeParticipant();
-    drivers.dispose(); inventory.dispose(); const pagesClosing = pageState.dispose(); core.dispose(); if (ownsPermissions) permissions.dispose();
+    syncs.dispose(); inventories.dispose(); const pagesClosing = pageState.dispose(); core.dispose(); if (ownsPermissions) permissions.dispose();
     stopPages(); stopCatalog(); stopPathSession();
     return Promise.all([pathOwner.dispose(), pagesClosing]);
   }
@@ -504,7 +508,7 @@ export function createSettingsSession({
       departureVisible, departureMessage, departureCanSave, departureConfirmText, departureNotice, inventorySnapshot,
         groupedPages, inventoryPages, currentSnapshot, currentPage, currentPageStatus, currentPageIsPlugin, catalogPlugins, catalogPolicy, driverSnapshot,
       pluginRows, autoEnableView, pluginPageHeader, expandedPluginId })),
-    core, permissions, pageState, inventory, drivers, identityControllers, confirmDeparture: askDeparture,
+    core, permissions, pageState, get inventory() { return inventories.current; }, get drivers() { return syncs.current; }, identityControllers, confirmDeparture: askDeparture,
     setRiskVisible: value => { riskVisible.value = value; },
     setDepartureVisible: value => { departureVisible.value = value; },
     openSettings, selectPage, requestClose, requestCreateVault, requestSelectVault, reloadCurrentPage, decideDeparture,

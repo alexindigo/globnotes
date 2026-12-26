@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { computed, reactive, readonly, ref, watch, watchEffect } from "vue";
 import { getPluginPermissions, putPluginPermissions, getPluginPermissionRequests, decidePluginPermissionRequest } from "./api.js";
-import { identitySessionKey, permissionEligibility, permissionWritability, readerRuntimeEligibility } from "./appSessionPolicy.js";
+import { identityOwnerKey, identitySessionKey, permissionEligibility, permissionWritability, readerRuntimeEligibility } from "./appSessionPolicy.js";
 import { modalStack } from "./modalState.js";
 import { createPluginPermissionController, permissionScopeKey, permissionAttentionId } from "./pluginPermissionController.js";
 import { pluginCatalog, refreshPluginRuntimeCatalog, startPluginRuntime, stopPluginRuntime } from "./pluginRuntime.js";
@@ -73,7 +73,7 @@ export function createAppPermissions({
     for(const key of narrowDrafts.keys())if(!current.has(key))narrowDrafts.delete(key);
   });
   const stopSession = watch([configReady, routeName, session, () => config().setupRequired, permissionsWritable], () => {
-    permissions.setSession(session(), { active: permissionsEligible.value, canWrite: permissionsWritable.value });
+    permissions.setSession(session(), { owner: identityOwnerKey(config()), active: permissionsEligible.value, canWrite: permissionsWritable.value });
     requestOpening++; openingOwner=null; activePermissionRequest.value = null; finishPermissionRisk(false);
     if (permissionsEligible.value) { permissions.reconcile(catalog.value); permissions.refreshPending(); }
   }, { immediate: true });
