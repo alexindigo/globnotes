@@ -218,6 +218,7 @@ Deno.test("start retries: forgetting an owner or closing cancels its attempt and
 
 function turnFixture(scope: FixtureScope) {
   const turns = new StartTurns(), events: string[] = [];
+  const scheduler = new LivenessClock(), clock = new ObservedClock(scheduler);
   const open = new Map<string, { promise: Promise<void>; resolve(): void }>();
   const take = (name: string) =>
     turns.take(() => {
@@ -225,9 +226,11 @@ function turnFixture(scope: FixtureScope) {
       const gate = fixtureGate<void>(scope);
       open.set(name, gate);
       return gate.promise;
-    });
+    }, clock);
   return {
     turns,
+    scheduler,
+    clock,
     events,
     take,
     settle: async (name: string) => {
@@ -294,10 +297,10 @@ fixtureTest(
   "start turns: an attempt that is not admitted or throws frees its turn",
   async (scope) => {
     const f = turnFixture(scope);
-    f.turns.take(() => Promise.resolve());
+    f.turns.take(() => Promise.resolve(), f.clock);
     f.turns.take(() => {
       throw new Error("refused");
-    });
+    }, f.clock);
     f.take("next");
     await turnStep();
     await turnStep();
@@ -355,7 +358,10 @@ fixtureTest(
   async (scope) => {
     for (const end of ["forget", "close"] as const) {
       const f = retries();
-      const release = f.turns.take(() => fixtureGate<void>(scope).promise);
+      const release = f.turns.take(
+        () => fixtureGate<void>(scope).promise,
+        new ObservedClock(new LivenessClock()),
+      );
       f.lose();
       await f.advance(5_000);
       assertEquals(f.attempts, []);
@@ -365,5 +371,33 @@ fixtureTest(
       await f.advance(MAX_RETRY_MS);
       assertEquals(f.attempts, []);
     }
+  },
+);
+
+fixtureTest(
+  "start turns: an attempt that is stuck keeps its turn for the start limit at most",
+  async (scope) => {
+    const f = turnFixture(scope);
+    for (const name of ["stuck", "b", "c"]) f.take(name);
+    await turnStep();
+    const until = async (time: number) => {
+      while (f.scheduler.time < time) {
+        f.scheduler.tick(f.scheduler.time + 250, true);
+        await turnStep();
+      }
+    };
+    await until(9_750);
+    assertEquals(f.events, ["stuck"]);
+    await until(10_000);
+    assertEquals(f.events, ["stuck", "b"]);
+    await f.settle("stuck"); // Its late end frees nothing.
+    assertEquals(f.events, ["stuck", "b"]);
+    await f.settle("b");
+    await f.settle("c");
+    assertEquals(f.events, ["stuck", "b", "c"]);
+    assertEquals([f.scheduler.timeouts.size, f.scheduler.intervals.size], [
+      0,
+      0,
+    ]);
   },
 );

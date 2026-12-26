@@ -13,6 +13,7 @@ import {
   until,
   withStartVaults,
 } from "./helpers/plugin_start.ts";
+import { fixtureGate } from "./helpers/fixture_coordination.ts";
 import { pluginReady } from "./helpers/plugin_ready.ts";
 import { bounded } from "./helpers/worker_liveness.ts";
 
@@ -202,7 +203,7 @@ for (const [name, { replaced, end }] of Object.entries(startEndings)) {
 
 /** Both vaults' first probe starts missed the limit, alpha's 250 ms earlier.
  * Alpha's second attempt has the turn and is held; beta's is due and waits. */
-async function takingTurns(f: StartVaults) {
+async function takingTurns(f: StartVaults, blockAlpha?: () => void) {
   const { starts, activate, bundles: [alpha, beta] } = f;
   starts.watch = starts.hold = isProbe;
   await activate();
@@ -218,7 +219,13 @@ async function takingTurns(f: StartVaults) {
   starts.advance(250);
   await second;
   assertEquals(starts.about(probe), [slow("alpha", 5), slow("beta", 5)]);
+  blockAlpha?.();
   starts.advance(4_750);
+  if (blockAlpha) {
+    await Promise.resolve();
+    starts.advance(1_000);
+    return { starts, alpha, beta };
+  }
   await starts.heldStarts(3);
   starts.advance(1_000);
   await Promise.resolve();
@@ -252,6 +259,31 @@ Deno.test("render retry: closing the vault that has the turn gives it to the nex
     assertEquals(starts.live(), [starts.attempts[3]]);
     starts.held[3].deliver();
     await until(() => has(beta), "beta's plugin back");
+  }));
+
+Deno.test("render retry: a vault whose permission read is stuck does not hold the other vaults' retries", () =>
+  withStartVaults(["alpha", "beta"], async (f) => {
+    const stuck = fixtureGate<void>(f.scope);
+    let reads = 0;
+    const { network } = f.bundles[0].plugins,
+      read = network.policy.bind(network);
+    const { starts, alpha, beta } = await takingTurns(f, () => {
+      network.policy = async (id) => {
+        if (id === probe && ++reads === 1) await stuck.promise;
+        return await read(id);
+      };
+    });
+    assertEquals([reads, starts.live()], [1, []]);
+    starts.advance(8_750);
+    assertEquals(starts.attempts.length, 2);
+    starts.advance(250);
+    await starts.heldStarts(3); // Beta's: alpha never came to its Worker.
+    starts.held[2].deliver();
+    await until(() => has(beta), "beta's plugin back");
+    stuck.resolve(); // Alpha's attempt continues where it was.
+    await starts.heldStarts(4);
+    starts.held[3].deliver();
+    await until(() => has(alpha), "alpha's plugin back");
   }));
 
 Deno.test("render retry: a vault that closes while waiting for its turn never starts", () =>

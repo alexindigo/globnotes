@@ -332,6 +332,38 @@ Deno.test("service retry: services and render plugins share the turns, and a fir
     service(announce, { restartSafe: true }),
   ));
 
+Deno.test("service retry: waiting for a stuck reconcile gives the turn back", () =>
+  withStartVaults(
+    ["alpha"],
+    async (vaults) => {
+      const { starts, alpha } = await missed(vaults);
+      const runtime = alpha.plugins.runtime!;
+      const isRender = isPlugin(renderProbe.id, "main.js");
+      starts.watch = starts.hold = (message) =>
+        isService(message) || isRender(message);
+      const viewed = alpha.plugins.ensureStarted();
+      await starts.heldStarts(2);
+      await until(() => alpha.plugins.hosts.size === 7, "the other plugins");
+      const stuck = fixtureGate<void>(vaults.scope);
+      runtime["reconciliation"] = stuck.promise;
+      starts.advance(5_000); // The service is due: it has the turn and waits.
+      await Promise.resolve();
+      starts.advance(5_000); // The render plugin misses its first start...
+      await viewed;
+      starts.advance(4_750);
+      assertEquals(starts.attempts.length, 2);
+      starts.advance(250); // ...and gets the turn after the start limit.
+      await starts.heldStarts(3);
+      assertEquals(isRender(starts.attempts[2].message), true);
+      stuck.resolve();
+      starts.hold = () => false;
+      starts.held[2].deliver();
+      await until(() => alpha.plugins.hosts.size === 8, "the render plugin");
+      await comesBack(runtime);
+    },
+    service(announce, { restartSafe: true }),
+  ));
+
 Deno.test("service retry: the service's own error is one attempt and one line even when declared safe", () =>
   withStartVaults(["alpha"], async ({ starts, activate, bundles: [alpha] }) => {
     starts.watch = isService;

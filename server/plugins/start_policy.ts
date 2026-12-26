@@ -4,6 +4,7 @@
  * says. Owners keep admission; this module never starts or stops a host. */
 import { logger } from "../logger.ts";
 import type { ObservedClock } from "../observed_time.ts";
+import { PLUGIN_LIMITS } from "./contracts.ts";
 
 export type StartRole = "render" | "service" | "sync";
 /** The host's own classification. Only the first four can pass by themselves. */
@@ -116,23 +117,30 @@ export function runningLine(
 
 interface Turn {
   attempt(): Promise<unknown>;
+  clock: ObservedClock;
+  /** Cancels the turn's own time limit. */
+  release?: () => void;
 }
 /** Later attempts run one at a time, first due first served: plugins that were
  * all too slow together would otherwise be too slow together again. A turn lasts
- * until its attempt settles or its owner ends it, whichever is first. */
+ * until its attempt settles, its owner ends it or the start limit has passed: a
+ * vault whose queue or disk is stuck must not hold the other vaults' retries.
+ * Such an attempt continues without the turn. */
 export class StartTurns {
   #active: Turn | null = null;
   #waiting: Turn[] = [];
   #scheduled = false;
 
   /** Queue one attempt. The result ends it: out of the queue, or turn over. */
-  take(attempt: () => Promise<unknown>): () => void {
-    const turn: Turn = { attempt };
+  take(attempt: () => Promise<unknown>, clock: ObservedClock): () => void {
+    const turn: Turn = { attempt, clock };
     this.#waiting.push(turn);
     this.#schedule();
     return () => this.#end(turn);
   }
   #end(turn: Turn): void {
+    turn.release?.();
+    turn.release = undefined;
     if (this.#active === turn) this.#active = null;
     else this.#waiting = this.#waiting.filter((waiting) => waiting !== turn);
     this.#schedule();
@@ -149,6 +157,7 @@ export class StartTurns {
       if (!turn) return;
       this.#active = turn;
       const end = () => this.#end(turn);
+      turn.release = turn.clock.deadline(PLUGIN_LIMITS.activationMs, end);
       (async () => await turn.attempt())().then(end, end);
     });
   }
@@ -195,7 +204,7 @@ export class StartRetries {
     logger.error(failureLine(this.vault, id, this.role, failure, delay));
     if (delay !== null) {
       track.cancel = this.clock.deadline(delay, () => {
-        track.cancel = this.turns.take(retry);
+        track.cancel = this.turns.take(retry, this.clock);
       });
     }
     return { detail: failureReason(failure), retry: decision };
