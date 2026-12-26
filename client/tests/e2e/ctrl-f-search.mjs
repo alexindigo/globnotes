@@ -348,7 +348,9 @@ try {
     await page.poll(`document.querySelector('${button}').textContent.trim() === "${shown}"`);
   }
   check("Mac: Settings records Option+L and Ctrl+ArrowUp", true);
-  await page.goto(`${server.baseUrl}/option-source#source`);
+  // Another new note: the last one can still have the draft with the "@".
+  await Deno.writeTextFile(`${vault}/option-recorded.md`, "word");
+  await page.goto(`${server.baseUrl}/option-recorded#source`);
   await page.poll(`document.querySelector(".cm-content")?.textContent === "word"`);
   await page.click(".cm-content");
   await page.key("End", { windowsVirtualKeyCode: 35 });
