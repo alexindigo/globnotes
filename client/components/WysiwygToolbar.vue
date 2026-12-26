@@ -10,7 +10,8 @@
         :key="btn.name"
         type="button"
         class="toolbar-btn"
-        :class="{ active: isActive(btn) }"
+        :class="{ active: isActive(btn), 'opacity-40': isDisabled(btn) }"
+        :aria-disabled="isDisabled(btn) || undefined"
         :title="btn.title"
         :aria-label="btn.title"
         @mousedown.prevent
@@ -34,6 +35,7 @@
           variant="compact"
           placeholder="https://…"
           aria-label="Link URL"
+          @keydown.enter="onLinkEnter"
         />
         <div class="link-pop-actions flex items-center gap-1">
           <button type="button" class="toolbar-btn" title="Apply link" @click="applyLink">
@@ -99,8 +101,16 @@ const buttons = [
   { name: "codeBlock", title: "Code block", icon: tabBraces },
 ];
 
+const state = () => props.activeState ?? active.value ?? {};
+
+/** The block at the cursor can't become this one. */
+function isDisabled(btn) {
+  if (btn.name.startsWith("h")) return state().canHeading === false;
+  return btn.name === "codeBlock" && state().canCodeBlock === false;
+}
+
 function isActive(btn) {
-  const a = props.activeState ?? active.value ?? {};
+  const a = state();
   if (btn.name.startsWith("h")) return a.heading === btn.name;
   if (btn.name === "link") return !!a.link;
   return !!a[btn.name];
@@ -115,7 +125,7 @@ function refreshActive() {
 
 function apply(btn) {
   const inner = props.innerRef;
-  if (!inner?.command) return;
+  if (!inner?.command || isDisabled(btn)) return;
   if (btn.name === "link") {
     openLinkPopover();
     return;
@@ -137,6 +147,13 @@ function openLinkPopover() {
 function closeLinkPopover() {
   linkPopoverOpen.value = false;
   props.innerRef?.focus?.();
+}
+
+function onLinkEnter(event) {
+  // Enter can also end the composition of a character.
+  if (event.isComposing) return;
+  event.preventDefault();
+  applyLink();
 }
 
 function applyLink() {

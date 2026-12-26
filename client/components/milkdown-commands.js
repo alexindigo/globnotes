@@ -5,13 +5,12 @@
  * and reads the current ProseMirror selection to light up active
  * buttons. Kept framework-free (plain functions over the editor). */
 
-import { commandsCtx, editorViewCtx } from "@milkdown/core";
+import { commandsCtx, editorViewCtx, serializerCtx } from "@milkdown/core";
 import { redoCommand, undoCommand } from "@milkdown/plugin-history";
 import {
   blockquoteSchema,
   bulletListSchema,
   codeBlockSchema,
-  createCodeBlockCommand,
   emphasisSchema,
   headingSchema,
   inlineCodeSchema,
@@ -25,14 +24,13 @@ import {
   toggleInlineCodeCommand,
   toggleStrongCommand,
   turnIntoTextCommand,
-  wrapInBlockquoteCommand,
-  wrapInBulletListCommand,
   wrapInHeadingCommand,
-  wrapInOrderedListCommand,
 } from "@milkdown/preset-commonmark";
 import { strikethroughSchema, toggleStrikethroughCommand } from "@milkdown/preset-gfm";
+import { closeHistory } from "prosemirror-history";
 import { AllSelection, Selection } from "prosemirror-state";
 
+import { canSetBlock, makeCodeBlock, toggleList, toggleQuote } from "./milkdown-blocks.js";
 import { toggleChecklist } from "./milkdown-checklist.js";
 
 /** Name → { call } where call(ctx) dispatches the ProseMirror command. */
@@ -41,24 +39,35 @@ const commands = {
   italic: (ctx) => ctx.get(commandsCtx).call(toggleEmphasisCommand.key),
   strike: (ctx) => ctx.get(commandsCtx).call(toggleStrikethroughCommand.key),
   inlineCode: (ctx) => ctx.get(commandsCtx).call(toggleInlineCodeCommand.key),
-  blockquote: (ctx) =>
-    ctx.get(commandsCtx).call(wrapInBlockquoteCommand.key),
-  bulletList: (ctx) =>
-    ctx.get(commandsCtx).call(wrapInBulletListCommand.key),
-  orderedList: (ctx) =>
-    ctx.get(commandsCtx).call(wrapInOrderedListCommand.key),
-  codeBlock: (ctx) => ctx.get(commandsCtx).call(createCodeBlockCommand.key),
+  blockquote: (ctx) => run(ctx, toggleQuote),
+  bulletList: (ctx) => runToggleList(ctx, bulletListSchema),
+  orderedList: (ctx) => runToggleList(ctx, orderedListSchema),
+  codeBlock: (ctx) =>
+    run(ctx, makeCodeBlock(codeBlockSchema.type(ctx), (node) => inlineMarkdown(ctx, node))),
   paragraph: (ctx) => ctx.get(commandsCtx).call(turnIntoTextCommand.key),
   hardBreak: (ctx) => ctx.get(commandsCtx).call(insertHardbreakCommand.key),
   listIndent: (ctx) => ctx.get(commandsCtx).call(sinkListItemCommand.key),
   listOutdent: (ctx) => ctx.get(commandsCtx).call(liftListItemCommand.key),
   undo: (ctx) => ctx.get(commandsCtx).call(undoCommand.key),
   redo: (ctx) => ctx.get(commandsCtx).call(redoCommand.key),
-  checklist: (ctx) => {
-    const view = ctx.get(editorViewCtx);
-    toggleChecklist(view.state, view.dispatch);
-  },
+  checklist: (ctx) => run(ctx, toggleChecklist),
 };
+
+function run(ctx, command) {
+  const view = ctx.get(editorViewCtx);
+  command(view.state, view.dispatch);
+}
+
+function runToggleList(ctx, schema) {
+  const liftItem = ctx.get(commandsCtx).get(liftListItemCommand.key)();
+  run(ctx, toggleList(schema.type(ctx), liftItem));
+}
+
+/** The Markdown of one inline node, such as an image. */
+function inlineMarkdown(ctx, node) {
+  const { topNodeType, nodes } = node.type.schema;
+  return ctx.get(serializerCtx)(topNodeType.create(null, nodes.paragraph.create(null, node))).trim();
+}
 
 /** Dispatch a named command. `h1`..`h6` wrap into a heading of that
  * level. Returns false when the editor isn't ready. Refocuses the editor
@@ -69,6 +78,8 @@ export function callCommand(editor, name) {
   if (!editor) return false;
   editor.action((ctx) => {
     const view = ctx.get(editorViewCtx);
+    // Undo takes back the command alone, not also what was just typed.
+    view.dispatch(closeHistory(view.state.tr));
     if (/^h[1-6]$/.test(name)) {
       // The level itself: anything else is stored as it is and saved as text.
       ctx.get(commandsCtx).call(wrapInHeadingCommand.key, Number(name.slice(1)));
@@ -82,7 +93,8 @@ export function callCommand(editor, name) {
 }
 
 /** Read which formatting marks/block nodes are active in the current
- * selection so toolbar buttons can show an active state. */
+ * selection so toolbar buttons can show an active state, and whether a
+ * heading or code block is possible there. */
 export function readActive(editor) {
   return editor ? editor.action(activeFormatting) : {};
 }
@@ -118,6 +130,8 @@ export function activeFormatting(ctx) {
     orderedList: list?.type === orderedListSchema.type(ctx),
     codeBlock: !!innermost(codeBlockSchema),
     link: !!findLinkMark(ctx),
+    canHeading: canSetBlock(state, headingSchema.type(ctx)),
+    canCodeBlock: canSetBlock(state, codeBlockSchema.type(ctx)),
   };
 }
 
