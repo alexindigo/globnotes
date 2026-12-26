@@ -1450,7 +1450,7 @@ export interface DriverWorkerAdapters {
   current(): boolean;
   secret(key: string): string | null | Promise<string | null>;
   hint(): void;
-  failed?(detail: string): void;
+  failed?(detail: string, failure?: StartFailure): void;
   effective?: PermissionDeclaration;
   source?: Source;
   /** Tests may shorten observed-time deadlines, never change production bounds. */
@@ -1514,12 +1514,13 @@ export class DriverWorker {
         effective: adapters.effective,
         source: adapters.source,
         limits: adapters.hostLimits,
-        failed: (detail) => {
+        failed: (detail, failure) => {
           this.retired = true;
           adapters.failed?.(
             detail === "driver_contract_violation"
               ? detail
               : "driver Worker failed; in-flight outcome unknown",
+            failure,
           );
         },
       },

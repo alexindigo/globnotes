@@ -27,6 +27,13 @@ import type {
 } from "../../plugins/network_requests.ts";
 import { DriverWorker } from "../../plugins/runtime.ts";
 import {
+  failureLine,
+  retryDelay,
+  runningLine,
+  StartFailure,
+} from "../../plugins/start_policy.ts";
+import { logger } from "../../logger.ts";
+import {
   effectivePageValues,
   projectPageValues,
 } from "../../plugins/settings.ts";
@@ -68,6 +75,10 @@ interface Slot {
     attention: null;
   };
   attempts: number;
+  /** A failed start or lost Worker that its log line has not reported yet. */
+  lost?: StartFailure;
+  /** Reported since the last successful sync. */
+  losses: number;
   nextFull: number;
   nextExport: number;
   nextRetry: number;
@@ -279,6 +290,7 @@ export class DriverSupervisor implements DriverOwners {
       ceiling: admission?.effective ?? previous?.ceiling ??
         previous?.policy?.effective,
       attempts: previous?.attempts ?? 0,
+      losses: previous?.losses ?? 0,
       view: {
         status: "off",
         reason,
@@ -365,6 +377,21 @@ export class DriverSupervisor implements DriverOwners {
     }
     if (activityChanged) this.#changed();
   }
+  /** One line per failed start or lost Worker, not per failed sync. */
+  #reportLoss(slot: Slot): void {
+    if (!slot.lost) return;
+    logger.error(
+      failureLine(
+        this.adapters.plugins.vaultName,
+        slot.instance.plugin,
+        "sync",
+        slot.lost,
+        slot.nextRetry - this.#clock.now(),
+      ),
+    );
+    slot.lost = undefined;
+    slot.losses++;
+  }
   #projectActivity(slot: Slot): boolean {
     const before = slot.activity;
     const actual = !slot.retired && slot.instance.enabled
@@ -402,6 +429,13 @@ export class DriverSupervisor implements DriverOwners {
             slot.worker?.stop();
             if (this.#current(slot)) {
               slot.view = this.#state("failed", "driver_start_failed");
+              // The error text can quote the connection's settings.
+              if (!slot.session) {
+                slot.lost ??= new StartFailure(
+                  "it could not be started",
+                  "refused",
+                );
+              }
             }
           });
           if (!this.#current(slot)) return;
@@ -413,11 +447,23 @@ export class DriverSupervisor implements DriverOwners {
           if (view.status === "failed") {
             slot.nextRetry = this.#clock.now() +
               Math.max(
-                Math.min(5000 * 2 ** slot.attempts++, 300_000),
+                retryDelay(slot.attempts++),
                 view.error?.retryAfterMs ?? 0,
               );
+            this.#reportLoss(slot);
           } else if (view.status === "active") {
             slot.attempts = 0;
+            if (slot.losses) {
+              logger.info(
+                runningLine(
+                  this.adapters.plugins.vaultName,
+                  slot.instance.plugin,
+                  "sync",
+                  slot.losses,
+                ),
+              );
+              slot.losses = 0;
+            }
             slot.nextFull = Math.min(slot.nextFull, this.#clock.now() + 60_000);
             const retry = this.peers.files(slot.instance.id).filter((row) =>
               ["pending", "uncertain", "delete-pending"].includes(row.state)
@@ -514,12 +560,15 @@ export class DriverSupervisor implements DriverOwners {
           hint: () => {
             if (this.#current(slot)) slot.nextFull = this.#clock.now();
           },
-          failed: (detail) => {
+          failed: (detail, failure) => {
             if (!this.#current(slot)) return;
+            slot.lost = failure;
             slot.view = this.#state("failed", redact(detail));
             // Failure accounting runs after any lost invocation outcome settles.
             slot.nextRetry = this.#clock.now() +
-              Math.min(5000 * 2 ** slot.attempts++, 300_000);
+              retryDelay(slot.attempts++);
+            // A pass in progress settles its own next attempt first.
+            if (!slot.pending) this.#reportLoss(slot);
             this.#changed();
           },
         },
@@ -565,7 +614,7 @@ export class DriverSupervisor implements DriverOwners {
       this.#retire(slot);
       slot.view = this.#state("failed", "network_denied");
       slot.nextRetry = this.#clock.now() +
-        Math.min(5000 * 2 ** slot.attempts++, 300_000);
+        retryDelay(slot.attempts++);
       changed = true;
     }
     if (changed) this.#changed();

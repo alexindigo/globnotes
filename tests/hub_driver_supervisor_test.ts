@@ -1056,6 +1056,90 @@ Deno.test("driver supervisor: failed native open retries in observed time with f
   }
 });
 
+/** Real driver Workers, their constructions and the server's own log lines. */
+async function observedStarts(
+  source: string | undefined,
+  run: (
+    f: Awaited<ReturnType<typeof fixture>>,
+    workers: Worker[],
+    lines: string[],
+  ) => Promise<void>,
+) {
+  const f = await fixture(source);
+  const Native = globalThis.Worker, workers: Worker[] = [];
+  const lines: string[] = [], saved = console.error;
+  globalThis.Worker = new Proxy(Native, {
+    construct(target, args, newTarget) {
+      workers.push(Reflect.construct(target, args, newTarget));
+      return workers.at(-1)!;
+    },
+  });
+  console.error = (...args: unknown[]) => {
+    const line = args.join(" ");
+    if (line.startsWith("plugin 'test-driver' (")) lines.push(line);
+  };
+  try {
+    await run(f, workers, lines);
+  } finally {
+    console.error = saved;
+    globalThis.Worker = Native;
+    await f.close();
+  }
+}
+
+Deno.test("driver supervisor: a lost Worker is one log line, retried after 5 s, and one line when it syncs again", () =>
+  observedStarts(undefined, async (f, workers, lines) => {
+    const { vaultName } = f.manager;
+    const instance = await f.create("Private label");
+    await f.key(instance.id);
+    await f.enable(instance.id);
+    assertEquals((await f.one(instance.id)).status, "active");
+    workers[0].dispatchEvent(new ErrorEvent("error", { cancelable: true }));
+    const lost = await f.one(instance.id);
+    assertEquals([lost.status, lost.nextRetry], ["failed", 5000]);
+    const line =
+      `plugin 'test-driver' (sync) in vault '${vaultName}' failed: it crashed; next attempt in 5 s`;
+    assertEquals(lines, [line]);
+    f.scheduler.tick(4999);
+    await f.supervisor.settle();
+    assertEquals(workers.length, 1);
+    f.scheduler.tick(5000);
+    await f.supervisor.settle();
+    assertEquals([workers.length, (await f.one(instance.id)).status], [
+      2,
+      "active",
+    ]);
+    assertEquals(lines, [
+      line,
+      `plugin 'test-driver' (sync) in vault '${vaultName}' is running again after 1 failed attempt`,
+    ]);
+  }));
+
+Deno.test("driver supervisor: a driver that cannot start logs each attempt once, without its own error text", () =>
+  observedStarts(
+    "export function activate(){throw new Error('private setting');}",
+    async (f, workers, lines) => {
+      const instance = await f.create("Private label");
+      await f.key(instance.id);
+      await f.enable(instance.id);
+      const delays: (number | null)[] = [];
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        assertEquals(workers.length, attempt);
+        const { nextRetry } = await f.one(instance.id);
+        delays.push(nextRetry);
+        f.scheduler.tick(f.scheduler.time + nextRetry!);
+        await f.supervisor.settle();
+      }
+      assertEquals(delays, [10_000, 40_000, 160_000]);
+      assertEquals(
+        lines,
+        [10, 40, 160, 300].map((seconds) =>
+          `plugin 'test-driver' (sync) in vault '${f.manager.vaultName}' failed: its own code failed; next attempt in ${seconds} s`
+        ),
+      );
+    },
+  ));
+
 Deno.test("driver supervisor: settings source reduction retires the driver at commit and admits same-code narrowed recovery", async () => {
   const f = await fixture();
   try {
