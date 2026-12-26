@@ -40,6 +40,19 @@ function setupState(vault: string, plugins: PluginManager | null): void {
   );
 }
 
+Deno.test("render: an ordered list keeps the number it starts at", async () => {
+  const vault = await Deno.makeTempDir();
+  try {
+    setupState(vault, null);
+    assertEquals(
+      await renderMarkdown("3. three"),
+      `<ol data-source-line="0" data-line="L1" start="3"><li><p>three</p>\n</li>\n</ol>\n`,
+    );
+  } finally {
+    await Deno.remove(vault, { recursive: true });
+  }
+});
+
 Deno.test("render: default markdown-it output (no plugins)", async () => {
   const vault = await Deno.makeTempDir();
   try {
@@ -98,15 +111,10 @@ Deno.test("render: recursive default blocks have unique source starts", async ()
   }
 });
 
-Deno.test("render: a numbered list keeps the number it starts with", async () => {
+Deno.test("render: a list with long numbers gets the indent they need", async () => {
   const vault = await Deno.makeTempDir();
   try {
     setupState(vault, null);
-    assertEquals(
-      await renderMarkdown("7. seven\n8. eight\n"),
-      '<ol data-source-line="0" data-line="L1" start="7"><li><p>seven</p>\n</li>\n' +
-        '<li data-source-line="1" data-line="L2"><p>eight</p>\n</li>\n</ol>\n',
-    );
     assertEquals(
       await renderMarkdown("2024. year\n"),
       '<ol data-source-line="0" data-line="L1" start="2024" ' +

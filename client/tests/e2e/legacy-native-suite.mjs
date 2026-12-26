@@ -15,7 +15,7 @@ export const SELECTION = [
   ["native-ownership-control"], ["native-actions-control"], ["button-icons"], ["save-preview"],
   ["identity-session-native"], ["identity-account-native"], ["identity-access-native"],
   ["vault-creation-native"], ["multi-vault-native"], ["vault-picker-native"], ["note-recovery-native"],
-  ["line-wrap"], ["ctrl-f-search"], ["rich-headings-native"], ["rich-toolbar-native"], ["note-content-native"], ["anchor-history"], ["setup-wizard"], ["setup-totp-desktop"], ["layered-config-native"],
+  ["line-wrap"], ["ctrl-f-search"], ["rich-headings-native"], ["rich-toolbar-native"], ["rich-commands-native"], ["note-content-native"], ["anchor-history"], ["setup-wizard"], ["setup-totp-desktop"], ["layered-config-native"],
   ["autosave-timer"], ["hub-safe-saves-native"], ["hub-writers-gate-native"], ["html-safety"], ["background-connections-native"], ["reauthentication-native"], ["account-reload-native"],
   ["conflict-inbox-native"], ["conflict-inbox-native", "narrow-status"], ["conflict-resolution-native"], ["conflict-review-native"],
   ["sync-settings-native"], ["sync-driver-native"], ["sync-status-native"], ...prefixAuthSelection(),
@@ -153,6 +153,7 @@ export const CASE_DURATION_MS = {
   // Measured on Ark with the Chromium sidecar.
   "rich-headings-native": 28207,
   "rich-toolbar-native": 28561,
+  "rich-commands-native": 37939,
   "note-content-native": 38000,
   "anchor-history": 68015,
   "setup-wizard": 40500,

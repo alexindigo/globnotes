@@ -31,6 +31,7 @@ import { onBeforeUnmount, onMounted, ref } from "vue";
 import { subscribe } from "../bus/index.js";
 import { wysiwygToolbarActionMap } from "../wysiwygEditorActions.js";
 import { isActionAvailable } from "../modalState.js";
+import { mountEditor, RICH_ACTIONS } from "../mountedEditor.js";
 import WysiwygEditorInner from "./WysiwygEditorInner.vue";
 import WysiwygToolbar from "./WysiwygToolbar.vue";
 
@@ -69,6 +70,7 @@ onMounted(() => {
     subscribe(topic, () => {
       if (isActionAvailable(topic)) toolbar.value?.[method]?.();
     }));
+  actionUnsubs.push(mountEditor(RICH_ACTIONS));
 });
 
 function getMarkdown() {

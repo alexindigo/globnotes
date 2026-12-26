@@ -121,9 +121,9 @@ function plainText(tokens: Token[]): string {
   return out;
 }
 
-/** A token's attributes as plugins receive them. markdown-it gives a numbered
- * list's `start` as a number, whatever its types say. */
-function nodeAttrs(token: Token): RenderNode["attrs"] {
+/** A token's attributes as text. markdown-it gives an ordered list's `start`
+ * as a number. */
+function textAttrs(token: Token): [string, string][] {
   return (token.attrs ?? []).map(([name, value]) => [name, String(value)]);
 }
 
@@ -208,7 +208,7 @@ async function renderInlineChild(
     content: child.content,
     text: child.content,
     childrenHtml: "",
-    attrs: nodeAttrs(child),
+    attrs: textAttrs(child),
     ...(resolution && { links: resolution.links }),
   };
   const { html, node: current } = await dispatch(node, plugins);
@@ -279,7 +279,7 @@ async function renderInlineChildren(
       content: open.content,
       text: plainText(inner),
       childrenHtml,
-      attrs: nodeAttrs(open),
+      attrs: textAttrs(open),
       ...(resolution && { links: resolution.links }),
     };
     const { html, node: current } = await dispatch(node, plugins);
@@ -385,7 +385,7 @@ async function renderBlock(
         content: t.content,
         text: plainText(inner),
         childrenHtml,
-        attrs: nodeAttrs(t),
+        attrs: textAttrs(t),
       };
       if (type === "heading") {
         node.attrs = [
@@ -414,7 +414,7 @@ async function renderBlock(
         content: t.content,
         text: t.content,
         childrenHtml: "",
-        attrs: nodeAttrs(t),
+        attrs: textAttrs(t),
       };
       const { html: pluginHtml, node: current } = await dispatch(
         node,
