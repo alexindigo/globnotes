@@ -11,8 +11,10 @@ export function bindContext(parent, ...targets) {
   }));
 }
 
+/** The one error for a request whose session, account or vault is gone. Pages
+ * show an error's own message, so this has to be a sentence for people. */
 export function retiredContext() {
-  return Object.assign(new Error("Operation belongs to a retired identity or target."), { staleIdentity: true, clientScopeRetired: true });
+  return Object.assign(new Error("Your session changed before this finished. Please try again."), { staleIdentity: true, clientScopeRetired: true });
 }
 
 /** The app owns one projection and credential lifetime. A credential-scoped

@@ -4,6 +4,8 @@ import { assertEquals } from '@std/assert';
 // a checkValidity() call that would itself fire the invalid events under test.
 export async function assertBlankSetupBlocked(page) {
   const submit = '.identity-setup button[type=submit]';
+  // The page keeps Finish setup disabled until its own status read returns.
+  await page.poll(`document.querySelector(${JSON.stringify(submit)})?.matches(':enabled')`);
   const form = await page.read([submit, '#setup-login', '#setup-password'], `(() => {
     const button = document.querySelector(${JSON.stringify(submit)});
     const fields = ['setup-login', 'setup-password'].map(id => document.getElementById(id));

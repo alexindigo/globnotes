@@ -3,6 +3,7 @@ import { computed, reactive, readonly, ref, shallowReactive, shallowRef } from "
 import { createUuid } from "../shared/uuid.ts";
 import { createOperationOwner } from "./operationOwner.js";
 import { blocked, canLeave, KEPT, PROCEED } from "./settingsDeparture.js";
+import { readAcrossRefresh } from "./readAcrossRefresh.js";
 import { getStoredToken } from "./tokenStorage.js";
 import { getIdentityAccess, putIdentityAccess, getIdentityAccessOutcome, postIdentityAccount, getIdentityAccountOutcome } from "./api.js";
 
@@ -20,7 +21,7 @@ const snapshot = values => Object.freeze({ everybody: values.everybody, grants: 
 export function createIdentityAccessSettingsState({ read = getIdentityAccess, write = putIdentityAccess,
   readStatus = getIdentityAccessOutcome, createAccount = postIdentityAccount, readCreation = getIdentityAccountOutcome,
   token = getStoredToken, sessionKey = token, currentAccount = () => null, canManage = () => false, currentEpoch = () => null,
-  completed = () => {}, notify = () => {}, canNotifyCreation, beforeCommit = async () => true,
+  captureSession = () => () => true, completed = () => {}, notify = () => {}, canNotifyCreation, beforeCommit = async () => true,
   confirmDeparture = async () => "cancel", timeoutMs = 5000,
 } = {}) {
   const account = currentAccount();
@@ -93,6 +94,17 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
     error: !original() ? "" : provisioningUnknown.value ? "Check the outcome of your submitted account creation." :
       unknown.value ? "Review the outcome of your submitted access change." : "",
   }));
+  function send(intent) {
+    // Recheck after preparation getters and immediately before transport entry.
+    if (!original()) throw Object.assign(Error("Access form is no longer current."), { status: 403 });
+    if (!["acl-outcome", "create-outcome"].includes(intent.kind)) requireLive(intent.kind);
+    const options = { token: form.token };
+    if (intent.kind === "read") { intent.asking(); return read(options); }
+    if (intent.kind === "write") return write(intent.payload, options);
+    if (intent.kind === "create") return createAccount(intent.payload, options);
+    if (intent.kind === "acl-outcome") return readStatus(intent.id, options);
+    return readCreation(intent.id, options);
+  }
   const adapters = {
     owner: form,
     prepare(intent) {
@@ -102,15 +114,11 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
       return { value };
     },
     dispatch(intent) {
-      // Recheck after preparation getters and immediately before transport entry.
-      if (!original()) throw Object.assign(Error("Access form is no longer current."), { status: 403 });
-      if (!["acl-outcome", "create-outcome"].includes(intent.kind)) requireLive(intent.kind);
-      const options = { token: form.token };
-      if (intent.kind === "read") return read(options);
-      if (intent.kind === "write") return write(intent.payload, options);
-      if (intent.kind === "create") return createAccount(intent.payload, options);
-      if (intent.kind === "acl-outcome") return readStatus(intent.id, options);
-      return readCreation(intent.id, options);
+      if (["write", "create"].includes(intent.kind)) return send(intent);
+      // This form outlives a session refresh; the request does not.
+      return readAcrossRefresh(() => send(intent), { captureSession, timeoutMs,
+        owner: () => disposed.value || original(),
+        admitted: () => intent.kind === "read" ? canLoad() && intent.ticket === ticket : original() });
     },
     channels: { view: {
       prepare(value) {
@@ -177,9 +185,9 @@ export function createIdentityAccessSettingsState({ read = getIdentityAccess, wr
   }
   async function load({ retain = false } = {}, owner) {
     if (!canLoad() || pending.value && aclAction.value !== owner || provisioning.value && creation.value !== owner || !retain && (dirty.value || unknown.value || provisioningUnknown.value)) return null;
-    // Keep the admitted read's epoch even if authority changes before delivery.
-    const epoch = currentEpoch();
-    const own = ++ticket, work = start(live, "read", {}); fields.loading = true;
+    // Keep the asked read's epoch even if authority changes before delivery.
+    let epoch;
+    const own = ++ticket, work = start(live, "read", { ticket: own, asking() { epoch = currentEpoch(); } }); fields.loading = true;
     const wire = work.promise.then(handle => live.deliver(work.operation, "view", { operation: work.operation, ticket: own, view: handle.value, epoch, retain }))
       .finally(() => live.release(work.operation));
     readCompletion = wire.catch(() => {});
