@@ -1,5 +1,40 @@
 # Changelog
 
+## v3.1.2 (2026-12-26)
+
+Fixes typing on macOS, where some letters could not be entered into form
+fields, and closes the places where Settings or logout could refuse to go on
+without saying why.
+
+**If you use a Mac:** with the default keymap, the letters `e`, `k`, `o` and
+`p` were dropped while typing, also in password fields, where nothing showed it.
+A password you typed (not pasted) into globnotes on a Mac may have been saved
+without those letters. If signing in fails after this update, type the password
+without them, then set it again. An instance owner can also run
+`account reset-password` (see `docs/accounts-and-access.md`).
+
+### Fixes
+
+- Bind `Cmd` shortcuts correctly on macOS, so they work and no longer take the
+  plain letter away from form fields. The same went wrong on Windows and Linux
+  for custom shortcuts recorded with the Windows or Super key, and for custom
+  shortcuts that use only Shift
+  ([#211](https://github.com/alexindigo/globnotes/issues/211)).
+- Say why Settings cannot close when a change could not be confirmed, with
+  **Check again**, **Stay here** and, except for vault access changes,
+  **Close anyway**. The unconfirmed change stays with its account and vault
+  until it is checked, as long as the page is not reloaded.
+- Show the same notice when logging out, signing in, switching vaults or
+  changing credentials while a change could not be confirmed, instead of doing
+  nothing.
+- Continue loading the Access page and **Review current access** after a session
+  refresh instead of showing an internal error.
+- Bring back the **Add** button on the Sync page after an access change.
+- Make bold and italic shortcuts work in the source editor, and leave the find
+  shortcut to the browser in the rich editor.
+- Turn plain paragraphs and headings into checklist items in the rich editor.
+- Show full plugin names on narrow screens.
+
 ## v3.1.1 (2026-12-20)
 
 Fixes a startup crash in non-root Docker and rootless Podman containers
