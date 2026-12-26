@@ -5,6 +5,7 @@ import { watch } from "vue";
 import { createDriverSettings } from "../driverSettingsController.js";
 import { TOPICS } from "../bus/index.js";
 import remotelySave from "../../plugins/globnotes-remotely-save/manifest.json";
+import { blocked, KEPT, PROCEED } from "../settingsDeparture.js";
 vi.mock("../router.js", () => ({ default:{} }));
 const copy = value => JSON.parse(JSON.stringify(value));
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
@@ -81,9 +82,9 @@ describe("Sync workflow ownership", () => {
   });
   it("validates raw fields and retains them across explicit Save/Discard/Cancel departure", async () => {
     const f=await loaded();f.controller.edit("home","limit","");expect(row(f).canSave).toBe(false);expect(row(f).fields[1].error).toBeTruthy();
-    expect(await f.controller.resolveDeparture("closing Settings")).toBe(false);expect(row(f).fields[1].value).toBe("");expect(f.unload.set).toHaveBeenLastCalledWith(true);
-    f.confirm.mockResolvedValue("discard");expect(await f.controller.resolveDeparture("closing Settings")).toBe(true);expect(row(f).fields[1].value).toBe(2);
-    f.controller.edit("home","baseUrl","http://saved");f.confirm.mockResolvedValue("save");expect(await f.controller.resolveDeparture("closing Settings")).toBe(true);expect(f.view.instances[0].settings.baseUrl).toBe("http://saved");
+    expect(await f.controller.resolveDeparture("closing Settings")).toEqual(KEPT);expect(row(f).fields[1].value).toBe("");expect(f.unload.set).toHaveBeenLastCalledWith(true);
+    f.confirm.mockResolvedValue("discard");expect(await f.controller.resolveDeparture("closing Settings")).toEqual(PROCEED);expect(row(f).fields[1].value).toBe(2);
+    f.controller.edit("home","baseUrl","http://saved");f.confirm.mockResolvedValue("save");expect(await f.controller.resolveDeparture("closing Settings")).toEqual(PROCEED);expect(f.view.instances[0].settings.baseUrl).toBe("http://saved");
   });
   it("keeps key values out of historical snapshots, clears only the settled PUT input and never puts them in review intent", async () => {
     const f=await loaded(), held=deferred();f.setKey.mockReturnValueOnce(held.promise);const before=row(f);
@@ -91,7 +92,7 @@ describe("Sync workflow ownership", () => {
     expect(f.setKey).toHaveBeenCalledWith("home","token",{revision:1,value:"secret-one"});f.controller.editKey("home","token","secret-two");
     f.view.instances[0].revision=2;held.resolve({id:"home",revision:2});expect(await saving).toBe(true);await flushPromises();expect(row(f).secrets[0].input).toBe("secret-two");
     const saved=f.controller.saveKey("home","token");await saved;await flushPromises();expect(before.secrets[0].input).toBe("");expect(JSON.stringify(f.controller.state)).not.toContain("secret-");
-    f.controller.editKey("home","token","secret-three");expect(await f.controller.resolveDeparture("closing Settings")).toBe(false);expect(f.confirm).toHaveBeenLastCalledWith(expect.objectContaining({canSave:false}));
+    f.controller.editKey("home","token","secret-three");expect(await f.controller.resolveDeparture("closing Settings")).toEqual(KEPT);expect(f.confirm).toHaveBeenLastCalledWith(expect.objectContaining({canSave:false}));
     f.controller.dispose();expect(before.secrets[0].input).toBe("");expect(f.unload.dispose).toHaveBeenCalled();
   });
   it("clears key input on rejected PUT, retains newer input and does not log/echo secret-bearing errors", async () => {
@@ -104,7 +105,7 @@ describe("Sync workflow ownership", () => {
     vi.useFakeTimers();const held=deferred(), f=await loaded({setKey:()=>held.promise});f.controller.editKey("home","token","first");
     const saving=f.controller.saveKey("home","token");await vi.advanceTimersByTimeAsync(5000);expect(await saving).toBe(false);
     expect(f.controller.state).toMatchObject({busy:true,unknown:true,canReview:false});expect(f.controller.discard()).toBe(false);expect(await f.controller.review()).toBe(false);
-    const departure=f.controller.resolveDeparture("logout");await vi.advanceTimersByTimeAsync(5000);expect(await departure).toBe(false);
+    const departure=f.controller.resolveDeparture("logout");await vi.advanceTimersByTimeAsync(5000);expect(await departure).toEqual(blocked("busy", { id: "core:sync", label: "Sync" }));
     f.controller.editKey("home","token","newer");f.view.instances[0].revision=2;held.resolve({id:"home",revision:2});await flushPromises();
     expect(f.controller.state.unknown).toBe(false);expect(row(f).secrets[0].input).toBe("newer");
   });
@@ -200,7 +201,7 @@ describe("Sync workflow ownership", () => {
     f.read.mockReturnValueOnce(held.promise);let settled=false;
     const departure=f.controller.resolveDeparture("closing Settings","save").then(result=>{settled=true;return result;});
     await flushPromises();expect(f.update).toHaveBeenCalledTimes(1);expect(settled).toBe(false);
-    held.resolve(copy(f.view));expect(await departure).toBe(true);
+    held.resolve(copy(f.view));expect(await departure).toEqual(PROCEED);
     expect(f.update.mock.calls.map(([id])=>id)).toEqual(["home","work"]);
     expect(f.view.instances.map(row=>row.settings.baseUrl)).toEqual(["http://home-chosen","http://work-chosen"]);
     expect(f.controller.hasWork()).toBe(false);
@@ -213,7 +214,7 @@ describe("Sync workflow ownership", () => {
     const departure=f.controller.resolveDeparture("logout","save");await flushPromises();
     expect(f.update).toHaveBeenCalledTimes(1);
     if(ending==="failed")held.reject(Error("read unavailable"));else {f.view.instances[1].revision=2;held.resolve(copy(f.view));}
-    expect(await departure).toBe(false);expect(f.update).toHaveBeenCalledTimes(1);
+    expect(await departure).toEqual(blocked("failed", { id: "core:sync", label: "Sync" }));expect(f.update).toHaveBeenCalledTimes(1);
     if(ending==="failed")expect(f.controller.state.stale).toBe(true);
     expect(f.controller.state.instances.find(row=>row.id==="work")).toMatchObject({label:"Work chosen",dirty:true});
   });
@@ -224,7 +225,7 @@ describe("Sync workflow ownership", () => {
     f.read.mockReturnValueOnce(held.promise);
     const departure=f.controller.resolveDeparture("closing Settings","save");await flushPromises();
     f.events.get(TOPICS.VAULT_DRIVERS)();held.reject(Error("superseded read failed"));
-    expect(await departure).toBe(true);expect(f.controller.state.stale).toBe(false);
+    expect(await departure).toEqual(PROCEED);expect(f.controller.state.stale).toBe(false);
     expect(f.update.mock.calls.map(([id])=>id)).toEqual(["home","work"]);expect(f.controller.hasWork()).toBe(false);
   });
 });

@@ -16,14 +16,14 @@ const credentialFields = ["currentPassword", "currentTotp", "newPassword", "conf
 export function createAccountSettingsState({ read = getOwnAccount, write = patchOwnAccount,
   enrol = postAccountTotpEnrolment, token = getStoredToken, sessionKey = token,
   resolve = resolveParticipantSettlement, clearToken = clearStoredToken, signedOut = () => {}, captureCredential,
-  logout = async () => false, retire = retainUnsavedWork, copy, consumeProof, beginHandoff = () => () => {},
+  logout = async () => false, retire = retainUnsavedWork, timeoutMs = 5000, copy, consumeProof, beginHandoff = () => () => {},
 } = {}) {
   const fields = reactive({ view: null, activity: idle, dialog: null, confirmation: null,
     currentPassword: "", currentTotp: "", newPassword: "", confirmPassword: "", newTotpCode: "" });
   const form = Object.freeze({ scope: sessionKey(), token: token() });
   let ownsTemporaryProof = false;
   const credentialCurrent = captureCredential?.() ?? (() => form.token === token());
-  let disposed = false, revoked = false, ticket = 0, pending = null, proposed = null, signingOut;
+  let disposed = false, revoked = false, ticket = 0, preparation = 0, pending = null, proposed = null, signingOut;
   const current = () => !disposed && !revoked && form.scope != null && form.token != null && form.scope === sessionKey() && form.token === token();
   const enrollment = createAuthenticatorEnrollment({ enrol: () => enrol({ token: form.token }), copy, capture: () => current,
     owner: form });
@@ -144,12 +144,12 @@ export function createAccountSettingsState({ read = getOwnAccount, write = patch
       return refuse("new-authenticator", "Confirm the new authenticator with its six-digit code.", "newTotpCode");
     }
     const request = Object.freeze({ kind, payload: payload(kind), token: form.token, dialog: fields.dialog });
-    const operation = owner.operation();
+    const operation = owner.operation(), own = ++preparation;
     fields.activity = { kind: "resolving", message: "Preparing to change your credentials..." };
     let final = idle;
     try {
       const decision = (await owner.dispatch(operation, { kind: "resolve", token: form.token })).value;
-      if (!current()) return false;
+      if (!current() || own !== preparation) return false;
       if ((decision?.outcome ?? decision) !== "proceed") { final = refusal("departure-cancelled", "Credential change cancelled."); return false; }
       proposed = request; fields.dialog = null;
       const name = kind === "password" ? "password" : "authenticator";
@@ -163,7 +163,7 @@ export function createAccountSettingsState({ read = getOwnAccount, write = patch
     } catch {
       if (current()) final = refusal("resolve-failed", "Could not prepare to change your credentials. Please try again.");
       return false;
-    } finally { await owner.release(operation); fields.activity = final; }
+    } finally { await owner.release(operation); if (own === preparation) fields.activity = final; }
   }
   function cancelConfirmation() {
     if (!admit() || !fields.confirmation) return false;
@@ -249,7 +249,20 @@ export function createAccountSettingsState({ read = getOwnAccount, write = patch
     logout: () => admit() && !fields.confirmation && logout(),
     retainedWork: () => (fields.locked && !fields.loading) || !!fields.currentPassword || !!fields.currentTotp || !!fields.newPassword || !!fields.confirmPassword || !!fields.dialog || !!fields.confirmation || !!enrollment.state.candidate,
     hasWork: () => fields.locked || owner.hasWork() || !!fields.newPassword || !!enrollment.state.candidate,
-    discard() { if (fields.locked) return false; erase(); fields.activity = idle; return true; },
+    /** Only a credential change already sent to the server outlives Discard. */
+    discard() {
+      if (pending) return false;
+      preparation++; erase();
+      if (!fields.loading) fields.activity = idle;
+      return true;
+    },
+    departureBlocker: () => pending ? "busy" : null,
+    async waitForWrite() {
+      if (!pending) return;
+      let timer;
+      try { await Promise.race([pending, new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); })]); }
+      finally { clearTimeout(timer); }
+    },
     async settle() { if (pending) await pending; await owner.settle(); await enrollment.settle(); return true; },
     revoke() { revoked = true; owner.revoke(); enrollment.clear(); },
     dispose() { disposed = true; ticket++; erase(); return owner.dispose(); },

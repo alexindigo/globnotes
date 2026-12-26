@@ -4,6 +4,7 @@ import { defineComponent, h, nextTick, ref } from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
 import DeclarativeSettingsPage from "../components/DeclarativeSettingsPage.vue";
 import { createSettingsPageState } from "../settingsPageState.js";
+import { KEPT, PROCEED } from "../settingsDeparture.js";
 
 let controller, wrapper;
 afterEach(() => { wrapper?.unmount(); controller?.dispose(); wrapper = controller = null; });
@@ -111,9 +112,9 @@ describe("native settings drafts", () => {
     expect(read).toHaveBeenCalledTimes(2);expect(commit).toHaveBeenCalledOnce();
     expect(controller.snapshot(page.id).drafts.message).toBe("retained D1");
     expect(controller.snapshot(page.id).canRetry).toBe(false);
-    expect(await controller.resolveDeparture([page.id],"close")).toBe(false);
+    expect(await controller.resolveDeparture([page.id],"close")).toEqual(KEPT);
     expect(controller.snapshot(page.id).drafts.message).toBe("retained D1");
-    expect(await controller.resolveDeparture([page.id],"close","discard")).toBe(true);
+    expect(await controller.resolveDeparture([page.id],"close","discard")).toEqual(PROCEED);
     await controller.load(page.id);
     expect(controller.snapshot(page.id).values).toEqual({d3:"D3 authoritative"});
     expect(controller.snapshot(page.id).drafts).toEqual({});expect(commit).toHaveBeenCalledOnce();
@@ -147,7 +148,7 @@ describe("native settings drafts", () => {
       await refreshing; await flushPromises();
       expect(field.element.value).toBe("#99b3cc");
       expect(controller.snapshot(page.id).drafts.color).toBe("#99b3cc");
-      expect(await controller.resolveDeparture([page.id], "closing during color selection")).toBe(false);
+      expect(await controller.resolveDeparture([page.id], "closing during color selection")).toEqual(KEPT);
       expect(confirm).toHaveBeenCalledOnce();
       expect(commit).not.toHaveBeenCalled();
       await field.trigger("change"); await controller.settle(); await flushPromises();

@@ -17,6 +17,7 @@ const names = ["alpha", "beta"];
 const plugin = "native-vault-probe";
 const inventorySwitch = `[data-plugin-inventory-id="${plugin}"] [role="switch"]`;
 const setting = "#settings-field-message";
+const recovery = "[data-declarative-recovery]";
 const top = '[data-modal-top="true"]';
 const editor = ".content-column .cm-content[contenteditable=true]";
 const sidebarClose = 'button[title="Close sidebar"]';
@@ -212,12 +213,81 @@ async function setPluginMessage(session, url, value) {
 
 async function closeSettings(session) {
   await session.click('[aria-label="Close settings"]');
+  await settingsClosed(session);
+}
+
+async function settingsClosed(session) {
   await session.poll("!document.querySelector('#settings-modal-title')");
   const sidebarOpen = `!!document.querySelector(${JSON.stringify(sidebarClose)})?.getClientRects().length`;
   if (await session.evaluate(sidebarOpen)) {
     await session.click(sidebarClose);
     await session.poll(`!(${sidebarOpen})`);
   }
+}
+
+// Close is pressed while the reply to "Check current status" is held: it waits
+// for that check and then closes by itself.
+async function closeDuringCheck(session, url) {
+  const check = await armReply(session, "GET", url);
+  try {
+    await session.button("Check current status", top);
+    assertEquals((await check.held()).responseStatusCode, 200);
+    assertEquals(await session.poll(`[...document.querySelectorAll(${JSON.stringify(`${recovery} button`)})]
+      .map(button => [button.textContent.trim(), button.disabled])`), [["Checking...", true]]);
+    await session.click('[aria-label="Close settings"]');
+    assertEquals(await session.evaluate(`document.querySelector(${JSON.stringify(`${top} h2`)}).textContent`), "Settings");
+    await check.release();
+    await settingsClosed(session);
+  } finally {
+    await check.close();
+  }
+}
+
+// No reply reaches the browser: Close says so and names the page. "Close
+// anyway" sends nothing and the page still says so when it is opened again;
+// "Check again" closes Settings once the server can be reached.
+async function closeWhileUnreachable(session, url) {
+  await settings(session, "alpha held setting");
+  const lost = [];
+  let error;
+  const stop = session.page.onEvent(({ method, params }) => {
+    if (method !== "Fetch.requestPaused") return;
+    lost.push(params.request.method);
+    session.send("Fetch.failRequest", { requestId: params.requestId, errorReason: "ConnectionClosed" }).catch(cause => { error ??= cause; });
+  });
+  try {
+    await session.send("Fetch.enable", { patterns: [{ urlPattern: url, requestStage: "Response" }] });
+    await fillNativeInput(session, setting, "alpha unreachable setting");
+    await session.key("Enter", { code: "Enter", windowsVirtualKeyCode: 13 });
+    await session.poll(`!!document.querySelector(${JSON.stringify(recovery)})`);
+    const notice = `(() => {
+      const dialog = document.querySelector(${JSON.stringify(top)});
+      return [dialog.querySelector("h2").textContent, dialog.textContent.includes("whether your change to Native vault probe was saved"),
+        [...dialog.querySelectorAll("button")].map(button => button.textContent.trim())];
+    })()`;
+    const expected = ["Settings can't close yet", true, ["Close anyway", "Stay here", "Check again"]];
+    const refused = async () => {
+      await session.click('[aria-label="Close settings"]');
+      await session.poll(`document.querySelector(${JSON.stringify(`${top} h2`)})?.textContent === ${JSON.stringify(expected[0])}`);
+      assertEquals(await session.evaluate(notice), expected);
+    };
+    await refused();
+    await session.button("Check again", top);
+    await waitUntil(() => lost.length === 2 ? done() : pending(lost), { label: "the check was sent and its reply lost" });
+    await session.poll(`[...document.querySelectorAll(${JSON.stringify(`${top} button`)})].some(button => button.textContent.trim() === "Check again" && !button.disabled)`);
+    assertEquals(await session.evaluate(notice), expected);
+    await session.button("Close anyway", top);
+    await settingsClosed(session);
+    await settings(session, "alpha unreachable setting");
+    assertEquals(await session.evaluate(`[...document.querySelectorAll(${JSON.stringify(`${recovery} button`)})].map(button => button.textContent.trim())`), ["Check current status"]);
+    await refused();
+    assertEquals([lost, error], [["PUT", "GET"], undefined]);
+  } finally {
+    stop();
+    await session.send("Fetch.disable");
+  }
+  await session.button("Check again", top);
+  await settingsClosed(session);
 }
 
 async function verifySettingsBytes(root, name, message) {
@@ -378,20 +448,18 @@ async function uncertainHistory(session, url, root, result) {
     assertEquals(await session.evaluate(`[
       location.pathname, document.querySelector(${JSON.stringify(setting)}).value
     ]`), [prefix + path("alpha"), "alpha held setting"]);
-    await session.button("Check current status", top);
-    await session.poll(`document.querySelector(${JSON.stringify(setting)})?.value === "alpha held setting" &&
-      !document.querySelector("[data-recovery]") &&
-      !document.querySelector(${JSON.stringify(top)})?.textContent.includes("Check current status")`);
-    await closeSettings(session);
   } finally {
     await response.close();
   }
+  await closeDuringCheck(session, settingUrl);
+  await closeWhileUnreachable(session, settingUrl);
+  await verifySettingsBytes(root, "alpha", "alpha unreachable setting");
   await session.evaluate("history.back()");
   await viewer(session, "beta", "betasavedcanary");
   await settings(session, "beta configuration");
   await closeSettings(session);
   await verifySettingsBytes(root, "beta", "beta configuration");
-  result.outcomes.push("held note acknowledgement settles before Back; uncertain settings require original-vault read-back before departure");
+  result.outcomes.push("held note acknowledgement settles before Back; uncertain settings require original-vault read-back before departure, which Close waits for or asks for");
 }
 
 async function lateRead(session, url, result) {

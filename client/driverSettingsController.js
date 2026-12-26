@@ -6,10 +6,12 @@ import { acquireVaultChanges } from "./vaultChanges.js";
 import { validateSettingsInput } from "./settingsPageState.js";
 import { visibleSettingsFields } from "./declarativeSettings.js";
 import { createUnloadConfirmation } from "./unloadGuard.js";
+import { blocked, KEPT, PROCEED } from "./settingsDeparture.js";
 import { driverStates as statuses, driverReasons as reasons, driverReason } from "./driverPresentation.js";
 
 const copy = value => JSON.parse(JSON.stringify(value));
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const syncPage = Object.freeze({ id: "core:sync", label: "Sync" });
 const conditionNotice = "This storage cannot check versions while writing; a change made there at the same moment can be overwritten.";
 
 /** One Sync workflow owns drafts, retained wires and write-only inputs. No secret
@@ -24,7 +26,7 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
   const inputs = reactive(new Map()), inputVersions = new Map();
   let disposed = false, active = false, generation = 0, readTicket = 0, flight = null, dirty = false;
   const operation = shallowRef(null);
-  let wire = null, releases = [], failureVersion = 0, identity = getSession();
+  let wire = null, checking = null, releases = [], failureVersion = 0, identity = getSession();
   const inputId = (id, key) => `${id}:${key}`;
   const hasDraft = record => Object.keys(record.drafts).length > 0;
   const hasInputs = () => [...inputs.values()].some(Boolean);
@@ -221,8 +223,12 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
       return !disposed && own === generation && identity === getSession() && !data.stale && data.loaded;
     } catch { return false; }
   }
-  async function review() {
-    if (disposed || data.busy || data.reviewing) return false;
+  function review() {
+    if (disposed || data.busy || data.reviewing) return Promise.resolve(false);
+    const check = reviewCurrent().finally(() => { if (checking === check) checking = null; });
+    return checking = check;
+  }
+  async function reviewCurrent() {
     const target = operation.value, own = generation;
     data.reviewing = true; updateUnload();
     try {
@@ -287,29 +293,37 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
     data.adding = false; data.label = ""; updateUnload(); return true;
   }
   function discard(id) {
-    if (data.busy || data.reviewing || data.unknown || data.needsReview) return false;
+    // A refused write is known not to be saved, so leaving may drop it whole.
+    if (data.busy || data.reviewing || data.unknown || id && data.needsReview) return false;
     if (id) { const record = data.records.get(id); if (record) { record.drafts = {}; record.errors = {}; record.changed = false; record.draftDeclaration = null; } for (const key of inputs.keys()) if (key.startsWith(`${id}:`)) inputs.delete(key); }
-    else { for (const key of data.records.keys()) discard(key); inputs.clear(); operation.value = null; data.adding = false; data.label = ""; }
+    else { data.needsReview = false; for (const key of data.records.keys()) discard(key); inputs.clear(); operation.value = null; data.message = ""; data.adding = false; data.label = ""; }
     updateUnload(); return true;
   }
   async function settle() {
     const failures = failureVersion;
+    await checking;
     if (wire) { try { await observe(wire.catch(() => null)); } catch { return false; } }
     return !disposed && failures === failureVersion && !data.busy && !data.reviewing && !data.unknown && !data.needsReview;
   }
   const departurePages = () => [{ page:{ label:"Sync" }, canSave:!operation.value && !hasInputs() && !data.adding && [...data.records.values()].every(record => !hasDraft(record) || snapshotRecord(record).canSave) }];
   async function resolveDeparture(reason, choice) {
-    if (!await settle()) return false;
-    if (!hasWork()) return true;
+    const session = getSession();
+    const unsettled = () => data.busy || data.reviewing ? blocked("busy", syncPage) : data.unknown ? blocked("unconfirmed", syncPage) : null;
+    const saveRefused = () => unsettled() ?? (session === getSession() ? blocked("failed", syncPage) : blocked("changed", syncPage, { edits:"kept" }));
+    await settle();
+    const waiting = unsettled();
+    if (waiting) return waiting;
+    if (!hasWork()) return PROCEED;
     const pages = departurePages(), selected = choice ?? await confirm({ reason, pages, canSave:pages[0].canSave });
-    if (selected === "discard") return discard();
-    if (selected === "save" && pages[0].canSave) {
-      for (const [id, record] of data.records) if (hasDraft(record)) {
-        if (!await save(id) || !await settle() || !await refreshSnapshot()) return false;
-      }
-      return !hasWork();
+    if (selected === "discard") return discard() ? PROCEED : saveRefused();
+    if (selected !== "save") return KEPT;
+    if (!pages[0].canSave) return saveRefused();
+    for (const [id, record] of data.records) if (hasDraft(record)) {
+      if (!await save(id) || !await settle()) return saveRefused();
+      // Only another draft needs the fresh snapshot; the last one is saved.
+      if (!await refreshSnapshot() && hasWork()) return saveRefused();
     }
-    return false;
+    return hasWork() ? saveRefused() : PROCEED;
   }
   function dispose() {
     disposed = true; active = false; generation++; readTicket++;

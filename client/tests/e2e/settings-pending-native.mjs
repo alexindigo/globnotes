@@ -60,6 +60,9 @@ export async function exerciseSettingsPending({ session, server, directory, head
    assert(await session.evaluate(retryUnavailable), "Observation deadline freed the unresolved write for retry");
   await session.button("Appearance");
   await pollGate(() => Date.now() - gate.response.at > 11000);
+  // The wait for the held write ends in a notice, never in leaving the page.
+  await session.poll("document.querySelector('[data-modal-top=true]')?.textContent.includes('is still being saved or checked.')");
+  await session.button("Stay here", '[data-modal-top="true"]');
    assert(await session.evaluate("!!document.querySelector('#settings-modal-title') && document.querySelector('#settings-field-limit')?.value==='' && !document.querySelector('[data-appearance-settings]') && !document.querySelector('[data-modal-top=true]')?.textContent.includes('Unsaved changes')"), "Unresolved wire allowed departure/discard or erased newer invalid input");
   assert(gate.writes.length === 1, "Pending write was repeated before its outcome");
   const lateResponse = gate.response;

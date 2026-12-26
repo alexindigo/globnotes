@@ -203,10 +203,15 @@ try {
   const token = await current.session.evaluate("sessionStorage.getItem('globnotes:session:root')"), gate = gateResponse("PUT", "/_/api/plugin-host/review/enabled");
   await current.session.click(enabledSwitch); await until(() => gate.response, "Inventory PUT not reached");
   assert(gate.response.status === 200 && !(await catalog(current.session)).plugins.find(plugin => plugin.id === "review").enabled, "Held inventory PUT did not persist upstream");
-  await current.session.click('[aria-label="Close settings"]');
+  // Every way out waits for the held write and then says why it can't happen.
+  async function refused(title) {
+    await current.session.poll(`document.querySelector('[data-modal-top=true] h2')?.textContent===${JSON.stringify(title)} && document.querySelector('[data-modal-top=true]').textContent.includes('Your change to Plugins is still being saved or checked.')`);
+    await current.session.button("Stay here", '[data-modal-top=true]');
+  }
+  await current.session.click('[aria-label="Close settings"]'); await refused("Settings can't close yet");
   await current.session.poll("document.querySelector('[data-inventory-recovery]')?.textContent.includes('unknown')");
-  await current.session.button("Access", '[aria-label="Settings pages"]'); await delay(5200);
-  await current.session.button("Account", '[aria-label="Settings pages"]'); await delay(5200);
+  await current.session.button("Access", '[aria-label="Settings pages"]'); await refused("This page can't be left yet");
+  await current.session.button("Account", '[aria-label="Settings pages"]'); await refused("This page can't be left yet");
   assert(await current.session.evaluate(`!!document.querySelector('[data-plugin-inventory]') && !document.querySelector('#identity-setup-title') && sessionStorage.getItem('globnotes:session:root')===${JSON.stringify(token)}`), "Unresolved policy admitted a page/session handoff");
   await capture("inventory-unknown-retained"); await release(gate);
   await settleSettingsInventory(current.session, `document.querySelector('${enabledSwitch}')?.getAttribute('aria-checked')==='false'`);

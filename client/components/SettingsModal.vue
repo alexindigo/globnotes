@@ -124,6 +124,24 @@
     @reject="decideDeparture('discard')"
     @cancel="decideDeparture('cancel')"
   />
+  <!-- Stays open while its check runs; the session decides when it goes. -->
+  <ConfirmModal
+    button-size="settings"
+    :model-value="!!departureNotice"
+    action-layout="grouped"
+    :title="departureNotice?.title"
+    :message="departureNotice?.message"
+    :confirm-button-text="departureNotice?.actionLabel"
+    :confirm-disabled="!departureNotice?.action || departureNotice.checking"
+    :hide-unavailable="!departureNotice?.action"
+    cancel-button-text="Stay here"
+    :reject-button-text="departureNotice?.leaveLabel"
+    :reject-disabled="departureNotice?.checking"
+    @update:model-value="() => {}"
+    @confirm="session.actOnDepartureNotice"
+    @reject="session.leaveAnyway"
+    @cancel="session.stayOnPage"
+  />
 </template>
 
 <script setup>
@@ -179,7 +197,7 @@ const { core, permissions, pageState, inventory, drivers,
 } = session;
 const { brandingSnapshot, keybindingSnapshot, appearanceSnapshot, driverSnapshot, attentionItems, versionLabel, currentPageId,
   riskVisible, riskTitle, riskMessage, riskConfirmText, riskConfirmStyle, pathChoice, pathEntries, pathChoiceError, pathLoading, pathCrumbs,
-  departureVisible, departureMessage, departureCanSave, departureConfirmText,
+  departureVisible, departureMessage, departureCanSave, departureConfirmText, departureNotice,
     groupedPages, currentSnapshot, currentPage, currentPageStatus,
    pluginRows, autoEnableView, pluginPageHeader,
 } = toRefs(session.state);

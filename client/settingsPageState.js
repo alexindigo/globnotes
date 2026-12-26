@@ -4,6 +4,7 @@ import { settingsFieldGroups } from "./declarativeSettings.js";
 import { pinExplanation } from "./configurationProvenance.js";
 import { createOperationOwner } from "./operationOwner.js";
 import { bindContext, createSessionContext, retiredContext } from "./sessionContext.js";
+import { blocked, departurePage, KEPT, PROCEED } from "./settingsDeparture.js";
 
 const copy = value => JSON.parse(JSON.stringify(value));
 export function validateSettingsInput(field, raw) {
@@ -50,6 +51,11 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
   const requests = new Map();
   const wires = reactive(new Map());
   const reopen = new Set();
+  const retainedKey = (owner, id) => JSON.stringify([owner, id]);
+  const retainedFor = id => scope ? retained.get(retainedKey(scope, id)) : undefined;
+  // The user left this page with a write still unconfirmed. It waits here,
+  // for this account and vault, until the page is opened again.
+  const left = record => !!record.left && !!record.uncertain;
   const lifetime = createSessionContext({ key: getSession });
   let session = getSession(), scope = getRecoveryScope?.(), guest = isGuest();
   function synchronize() {
@@ -72,8 +78,8 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
     scope = authorized;
     guest = nextGuest;
     if (guest && next !== null) for (const draft of retained.values()) draft.fellBack = true;
-    if (!guest) for (const [id, draft] of retained) {
-      if (!scope || draft.scope !== scope) retained.delete(id);
+    if (!guest) for (const [key, draft] of retained) {
+      if ((!scope || draft.scope !== scope) && !draft.left) retained.delete(key);
     }
   }
   const stopSession = watch(() => [getSession(), getRecoveryScope?.(), isGuest()], synchronize, { flush: "sync" });
@@ -81,6 +87,8 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
   const currentRecords = () => { synchronize(); return [...records.values()]; };
   const loads = reactive(new Map());
   const reviews = reactive(new Map());
+  // A whole check: the read-back and the write it may admit.
+  const checks = new Map();
   const capture = () => {
     synchronize();
     const local = lifetime.capture(), application = captureSession?.();
@@ -122,7 +130,7 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
     if (!record) {
       const page = registry.find(id);
       if (!page) throw new Error(`Unavailable settings page: ${id}`);
-      record = reactive({ id, key, page, session: getSession(), recoveryScope: scope, credentialCurrent: captureCredential?.(), available: page.available !== false, values: {}, revision: 0, sourceKey: undefined, fields: {}, drafts: {}, versions: {}, errors: {}, status: "unloaded", loaded: false, generation: 0, message: "", uncertain: null, writeFailed: false, changedDescriptor: null });
+      record = reactive({ id, key, page, session: getSession(), recoveryScope: scope, credentialCurrent: captureCredential?.(), available: page.available !== false, values: {}, revision: 0, sourceKey: undefined, fields: {}, drafts: {}, versions: {}, errors: {}, status: "unloaded", loaded: false, generation: 0, message: "", uncertain: null, left: false, writeFailed: false, changedDescriptor: null });
       records.set(key, record);
     }
     return record;
@@ -145,8 +153,8 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
     const current=registry.find(id);
     // Draft schemas are retained; current runtime status is not schema state.
     const blocking=current ? current.blocking : record.page.blocking && {...record.page.blocking,active:false};
-    const recovery = !record.loaded && record.available && !guest && scope ? retained.get(id) : null;
-    const revalidating = recovery && recovery.scope === scope && !recovery.fellBack && recovery.credentialCurrent?.() &&
+    const recovery = !record.loaded && record.available && !guest ? retainedFor(id) : null;
+    const revalidating = recovery && !recovery.fellBack && recovery.credentialCurrent?.() &&
       current && current.available !== false && JSON.stringify(current.descriptor) === JSON.stringify(recovery.page.descriptor)
       ? recovery.values : {};
     const fieldViews = Object.fromEntries((record.page.descriptor?.fields ?? []).map(field => {
@@ -163,7 +171,7 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
     }));
     return { ...record, recoverySave: record.recovered && dirty(record), fieldViews, fieldGroups:settingsFieldGroups(record.page.descriptor ?? {}, values), retainedText:JSON.stringify(record.drafts, null, 2),
       blockingText:blocking?.actions?.length ? `${blocking.active===false ? 'Can block when on' : 'Can block'}: ${blocking.actions.join(', ')}. Errors or timeouts also cancel the action.` : '',
-      recovery:{visible:record.status==='conflict'||record.status==='error'||!record.available||!!record.changedDescriptor,label:record.uncertain?'Check current status':'Retry'},
+      recovery:{visible:record.status==='conflict'||record.status==='error'||!record.available||!!record.changedDescriptor,checking:reviews.has(record.key),label:reviews.has(record.key)?'Checking...':record.uncertain?'Check current status':'Retry'},
       canRetry:writable && retryAdmissible(record),
       values, committed: record.values, dirty: dirty(record), pending: requests.has(record.key) || pendingWrite(record) || loads.has(record.key) || reviews.has(record.key), canSave: writable && record.available && record.loaded && !blockingLoad(record) && !reviews.has(record.key) && !record.changedDescriptor && record.status !== "conflict" && !Object.keys(record.errors).length && !hasPinnedDraft(record) };
   }
@@ -207,18 +215,17 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
     return snapshot(id);
   }
   function preserve(record, values, failure, older = false) {
-    const previous = retained.get(record.id);
-    const existing = previous?.scope === record.recoveryScope ? previous : null;
-    retained.set(record.id, { scope: record.recoveryScope, page: record.page, credentialCurrent: record.credentialCurrent, session: record.session,
+    const key = retainedKey(record.recoveryScope, record.id), existing = retained.get(key);
+    retained.set(key, { scope: record.recoveryScope, left: left(record), page: record.page, credentialCurrent: record.credentialCurrent, session: record.session,
       fellBack: existing?.fellBack, baseline: older && existing?.baseline ? existing.baseline : {
         revision: record.revision, sourceKey: record.sourceKey, values: copy(record.values), conflict: record.status === "conflict",
       },
       values: older ? { ...values, ...existing?.values } : { ...existing?.values, ...values }, failure: failure ?? existing?.failure });
   }
   function restore(record) {
-    const recovery = retained.get(record.id);
-    if (!scope || recovery?.scope !== scope || !record.loaded || !canRead(record.page)) return;
-    retained.delete(record.id);
+    const recovery = retainedFor(record.id);
+    if (!recovery || !record.loaded || !canRead(record.page)) return;
+    retained.delete(retainedKey(scope, record.id));
     const { baseline } = recovery;
     const sameCredential = !recovery.fellBack && (recovery.credentialCurrent?.() ?? record.session === recovery.session);
     const changed = baseline.conflict || baseline.revision !== record.revision ||
@@ -248,6 +255,7 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
       const versions = Object.fromEntries(Object.keys(submitted.versions).filter(key =>
         Object.hasOwn(record.drafts, key) && record.drafts[key] === submitted.raw[key]).map(key => [key, record.versions[key]]));
       record.uncertain = { ...submitted, versions };
+      record.left = recovery.left;
     }
   }
   async function load(id) {
@@ -336,7 +344,7 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
       if (!result || !current()) return false;
       return commit(id, key); // serial admission; an acknowledged edit is deduplicated below
     }
-    if (pendingWrite(record) || blockingLoad(record) || reviews.has(scope)) return false;
+    if (pendingWrite(record) || blockingLoad(record)) return false;
     if (!dirty(record)) return true;
     if (!record.loaded || !record.available || record.changedDescriptor || record.uncertain || record.status === "conflict") return false;
     if (key ? record.errors[key] || record.fields[key]?.readonly : Object.keys(record.errors).length || hasPinnedDraft(record)) return false;
@@ -392,9 +400,15 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
       !(loads.has(key) && record.uncertain) && record.available &&
       !!(record.uncertain || (!record.changedDescriptor && record.status !== "conflict"));
   }
-  async function retry(id) {
-    if (lifetime.disposed) return false;
-    const record = ensure(id);
+  function retry(id) {
+    if (lifetime.disposed) return Promise.resolve(false);
+    const record = ensure(id), { key } = record;
+    if (checks.has(key)) return checks.get(key);
+    const check = checkAndRetry(id, record).finally(() => { checks.delete(key); });
+    checks.set(key, check);
+    return check;
+  }
+  async function checkAndRetry(id, record) {
     const { key } = record;
     if (!retryAdmissible(record)) return false;
     if (!record.loaded && !record.uncertain) return (await load(id)).loaded;
@@ -440,26 +454,43 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
     return commit(id);
   }
   async function resolveDeparture(ids, reason, confirmedDecision) {
-    const current = capture(), selected = ids.map(id => records.get(recordKey(id))).filter(Boolean);
-    for (const { key } of selected) if (requests.has(key)) await requests.get(key);
-    for (const { key } of selected) {
+    const current = capture(), selected = ids.map(id => records.get(recordKey(id))).filter(record => record && !left(record));
+    const unresolved = record => dirty(record) || !!record.uncertain;
+    // The record a new context replaced still names what the user was editing.
+    function contextChanged() {
+      const record = selected.find(unresolved);
+      if (!record) return PROCEED;
+      const now = records.get(recordKey(record.id));
+      const kept = !!retainedFor(record.id) || now && unresolved(now);
+      return blocked("changed", departurePage(record.page), { edits: kept ? "kept" : "lost" });
+    }
+    function saveRefused(record) {
+      if (!current()) return contextChanged();
+      return blocked(record.uncertain ? "unconfirmed" : pendingWrite(record) ? "busy" : "failed", departurePage(record.page));
+    }
+    for (const { key } of selected) { await checks.get(key); await requests.get(key); }
+    for (const { key, page } of selected) {
       if (wires.has(key)) {
         try { await bounded(() => wires.get(key).original.catch(() => null)); } catch { /* Observation is not cancellation. */ }
-        if (wires.has(key)) return false;
+        if (wires.has(key)) return blocked("busy", departurePage(page));
       }
     }
-    if (!current() || selected.some(record => record.uncertain)) return false;
+    if (!current()) return contextChanged();
+    const uncertain = selected.find(record => record.uncertain);
+    if (uncertain) return blocked("unconfirmed", departurePage(uncertain.page));
     const changed = selected.filter(dirty);
-    if (!changed.length) return true;
+    if (!changed.length) return PROCEED;
     // A session participant may supply the decision already collected by
     // its own confirmation. This is explicit permission, never force-discard.
     const decision = confirmedDecision ?? await confirm({ reason, pages: changed.map(({ id }) => snapshot(id)), canSave: changed.every(({ id }) => snapshot(id).canSave) });
-    if (!current()) return false;
-    if (decision === "save" || decision === "retry") {
-      for (const { id } of changed) if (!current() || !await retry(id)) return false;
-      return current() && changed.every(record => !dirty(record));
+    // Even "Keep editing" must say so when a new context took the edits away.
+    if (!current()) return contextChanged();
+    if (!["save", "retry", "discard"].includes(decision)) return KEPT;
+    if (decision !== "discard") {
+      for (const record of changed) if (!await retry(record.id) || !current()) return saveRefused(record);
+      const left = changed.find(dirty);
+      return left ? saveRefused(left) : PROCEED;
     }
-    if (decision !== "discard") return false;
     for (const record of changed) {
       record.drafts = {};
       record.errors = {};
@@ -470,7 +501,7 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
       if (!record.uncertain) { record.status = "unloaded"; record.writeFailed = false; }
       adoptDescriptor(record);
     }
-    return true;
+    return PROCEED;
   }
   function reconcile() {
     for (const record of currentRecords()) {
@@ -487,17 +518,25 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
     }
   }
   async function settle() {
-    const selected = currentRecords(), originals = [...wires.values()];
+    const selected = currentRecords();
+    await Promise.all(checks.values());
+    const originals = [...wires.values()];
     await Promise.all(requests.values());
     await Promise.all(originals.map(async ({ original }) => {
       try { await bounded(() => original.catch(() => null)); } catch { /* Observation is not cancellation. */ }
     }));
-    return !wires.size && [...selected, ...originals.map(({ record }) => record), ...currentRecords()].every(record => !record.uncertain);
+    return !wires.size && [...selected, ...originals.map(({ record }) => record), ...currentRecords()].every(record => !record.uncertain || record.left);
   }
-  return { snapshot, edit, commit, load, retry, resolveDeparture, reconcile,
+  /** Leave an unconfirmed page as it is. Sends nothing and claims nothing. */
+  function leaveUnconfirmed(id) { const record = records.get(recordKey(id)); if (record?.uncertain) record.left = true; }
+  function open(id) {
+    // Before a new session has read the page, its state is still in retention.
+    for (const entry of [records.get(recordKey(id)), retainedFor(id)]) if (entry) entry.left = false;
+  }
+  return { snapshot, edit, commit, load, retry, resolveDeparture, reconcile, leaveUnconfirmed, open,
     settle,
     pageIds: () => currentRecords().map(record => record.id),
-    hasWork: () => wires.size > 0 || currentRecords().some(record => dirty(record) || record.status === "saving" || record.uncertain),
+    hasWork: () => wires.size > 0 || currentRecords().some(record => !left(record) && (dirty(record) || record.status === "saving" || record.uncertain)),
     recoveryPages: () => currentRecords().filter(record => !record.available && dirty(record)).map(record => record.page),
     dispose() { lifetime.dispose(); stopSession(); retained.clear(); records.clear(); return operations.dispose(); },
   };

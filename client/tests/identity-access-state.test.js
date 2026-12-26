@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createIdentityAccessSettingsState } from "../identityAccessSettingsState.js";
 import { registerSessionParticipant, resolveParticipants } from "../sessionActions.js";
+import { blocked, KEPT, PROCEED } from "../settingsDeparture.js";
 
 const active = [], replies = [];
 function heldResponse() { const held = Promise.withResolvers(); replies.push(held); return held; }
@@ -137,7 +138,7 @@ it.each(["ordinary", "self-demotion"])("a synchronous preflight failure leaves t
   c.setLevel(id, "view");
   expect(await c.requestCommit()).toBe(false);
   expect([c.state.pending, c.state.canSave, c.state.grants[id], f.write.mock.calls]).toEqual([false, true, "view", []]);
-  expect(await c.resolveDeparture("close")).toBe(false);
+  expect(await c.resolveDeparture("close")).toEqual(KEPT);
   expect(await c.requestCommit()).toBe(true);
   if (kind === "self-demotion") expect(await c.confirmChange()).toBe(true);
   expect(beforeCommit.mock.calls).toEqual([[], []]); expect(f.write).toHaveBeenCalledOnce();
@@ -247,7 +248,7 @@ it("observation timeout does not admit any Access intent ahead of the original P
     await controller.requestCommit(), await controller.load({ retain: true }), await controller.openDialog("existing")];
   expect({ canReview, canSave, mutable, inFlight, unknown, intents }).toEqual({
     canReview: false, canSave: false, mutable: false, inFlight: true, unknown: true,
-    intents: [false, false, false, false, null, false],
+    intents: [false, false, blocked("busy", { id: "core:access", label: "Access" }), false, null, false],
   });
   expect([readStatus.mock.calls, completed.mock.calls]).toEqual([[], []]);
   held.reject(Error("original PUT response lost"));
@@ -312,7 +313,7 @@ it("a late POST response cannot unlock or change a newer creation", async () => 
 });
 it("an already-resolved departure saves without recursively asking the departure owner", async () => {
   const beforeCommit = vi.fn(async () => false), f = await fixture({ beforeCommit }); f.controller.setLevel("sam", "view");
-  expect(await f.controller.resolveDeparture("leaving", "save")).toBe(true); expect(beforeCommit).not.toHaveBeenCalled(); expect(f.write).toHaveBeenCalledOnce();
+  expect(await f.controller.resolveDeparture("leaving", "save")).toEqual(PROCEED); expect(beforeCommit).not.toHaveBeenCalled(); expect(f.write).toHaveBeenCalledOnce();
 });
 it("explicit discard of a retired Access owner succeeds without reading the replacement scope", async () => {
   let scope = "alice"; const f = await fixture({ sessionKey: () => scope }); f.controller.setLevel("sam", "view"); scope = "bob";

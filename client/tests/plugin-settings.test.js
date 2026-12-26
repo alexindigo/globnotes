@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSettingsPageState, validateSettingsInput } from "../settingsPageState.js";
+import { blocked, KEPT, PROCEED } from "../settingsDeparture.js";
 
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 let controller;
@@ -21,7 +22,7 @@ describe("retained page-owned settings consumers", () => {
     try {
       controller.edit("plugin:a:p", "message", "explicit departure save");
       expect(controller.snapshot("plugin:a:p").canSave).toBe(true);
-      expect(await controller.resolveDeparture(["plugin:a:p"], "close", "save")).toBe(true);
+      expect(await controller.resolveDeparture(["plugin:a:p"], "close", "save")).toEqual(PROCEED);
       expect(registry.commit).toHaveBeenCalledTimes(1);
       reading.resolve({ revision: 0, values: { message: "old", limit: 5 } }); await refreshing;
       expect(controller.snapshot("plugin:a:p").committed.message).toBe("explicit departure save");
@@ -82,9 +83,9 @@ describe("retained page-owned settings consumers", () => {
     expect(controller.snapshot("plugin:a:p").canSave).toBe(false);
     pages.set("a", { ...old, descriptor: { fields: [{ key: "new", type: "text", default: "new" }] } }); controller.reconcile();
     expect(controller.snapshot("plugin:a:p").changedDescriptor).not.toBeNull();
-    expect(await controller.resolveDeparture(["plugin:a:p"], "page change", "cancel")).toBe(false);
+    expect(await controller.resolveDeparture(["plugin:a:p"], "page change", "cancel")).toEqual(KEPT);
     expect(controller.snapshot("plugin:a:p").drafts.message).toBe("retained");
-    expect(await controller.resolveDeparture(["plugin:a:p"], "page change", "discard")).toBe(true);
+    expect(await controller.resolveDeparture(["plugin:a:p"], "page change", "discard")).toEqual(PROCEED);
     expect(controller.snapshot("plugin:a:p").page.descriptor.fields[0].key).toBe("new");
   });
   it("observation timeout retains the unresolved wire and blocks discard and duplicate retry", async () => {
@@ -95,7 +96,7 @@ describe("retained page-owned settings consumers", () => {
     try {
       expect(controller.snapshot("plugin:a:p").pending).toBe(true);
       const departure = controller.resolveDeparture(["plugin:a:p"], "logout"); await vi.advanceTimersByTimeAsync(5001);
-      expect(await departure).toBe(false); expect(confirm).not.toHaveBeenCalled();
+      expect(await departure).toEqual(blocked("busy", { id: "plugin:a:p", label: "A" })); expect(confirm).not.toHaveBeenCalled();
       expect(await controller.retry("plugin:a:p")).toBe(false); expect(registry.commit).toHaveBeenCalledTimes(1);
       controller.edit("plugin:a:p", "message", "newer D");
       wire.resolve({ revision: 1, values: { message: "captured A", limit: 5 } }); await controller.settle();
@@ -175,7 +176,7 @@ describe("review repairs: R18 descriptor adoption after owned work", () => {
     expect(registry.read).toHaveBeenCalledTimes(1);
     pages.set("a", { ...latest, descriptor: { fields: [{ key: "d3", type: "text", default: "new" }] } }); controller.reconcile();
     registry.read.mockResolvedValue({ revision: 7, values: { d3: "resolved" } });
-    expect(await controller.resolveDeparture(["plugin:a:p"], "page", "discard")).toBe(true); await controller.load("plugin:a:p");
+    expect(await controller.resolveDeparture(["plugin:a:p"], "page", "discard")).toEqual(PROCEED); await controller.load("plugin:a:p");
     expect(controller.snapshot("plugin:a:p").page.descriptor.fields[0].key).toBe("d3");
     expect(controller.snapshot("plugin:a:p").committed).toEqual({ d3: "resolved" });
   });
@@ -184,14 +185,14 @@ describe("review repairs: R18 descriptor adoption after owned work", () => {
     registry.commit.mockRejectedValue(Error("original response lost"));
     controller.edit("plugin:a:p", "message", "original retained intent"); expect(await controller.commit("plugin:a:p")).toBe(false); await controller.settle();
     replace(pages, "d2"); replace(pages, "d3"); registry.read.mockResolvedValue({ revision: 1, values: { d3: "current authoritative" } });
-    expect(await controller.resolveDeparture(["plugin:a:p"], "close", "discard")).toBe(false);
+    expect(await controller.resolveDeparture(["plugin:a:p"], "close", "discard")).toEqual(blocked("unconfirmed", { id: "plugin:a:p", label: "A" }));
     expect(controller.snapshot("plugin:a:p").drafts.message).toBe("original retained intent");
     expect(await controller.retry("plugin:a:p")).toBe(false); await controller.settle();
     expect(registry.read).toHaveBeenCalledTimes(2); expect(registry.commit).toHaveBeenCalledTimes(1);
     expect(controller.snapshot("plugin:a:p").status).toBe("conflict"); expect(controller.snapshot("plugin:a:p").uncertain).toBeNull();
     expect(controller.snapshot("plugin:a:p").drafts.message).toBe("original retained intent");
     expect(controller.snapshot("plugin:a:p").page.descriptor.fields[0].key).toBe("message");
-    expect(await controller.resolveDeparture(["plugin:a:p"], "close", "discard")).toBe(true); await controller.load("plugin:a:p");
+    expect(await controller.resolveDeparture(["plugin:a:p"], "close", "discard")).toEqual(PROCEED); await controller.load("plugin:a:p");
     expect(controller.snapshot("plugin:a:p").page.descriptor.fields[0].key).toBe("d3");
     expect(controller.snapshot("plugin:a:p").committed).toEqual({ d3: "current authoritative" });
     expect(registry.commit).toHaveBeenCalledTimes(1);

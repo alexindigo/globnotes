@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { shallowRef, watch } from "vue";
 import { createAccountSettingsState } from "./accountSettingsState.js";
-import { createIdentityAccessSettingsState } from "./identityAccessSettingsState.js";
+import { accessPage, createIdentityAccessSettingsState } from "./identityAccessSettingsState.js";
+import { blocked, KEPT, PROCEED } from "./settingsDeparture.js";
 import { resolveParticipantSettlement } from "./sessionActions.js";
 import { getToastOptions } from "./helpers.js";
 import { createOwnershipScope } from "../shared/ownership.js";
@@ -41,6 +42,8 @@ function parseAuthorityRevision(revision) {
   const match = typeof revision === "string" && /^(0|[1-9]\d*):(0|[1-9]\d*)$/.exec(revision);
   return match ? { aclRevision: Number(match[1]), epoch: match[2] } : null;
 }
+
+const identityPages = Object.freeze({ account: Object.freeze({ id: "core:account", label: "Account" }), access: accessPage });
 
 /** Prepared Settings composition. No production session or route is installed.
  * Excluding the submitter from a departure decision must not end its custody. */
@@ -124,7 +127,15 @@ export function createIdentitySettingsControllers({ session, config = session.sn
   const departurePages = () => work().map(kind => ({ page: { label: kind === "account" ? "Your account" : "Access" },
     canSave: kind === "access" && active.value.access.state.canSave,
     uncertain: kind === "access" && (active.value.access.state.unknown || active.value.access.state.provisioningUnknown) }));
-  return Object.freeze({ sessionKey: session.key, captureSession: session.capture, captureCredential: session.captureCredential,
+  /** A sent write no decision may go around: still running, or unknown. */
+  function blocker() {
+    for (const kind of work()) {
+      const reason = active.value[kind].departureBlocker();
+      if (reason) return kind === "access" ? active.value.access.stopped(reason) : blocked(reason, identityPages[kind]);
+    }
+    return null;
+  }
+  return Object.freeze({ blocker, sessionKey: session.key, captureSession: session.capture, captureCredential: session.captureCredential,
     get account() { return active.value.account; }, get access() { return active.value.access; },
     retainedWork, work, hasWork: () => work().length > 0, departurePages,
     async settle() {
@@ -133,21 +144,29 @@ export function createIdentitySettingsControllers({ session, config = session.sn
       synchronize(); return true;
     },
     async resolveDeparture(reason, decision) {
+      for (const kind of work()) await active.value[kind][kind === "account" ? "waitForWrite" : "settle"]();
       const group = active.value, kinds = work();
-      if (!kinds.length) { synchronize(); return true; }
+      if (!kinds.length) { synchronize(); return PROCEED; }
+      const waiting = blocker();
+      if (waiting) return waiting;
       const pages = departurePages();
       const choice = decision ?? await confirmDeparture({ reason, pages, canSave: pages.every(page => page.canSave) });
-      if (disposed || active.value !== group) return false;
+      if (!["save", "discard"].includes(choice)) return KEPT;
+      if (disposed || active.value !== group) return blocked("changed", identityPages[kinds[0]]);
       if (choice === "save") {
-        if (kinds.includes("account")) return false;
+        if (kinds.includes("account")) return blocked("failed", identityPages.account);
         const saved = await group.access.resolveDeparture(reason, "save");
         synchronize(); return saved;
       }
-      if (choice !== "discard") return false;
       resolvingDeparture = true;
-      try { for (const kind of kinds) if (!await group[kind].discard()) return false; }
+      try { for (const kind of kinds) if (!await group[kind].discard()) return blocker() ?? blocked("busy", identityPages[kind]); }
       finally { resolvingDeparture = false; }
-      synchronize(false); return true;
+      synchronize(false); return PROCEED;
+    },
+    /** The Access page's own check of whatever outcome is still unknown. */
+    async check() {
+      const { access } = active.value;
+      return access.presentation.canCheckCreation ? await access.reviewCreation() : await access.review();
     },
     dispose() {
       if (closing) return closing;

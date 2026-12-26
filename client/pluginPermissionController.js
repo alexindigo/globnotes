@@ -74,7 +74,7 @@ function intentControls(view, intent) {
 export function createPluginPermissionController({ readView, writeView, readPending,
   decideRequest, changed = () => {}, timeout = 10000, clock = globalThis }) {
   const sessionKey = ref("initial"), eligible = ref(false), writable = ref(false), pendingRequests = ref([]);
-  const namespaces = new Map(), queues = new Map();
+  const namespaces = new Map(), queues = new Map(), reviews = new Map();
   let epoch = 0, pendingGeneration = 0, disposed = false;
   function namespace() {
     let value = namespaces.get(sessionKey.value);
@@ -85,7 +85,7 @@ export function createPluginPermissionController({ readView, writeView, readPend
     const records = namespace().records;
     if (!records.has(id)) records.set(id, { id, plugin: null, view: null, available: true,
       pending: 0, inFlight: 0, loadGeneration: 0, intentVersion: 0, draft: null, error: "", status: "unloaded",
-      needsReview: false, unknown: false, readBack: false });
+      needsReview: false, unknown: false, readBack: false, reviewing: false });
     return records.get(id);
   }
   function snapshot(id) {
@@ -240,8 +240,16 @@ export function createPluginPermissionController({ readView, writeView, readPend
     queues.set(queueKey, task);
     return task;
   }
-  async function review(id) {
-    const record = ensure(id); await load(id, { force: true });
+  function review(id) {
+    const record = ensure(id);
+    if (reviews.has(record)) return reviews.get(record);
+    record.reviewing = true;
+    const work = reviewCurrent(id, record).finally(() => { reviews.delete(record); record.reviewing = false; });
+    reviews.set(record, work);
+    return work;
+  }
+  async function reviewCurrent(id, record) {
+    await load(id, { force: true });
     if (record.pending || record.inFlight || !record.readBack || !record.draft || !record.available) return !record.draft;
     if (record.draft.intent.type === "decision" && !record.view.pendingRequests.some(request => request.id === record.draft.intent.requestId)) {
       record.needsReview = true; record.error = "That request is no longer pending. Your choices are retained for review; no decision was retried."; return false;
@@ -255,7 +263,7 @@ export function createPluginPermissionController({ readView, writeView, readPend
   }
   function discard(id) {
     const record = ensure(id);
-    if (record.pending || record.inFlight || (record.unknown && !record.readBack)) return false;
+    if (record.pending || record.inFlight) return false;
     record.draft = null; record.error = ""; record.needsReview = false; record.unknown = false; record.status = "idle";
     for (const [requestId, draft] of namespace().requestDrafts) if (draft.pluginId === id) namespace().requestDrafts.delete(requestId);
     return true;
@@ -279,7 +287,7 @@ export function createPluginPermissionController({ readView, writeView, readPend
   }
   async function settle() {
     const recordList = [...namespace().records.values()];
-    await Promise.all([...queues.values()]);
+    await Promise.all([...queues.values(), ...reviews.values()]);
     return recordList.every(record => !record.pending && !record.inFlight && !record.unknown);
   }
   return { snapshot, permissionView, load, reconcile, setSession, refreshPending, pendingRequests, requestChoices, editRequest,

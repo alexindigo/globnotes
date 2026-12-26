@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPluginInventoryController } from "../pluginInventoryController.js";
+import { blocked } from "../settingsDeparture.js";
 
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
@@ -47,7 +48,7 @@ describe("review repairs: R13 retained inventory operation ownership", () => {
     const saving = f.controller.setEnabled("p", true); await flush();
     const leaving = f.controller.resolveDeparture("Logout");
     await vi.advanceTimersByTimeAsync(101);
-    expect(await saving).toBe(false); expect(await leaving).toBe(false);
+    expect(await saving).toBe(false); expect(await leaving).toEqual(blocked("busy", { id: "core:plugins", label: "Plugins" }));
     expect(f.controller.snapshot()).toMatchObject({ unknown: true, inFlight: true, hasWork: true });
     expect(f.controller.discard()).toBe(false); expect(await f.controller.retry()).toBe(false);
     const committed = { ...initial(), policy: { revision: 1, signature: "late", effectiveAutoEnable: true } };

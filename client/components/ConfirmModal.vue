@@ -16,7 +16,7 @@
     <!-- Buttons -->
     <SettingsActions>
       <template v-if="rejectButtonText" #start>
-        <CustomButton :size="buttonSize" type="button" :label="rejectButtonText" :variant="buttonSize === 'settings' ? 'danger' : actionLayout === 'grouped' ? 'danger-text' : rejectButtonStyle" wrap-label @click="emitClose('reject')" />
+        <CustomButton :size="buttonSize" type="button" :label="rejectButtonText" :variant="buttonSize === 'settings' ? 'danger' : actionLayout === 'grouped' ? 'danger-text' : rejectButtonStyle" wrap-label :disabled="rejectDisabled" @click="emitClose('reject')" />
       </template>
       <template #end>
         <CustomButton :size="buttonSize" type="button" :label="cancelButtonText" :variant="actionLayout === 'grouped' ? 'secondary' : cancelButtonStyle" wrap-label @click="emitClose('cancel')" />
@@ -45,6 +45,7 @@ const props = defineProps({
   cancelButtonText: { type: String, default: "Cancel" },
   rejectButtonStyle: { type: String, default: "danger" },
   rejectButtonText: { type: String },
+  rejectDisabled: { type: Boolean, default: false },
 });
 const emit = defineEmits(["confirm", "reject", "cancel"]);
 const isVisible = defineModel({ type: Boolean });
