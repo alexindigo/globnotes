@@ -28,7 +28,7 @@ import { keymap as pmKeymap } from "prosemirror-keymap";
 import { TOPICS } from "../bus/topics.js";
 import { dispatchAction } from "./dispatcher.js";
 import { ACTIONS } from "./layers.js";
-import { isGlobalKey, platformKey, toCm6 } from "./keys.js";
+import { isGlobalKey, platformKey, toCm6, toProseMirror } from "./keys.js";
 import { effectiveBindings } from "./store.js";
 import { isActionAvailable } from "../modalState.js";
 import { sourceActionMap } from "../sourceEditorActions.js";
@@ -51,8 +51,7 @@ const stillBound = (action, key) =>
     bound.action === action && bound.key === key
   );
 
-/** Every editor-resolved key of the active layer, in CM6/PM notation. A key
- * that has no name there is left out. */
+/** Every key of the active layer that the editors have to know. */
 export function editorBoundKeys() {
   const keys = [];
   for (const [action, binding] of Object.entries(effectiveBindings())) {
@@ -61,8 +60,7 @@ export function editorBoundKeys() {
     const keyList = [platformKey(binding)];
     if (binding.alias) keyList.push(platformKey(binding.alias));
     for (const key of keyList) {
-      const name = toCm6(key);
-      if (name !== null) keys.push({ action, key, binding: meta.binding, name });
+      keys.push({ action, key, binding: meta.binding });
     }
   }
   return keys;
@@ -71,23 +69,21 @@ export function editorBoundKeys() {
 /** CM6 keymap extension for the active layer. */
 export function cm6LayerKeymap() {
   const bindings = [];
-  for (const { action, key, binding, name } of editorBoundKeys()) {
+  for (const { action, key, binding } of editorBoundKeys()) {
     // Escape is owned by the built-in handler below (collapse-first
     // ordering), so the data binding for exit-edit is not re-added.
     if (action === TOPICS.EDITOR_EXIT_EDIT) continue;
     if (binding === "editor") {
       if (!canDo(action, sourceActionMap)) continue;
-      bindings.push({
-        key: name,
-        run: () => {
-          if (!stillBound(action, key)) return false;
-          if (!isActionAvailable(action)) return true;
-          dispatchAction(action);
-          return true;
-        },
-      });
+      const run = () => {
+        if (!stillBound(action, key)) return false;
+        if (!isActionAvailable(action)) return true;
+        dispatchAction(action);
+        return true;
+      };
+      for (const name of toCm6(key)) bindings.push({ key: name, run });
     } else if (binding === "app" && isGlobalKey(key)) {
-      bindings.push({ key: name, run: () => true });
+      for (const name of toCm6(key)) bindings.push({ key: name, run: () => true });
     }
   }
   bindings.push({
@@ -112,20 +108,21 @@ export function cm6LayerKeymap() {
  * to prosePluginsCtx so it takes precedence over the preset keymaps. */
 export function milkdownLayerKeymap() {
   const bindings = {};
-  for (const { action, key, binding, name } of editorBoundKeys()) {
+  for (const { action, key, binding } of editorBoundKeys()) {
     // Escape is owned by the built-in handler below (Milkdown has no
     // Escape default, so Esc always exits).
     if (action === TOPICS.EDITOR_EXIT_EDIT) continue;
     if (binding === "editor") {
       if (!canDo(action, wysiwygCommandMap)) continue;
-      bindings[name] = () => {
+      const run = () => {
         if (!stillBound(action, key)) return false;
         if (!isActionAvailable(action)) return true;
         dispatchAction(action);
         return true;
       };
+      for (const name of toProseMirror(key)) bindings[name] = run;
     } else if (binding === "app" && isGlobalKey(key)) {
-      bindings[name] = () => true;
+      for (const name of toProseMirror(key)) bindings[name] = () => true;
     }
   }
   bindings["Escape"] = () => {
