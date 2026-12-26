@@ -82,7 +82,6 @@ const active = ref({});
 // Link popover state
 const linkPopoverOpen = ref(false);
 const linkHref = ref("");
-const linkText = ref("");
 const linkHrefInput = ref();
 
 const buttons = [
@@ -131,7 +130,6 @@ function openLinkPopover() {
   // Pre-fill when the cursor is already inside a link.
   const existing = inner?.getLinkAtSelection?.();
   linkHref.value = existing?.href ?? "";
-  linkText.value = existing?.text ?? "";
   linkPopoverOpen.value = true;
   nextTick(() => linkHrefInput.value?.focus());
 }
@@ -152,7 +150,7 @@ function applyLink() {
     refreshActive();
     return;
   }
-  inner.insertLink(href, linkText.value.trim() || undefined);
+  inner.insertLink(href);
   closeLinkPopover();
   refreshActive();
 }

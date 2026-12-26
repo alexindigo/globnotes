@@ -60,7 +60,7 @@ describe("WYSIWYG plain-module topic adapters", () => {
   it.each([1, 2, 3, 4, 5, 6])("heading %s passes its level to the heading command", level => {
     const target = editor();
     callCommand(target, wysiwygCommandMap[TOPICS[`EDITOR_HEADING_${level}`]]);
-    expect(target.commands.call).toHaveBeenCalledExactlyOnceWith(commonmark.wrapInHeadingCommand.key, { level });
+    expect(target.commands.call).toHaveBeenCalledExactlyOnceWith(commonmark.wrapInHeadingCommand.key, level);
   });
   // The checklist command is covered in milkdown-checklist.test.js.
   it("inserting a link belongs to the toolbar, not the inner editor", () => {
@@ -141,7 +141,7 @@ describe("mounted editor action wiring", () => {
     modal.dispose(); modal = null;
     const replacement = editor(); fixture.editor = replacement;
     publish(TOPICS.EDITOR_HEADING_3);
-    expect(replacement.commands.call).toHaveBeenCalledWith(commonmark.wrapInHeadingCommand.key, { level: 3 });
+    expect(replacement.commands.call).toHaveBeenCalledWith(commonmark.wrapInHeadingCommand.key, 3);
     wrapper.unmount(); wrapper = null;
     publish(TOPICS.EDITOR_TOGGLE_ITALIC);
     expect(replacement.commands.call).toHaveBeenCalledTimes(1);

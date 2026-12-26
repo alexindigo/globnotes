@@ -37,7 +37,7 @@ import {
   frontmatterSchema,
 } from "../frontmatter-node.js";
 import { milkdownLayerKeymap } from "../keybindings/editor-keymap.js";
-import { callCommand, readActive, readLink, removeLinkCommand } from "./milkdown-commands.js";
+import { callCommand, insertLinkCommand, readActive, readLink, removeLinkCommand } from "./milkdown-commands.js";
 import { createWysiwygDocument } from "../wysiwygDocument.js";
 
 const props = defineProps({
@@ -179,26 +179,8 @@ function focus() {
   const editor = getEditor();
   editor?.action((ctx) => ctx.get(editorViewCtx).focus());
 }
-// Insert (or convert the selection into) a link. Wraps selected text, or
-// inserts placeholder text when the selection is empty.
-function insertLink(href, text) {
-  const editor = getEditor();
-  if (!editor) return;
-  editor.action((ctx) => {
-    const view = ctx.get(editorViewCtx);
-    const { state, dispatch } = view;
-    const { from, to, empty } = state.selection;
-    const schema = state.schema;
-    const linkMark = schema.marks.link.create({ href });
-    const label = text && !empty ? state.doc.textBetween(from, to) : text;
-    if (empty || !text) {
-      const node = schema.text(label || "", [linkMark]);
-      dispatch(state.tr.insert(from, node));
-    } else {
-      dispatch(state.tr.addMark(from, to, linkMark));
-    }
-    view.focus();
-  });
+function insertLink(href) {
+  insertLinkCommand(getEditor(), href);
 }
 
 defineExpose({
