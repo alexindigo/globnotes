@@ -230,6 +230,23 @@ describe("editor keymap latent conflicts", () => {
     }
   });
 
+  it("VS Code-lite leaves Ctrl+Shift+K to the source editor, which deletes the line", () => {
+    setLayer("vscode-lite");
+    const events = [];
+    const releases = Object.keys(ACTIONS).map((topic) => subscribe(topic, () => events.push(topic)));
+    try {
+      const view = makeView("one\ntwo\nthree");
+      view.dispatch({ selection: EditorSelection.cursor(5) });
+      view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "K", keyCode: 75, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true,
+      }));
+      expect([view.state.doc.toString(), events]).toEqual(["one\nthree", []]);
+    } finally {
+      for (const release of releases) release();
+      setLayer("obsidian");
+    }
+  });
+
   it("both editors leave out a shortcut with an unknown modifier and keep the others", () => {
     setLayer("custom");
     const action = TOPICS.EDITOR_TOGGLE_BOLD, events = [];
