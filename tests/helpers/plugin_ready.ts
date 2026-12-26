@@ -5,6 +5,7 @@
 
 import { done, failed, pending, waitUntil } from "./wait.ts";
 import type { WorkSettlement } from "../../server/plugins/host.ts";
+import type { PluginManager } from "../../server/plugins/manager.ts";
 import { ownerMilestone, ownerSettled } from "./product_settlement.ts";
 
 interface StatusSource<S extends { status: string }> {
@@ -57,6 +58,42 @@ export async function pluginReady<S extends { status: string }>(
     throw new Error(`plugin '${id}' failed: ${JSON.stringify(state)}`);
   }
   return state;
+}
+
+/** The named render plugins run. A start that was too slow is tried again by
+ * the product, so this follows its attempts: each step (a start, the pause before
+ * the next) has the ordinary readiness bound. Any other failure, or a step that
+ * never ends, reports the reason the server recorded. */
+export async function renderPluginsReady(
+  manager: PluginManager,
+  ids: readonly string[],
+): Promise<void> {
+  await manager.ensureStarted();
+  // The render owner itself: a plugin's catalogue status can be its service's.
+  const states = () =>
+    ids.filter((id) => !manager.hosts.get(id)?.available).map((id) => {
+      const owner = manager["renderOwners"].get(id);
+      return {
+        id,
+        state: owner?.state,
+        failure: owner?.failure,
+        diagnostic: owner?.diagnostic,
+      };
+    });
+  for (;;) {
+    const before = states();
+    if (!before.length) return;
+    const step = JSON.stringify(before);
+    await waitUntil(() => {
+      const now = states();
+      if (JSON.stringify(now) !== step) return done();
+      return now.some(({ state, failure }) =>
+          state === "failed" && failure?.retry !== "scheduled"
+        )
+        ? failed("a render plugin is not running", now)
+        : pending(now);
+    }, { label: `render plugins ${ids.join(", ")}` });
+  }
 }
 
 /** Wait until plugin `id` is no longer "starting" and return its status.

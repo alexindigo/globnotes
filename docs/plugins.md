@@ -358,6 +358,16 @@ in [plugin-api.md](plugin-api.md).
   genuine heartbeat receipts refresh it. Failed service registrations are revoked; qualified render failures enter
   the existing admitted replacement flow, without replaying calls. Startup failure
   does not count as a previously healthy render owner.
+- A render plugin that misses its startup budget, or loses its Workers and their
+  replacement, is started again after 5 seconds, doubling to 5 minutes; 5 minutes
+  without a loss reset the delay. These later attempts take turns, one at a time in
+  the whole server and first due first served; first starts and turning a plugin on
+  never wait for a turn. Notes are rendered without it meanwhile and
+  never wait for a later attempt. When it is back, open notes are rendered again.
+  The plugin's own errors, refused permissions and changed code are not retried.
+  Every failed attempt is one log line with the vault, plugin, reason and next
+  attempt. Turning the plugin off, replacing it, a permission change and closing
+  the vault cancel the waiting attempt.
 - Liveness and every plugin deadline use observed time
   (`server/observed_time.ts`): monotonic, and a stall of the globnotes process
   itself (a paused VM, a starved NAS, the server's own synchronous work) counts

@@ -4,7 +4,7 @@ vi.mock("../api.js", () => ({ getPlugins: vi.fn(), getRenderedHtml: vi.fn() }));
 vi.mock("../pluginSettings.js", () => ({ disabledPluginIds: vi.fn(), viewLineNumbers: { value: false } }));
 vi.mock("../bus/index.js", () => ({
   subscribe: vi.fn(() => vi.fn()),
-  TOPICS: { PLUGIN_TOGGLE: "plugin:toggle", PLUGIN_AUTO_ENABLE: "plugin:auto-enable", THEME_CHANGE: "theme:change" },
+  TOPICS: { PLUGIN_TOGGLE: "plugin:toggle", PLUGIN_AUTO_ENABLE: "plugin:auto-enable", PLUGIN_RENDER_RETURN: "plugin:render-return", THEME_CHANGE: "theme:change" },
 }));
 
 import { getPlugins, getRenderedHtml } from "../api.js";
@@ -269,10 +269,10 @@ describe("saved-note render owner", () => {
   it("rerenders for each plugin/theme fact and releases the subscriptions on dispose", async () => {
     const viewer = surface();
     expect(subscribe.mock.calls.map(([topic]) => topic)).toEqual([
-      "plugin:toggle", "plugin:auto-enable", "theme:change",
+      "plugin:toggle", "plugin:auto-enable", "plugin:render-return", "theme:change",
     ]);
     for (const [, handler] of subscribe.mock.calls) await handler();
-    expect(viewer.rendered).toHaveBeenCalledTimes(3);
+    expect(viewer.rendered).toHaveBeenCalledTimes(4);
     viewer.dispose();
     for (const { value: unsubscribe } of subscribe.mock.results) expect(unsubscribe).toHaveBeenCalledOnce();
   });

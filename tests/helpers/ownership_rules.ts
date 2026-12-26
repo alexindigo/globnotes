@@ -451,6 +451,7 @@ export const ADOPTION_OWNERSHIP: OwnershipRules = {
       "tests/vault_http_target_test.ts",
       "tests/vault_registry_test.ts",
       "tests/helpers/vault_services.ts",
+      "tests/helpers/plugin_start.ts",
       "tests/vault_services_test.ts",
       "tests/vault_rpc_isolation_test.ts",
       "tests/vault_plugin_catalog_test.ts",

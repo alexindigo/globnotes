@@ -20,7 +20,7 @@ import type { VaultServices } from "../server/vaults/services.ts";
 import { createUuid } from "../shared/uuid.ts";
 import { identityFixture, VAULT_A, VAULT_B } from "./helpers/identity.ts";
 import { driverDeclaration, minimalDriver } from "./helpers/driver_fixture.ts";
-import { pluginReady } from "./helpers/plugin_ready.ts";
+import { pluginReady, renderPluginsReady } from "./helpers/plugin_ready.ts";
 import { withPluginFixture } from "./helpers/plugin_fixture.ts";
 import { fixtureGate } from "./helpers/fixture_coordination.ts";
 import { vaultServicesFixture } from "./helpers/vault_services.ts";
@@ -385,7 +385,7 @@ Deno.test("two real bundle Workers keep same-name reads, queued writes, receipts
       serviceReads[1].metadata.pathKey,
     );
     const rendered = await Promise.all(bundles.map(async (bundle) => {
-      await bundle.plugins.ensureStarted();
+      await renderPluginsReady(bundle.plugins, [plugin]);
       const host = bundle.plugins.hosts.get(plugin);
       assert(host);
       return await host.call("parseNode", [null]);

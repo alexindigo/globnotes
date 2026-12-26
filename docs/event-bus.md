@@ -81,6 +81,7 @@ no destination fact.
 | 31 | `vault:reset` | `{ next }` — re-read consumer snapshots after a history gap | `vaultChanges.js` accepted reset |
 | 32 | `vault:conflicts` | `{ revision }` - re-read vault-scoped conflict metadata, including reconnect snapshots | `vaultChanges.js` accepted SSE/poll metadata event |
 | 33 | `vault:drivers` | `{ revision }` - re-read vault-scoped sync instance state, including reconnect snapshots | `vaultChanges.js` accepted SSE/poll metadata event |
+| 34 | `plugin:render-return` | `{ ids }` - these render plugins run again after a failure; open notes rendered without them are rendered again | `pluginRuntime.js` accepted catalogue |
 
 `vault:conflicts` carries no paths, count or content. Its revision is independent
 of file sequence and cannot advance or suppress a `vault:change`. It is an

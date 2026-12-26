@@ -17,7 +17,7 @@ vi.mock("../api.js", () => ({
 }));
 vi.mock("../bus/index.js", () => ({
   subscribe: vi.fn(() => vi.fn()),
-  TOPICS: { PLUGIN_TOGGLE: "plugin:toggle", PLUGIN_AUTO_ENABLE: "plugin:auto-enable", THEME_CHANGE: "theme:change" },
+  TOPICS: { PLUGIN_TOGGLE: "plugin:toggle", PLUGIN_AUTO_ENABLE: "plugin:auto-enable", PLUGIN_RENDER_RETURN: "plugin:render-return", THEME_CHANGE: "theme:change" },
 }));
 vi.mock("../pluginSettings.js", async () => {
   const { ref } = await import("vue");

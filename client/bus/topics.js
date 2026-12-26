@@ -33,6 +33,8 @@ const TOPICS = {
 
   PLUGIN_TOGGLE: "plugin:toggle",
   PLUGIN_AUTO_ENABLE: "plugin:auto-enable",
+  /** { ids } - these render plugins run again after a failure. */
+  PLUGIN_RENDER_RETURN: "plugin:render-return",
 
   SETTINGS_LINE_NUMBERS: "settings:line-numbers",
   DEBUG_CHANGE: "debug:change",
