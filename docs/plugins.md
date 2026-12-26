@@ -432,7 +432,7 @@ markup; its client half overrides the core frontmatter node's read-only fallback
 view with the interactive panel (inline key and value editing, chip lists with
 vault-tag autocomplete, `+ Add property`, and an empty-state affordance that
 creates the block at position 0). One `styles.css` styles both halves — the
-WYSIWYG wrapper carries the same `.toastui-editor-contents` class as view mode.
+WYSIWYG writing area carries the same `.toastui-editor-contents` class as view mode.
 
 Core owns file-format integrity: the frontmatter node (schema, position-0
 parser, YAML serializer) lives in the editor core, NOT in the plugin, so a

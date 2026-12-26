@@ -1,3 +1,9 @@
+/* How a rendered note looks, in one place. Everything that shows note content
+   carries .toastui-editor-contents: the reading view, the preview and the rich
+   editor's writing area, but not its toolbar. Tailwind's reset clears browser
+   defaults and there is no other base stylesheet, so an element without a rule
+   here has no look of its own. */
+
 /* Typography */
 
 .ProseMirror,
@@ -8,11 +14,6 @@
 
 .ProseMirror {
   height: 100%;
-}
-
-/* Vertically center the bullet point */
-.toastui-editor-contents ul > li::before {
-  margin-top: 0.7rem;
 }
 
 .ProseMirror,
@@ -165,11 +166,82 @@
   background-color: rgb(var(--theme-background));
 }
 
-.toastui-editor-contents ul,
-.toastui-editor-contents menu,
-.toastui-editor-contents ol,
-.toastui-editor-contents dir {
+.toastui-editor-contents del,
+.toastui-editor-contents s {
+  color: rgb(var(--theme-text-muted));
+}
+
+/* Lists */
+.toastui-editor-contents :is(ul, ol, menu, dir) {
+  --list-indent: 24px;
+  padding-inline-start: var(--list-indent);
+  line-height: 1.6rem;
   color: rgb(var(--theme-text));
+}
+
+.toastui-editor-contents ul {
+  list-style: disc outside;
+}
+
+.toastui-editor-contents ol {
+  list-style: decimal outside;
+}
+
+/* Room for numbers of two and three digits: ten items or more, or a start
+   above 9. The column's scrolling box would cut them off. Longer numbers
+   bring their own indent (shared/list_numbers.ts). */
+.toastui-editor-contents ol:has(> li:nth-child(10)),
+.toastui-editor-contents ol[start]:not([start="0"], [start="1"], [start="2"], [start="3"], [start="4"],
+  [start="5"], [start="6"], [start="7"], [start="8"], [start="9"]) {
+  --list-indent: 36px;
+}
+
+.toastui-editor-contents li {
+  position: relative;
+}
+
+.toastui-editor-contents li::marker {
+  color: rgb(var(--theme-text-muted));
+}
+
+/* Task items: the box takes the marker's place. The reading view has a real,
+   disabled checkbox; the rich editor keeps the state in its document and draws
+   the same box. It is one line high, with the 18px shape centered in it. */
+.toastui-editor-contents li:is(.task-list-item, [data-item-type="task"]) {
+  list-style: none;
+}
+
+.toastui-editor-contents .task-list-checkbox,
+.toastui-editor-contents li[data-item-type="task"]::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: calc(-1 * var(--list-indent));
+  width: 18px;
+  height: 1lh;
+  margin: 0;
+  appearance: none;
+  background-color: rgb(var(--theme-control-border));
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Crect x='.5' y='.5' width='17' height='17' rx='2' fill='none' stroke='%23000'/%3E%3C/svg%3E")
+    center / 18px no-repeat;
+  print-color-adjust: exact;
+}
+
+.toastui-editor-contents .task-list-checkbox:checked,
+.toastui-editor-contents li[data-item-type="task"][data-checked="true"]::before {
+  background-color: rgb(var(--theme-brand));
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Cmask id='m'%3E%3Crect width='18' height='18' fill='%23fff'/%3E%3Cpath d='M4.5 9.5l3 3 6-6.5' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/mask%3E%3Crect width='18' height='18' rx='2' mask='url(%23m)'/%3E%3C/svg%3E");
+}
+
+/* Quotes */
+.toastui-editor-contents blockquote {
+  border-inline-start: 4px solid rgb(var(--theme-control-border));
+  padding: 0 16px;
+  color: rgb(var(--theme-text-muted));
+}
+
+.toastui-editor-contents blockquote :is(p, ul, ol, menu, dir) {
+  color: inherit;
 }
 
 /* Code Block */
@@ -230,10 +302,26 @@
   background: none;
 }
 
-/* Tables */
+/* Tables: one wider than the column scrolls, not the column. */
+.toastui-editor-contents table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.toastui-editor-contents :is(th, td) {
+  box-sizing: content-box;
+  height: 32px;
+  padding-block: 5px;
+  padding-inline: 12px 14px;
+  border: 1px solid rgb(var(--theme-border));
+  line-height: 1.6rem;
+}
+
 .toastui-editor-contents table th {
   color: rgb(var(--theme-text));
   background-color: rgb(var(--theme-background-elevated));
+  font-weight: normal;
 }
 
 .toastui-editor-contents table {
@@ -310,6 +398,12 @@
   background-color: rgb(var(--theme-background-elevated));
 }
 
+.toastui-editor-contents :not(pre) > code {
+  padding: 2px 3px;
+  border-radius: 2px;
+  letter-spacing: -0.3px;
+}
+
 .dark .toastui-editor-md-code,
 .dark .toastui-editor-contents code {
   background-color: rgb(var(--theme-background-elevated));
@@ -356,12 +450,6 @@
 
 .toastui-editor-dropdown-toolbar {
   background-color: rgb(var(--theme-background));
-  border-color: rgb(var(--theme-border));
-}
-
-/* Tables */
-.toastui-editor-contents table th,
-.toastui-editor-contents table td {
   border-color: rgb(var(--theme-border));
 }
 
@@ -427,10 +515,30 @@
 /* Flow rhythm: ONE bottom-margin gap for every rendered block, taken from
    the shared content scale (style.css) — preflight zeroes block margins,
    and per-element patches are how pre, hr and friends jammed into their
-   neighbours. Headings keep their own em rhythm; the editor side is
-   untouched. */
-.toastui-editor-contents :is(p, pre, ul, ol, blockquote, table, hr) {
+   neighbours. Headings keep their own em rhythm. */
+.toastui-editor-contents :is(p, pre, ul, ol, menu, dir, blockquote, table, hr) {
   margin: 0 0 var(--content-flow-gap);
+}
+
+/* Inside a list there is no gap between items, or between an item and the
+   list nested in it. Quotes and table cells end where their content does. */
+.toastui-editor-contents li > :is(p, ul, ol, menu, dir):last-child,
+.toastui-editor-contents li > p:has(+ :is(ul, ol, menu, dir)),
+.toastui-editor-contents :is(blockquote, th, td) > :last-child {
+  margin-bottom: 0;
+}
+
+.toastui-editor-contents blockquote > :first-child {
+  margin-top: 0;
+}
+
+.toastui-editor-contents hr {
+  border-color: rgb(var(--theme-border));
+}
+
+/* An image next to text in the same paragraph. */
+.toastui-editor-contents img:not(.ProseMirror-separator) {
+  margin: 4px 0 10px;
 }
 
 /* Framed blocks share the content padding scale (style.css tokens). */

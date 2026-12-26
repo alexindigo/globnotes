@@ -255,16 +255,6 @@
   </LoadingIndicator>
 </template>
 
-<style>
-/* Disable checkboxes in view mode. See https://github.com/nhn/tui.editor/issues/1087. */
-.toast-viewer li.task-list-item {
-  pointer-events: none;
-}
-.toast-viewer li.task-list-item a {
-  pointer-events: auto;
-}
-</style>
-
 <script setup>
 import { tabSave, tabTrash, tabLoader2 } from "../icons.js";
 import { computed, inject, onBeforeUnmount, onMounted, ref, toRefs, watch } from "vue";

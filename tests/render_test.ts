@@ -111,6 +111,51 @@ Deno.test("render: recursive default blocks have unique source starts", async ()
   }
 });
 
+Deno.test("render: a list with long numbers gets the indent they need", async () => {
+  const vault = await Deno.makeTempDir();
+  try {
+    setupState(vault, null);
+    assertEquals(
+      await renderMarkdown("2024. year\n"),
+      '<ol data-source-line="0" data-line="L1" start="2024" ' +
+        'style="--list-indent: calc(4ch + 12px)"><li><p>year</p>\n</li>\n</ol>\n',
+    );
+    // The longest number counts, and only the list's own items.
+    const lists = await renderMarkdown(
+      "999. a\n     1. b\n     2. c\n1000. d\n\ntext\n\n998. e\n     - f\n     - g\n999. h\n",
+    );
+    assertEquals(lists.match(/<ol[^>]*>/g), [
+      '<ol data-source-line="0" data-line="L1" start="999" style="--list-indent: calc(4ch + 12px)">',
+      '<ol data-source-line="1" data-line="L2">',
+      '<ol data-source-line="7" data-line="L8" start="998">',
+    ]);
+  } finally {
+    await Deno.remove(vault, { recursive: true });
+  }
+});
+
+Deno.test("render: task items get a disabled checkbox, other brackets stay text", async () => {
+  const vault = await Deno.makeTempDir();
+  try {
+    setupState(vault, null);
+    const box = '<input class="task-list-checkbox" type="checkbox" disabled=""';
+    assertEquals(
+      await renderMarkdown("- [ ] open **now**\n  1. [x] done\n- [ ]\n"),
+      '<ul data-source-line="0" data-line="L1"><li class="task-list-item">' +
+        `<p>${box}>open <strong>now</strong></p>\n` +
+        '<ol data-source-line="1" data-line="L2"><li class="task-list-item">' +
+        `<p>${box} checked="">done</p>\n</li>\n</ol>\n</li>\n` +
+        '<li data-source-line="2" data-line="L3"><p>[ ]</p>\n</li>\n</ul>\n',
+    );
+    assertEquals(
+      await renderMarkdown("[ ] not in a list"),
+      '<p data-source-line="0" data-line="L1">[ ] not in a list</p>\n',
+    );
+  } finally {
+    await Deno.remove(vault, { recursive: true });
+  }
+});
+
 Deno.test("render: default plugins", async (t) => {
   const vault = await Deno.makeTempDir();
   try {

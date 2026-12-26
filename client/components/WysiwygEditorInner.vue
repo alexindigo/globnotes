@@ -16,12 +16,13 @@ import {
 import { history } from "@milkdown/plugin-history";
 import { listener, listenerCtx } from "@milkdown/plugin-listener";
 import { upload, uploadConfig } from "@milkdown/plugin-upload";
-import { commonmark } from "@milkdown/preset-commonmark";
+import { commonmark, orderedListAttr } from "@milkdown/preset-commonmark";
 import { gfm } from "@milkdown/preset-gfm";
 import { Milkdown, useEditor } from "@milkdown/vue";
 import { shallowRef, onMounted, onBeforeUnmount } from "vue";
 import { Plugin, PluginKey } from "prosemirror-state";
 
+import { longNumberIndent } from "../../shared/list_numbers.ts";
 import { subscribe } from "../bus/index.js";
 import { wysiwygCommandMap } from "../wysiwygEditorActions.js";
 import { isActionAvailable } from "../modalState.js";
@@ -67,6 +68,10 @@ const { get: getEditor } = useEditor((root) =>
       ctx.set(rootCtx, root);
       ctx.set(defaultValueCtx, props.initialValue ?? "");
       ctx.update(remarkStringifyOptionsCtx, withListTicks);
+      ctx.set(orderedListAttr.key, (node) => {
+        const style = longNumberIndent(node.attrs.order, node.childCount);
+        return style ? { style } : {};
+      });
       ctx.get(listenerCtx).mounted(ctx => {
         documentAdapter.mounted(ctx);
         emit("activeChange", activeFormatting(ctx));

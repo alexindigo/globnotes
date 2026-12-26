@@ -3,14 +3,14 @@
 <template>
   <div
     ref="wrapper"
-    class="milkdown-frame toastui-editor-contents flex min-h-0 flex-1 flex-col overflow-hidden"
+    class="milkdown-frame flex min-h-0 flex-1 flex-col overflow-hidden"
   >
     <WysiwygToolbar
       ref="toolbar"
       :innerRef="inner"
       :activeState="activeState"
     />
-    <div class="wysiwyg-scroll min-h-0 flex-1 overflow-y-auto">
+    <div class="wysiwyg-scroll toastui-editor-contents min-h-0 flex-1 overflow-y-auto">
       <MilkdownProvider>
         <WysiwygEditorInner
           ref="inner"
@@ -99,6 +99,8 @@ defineExpose({ getMarkdown, getSnapshot, applyAcknowledgement, setMarkdown, isWy
 </script>
 
 <style>
+@import "prosemirror-view/style/prosemirror.css";
+
 /* Visible editor frame so the edit surface reads as a bounded box. */
 .milkdown-frame {
   border: 1px solid rgb(var(--theme-border));
@@ -108,13 +110,18 @@ defineExpose({ getMarkdown, getSnapshot, applyAcknowledgement, setMarkdown, isWy
 .wysiwyg-scroll {
   padding: 12px 16px;
 }
-/* Minimal Milkdown/ProseMirror chrome; content styles come from the
-   shared overrides (the editor root also carries the toastui classes). */
+/* Minimal Milkdown/ProseMirror chrome; content styles come from the shared
+   stylesheet, through the writing area's .toastui-editor-contents. */
 .milkdown-frame .ProseMirror {
   outline: none;
   min-height: 100%;
+  /* Keeps spaces like the library's break-spaces, but starts no line with one. */
+  white-space: pre-wrap;
 }
 .milkdown-frame .ProseMirror-focused {
   outline: none;
+}
+.ProseMirror-selectednode {
+  outline-color: rgb(var(--theme-brand));
 }
 </style>

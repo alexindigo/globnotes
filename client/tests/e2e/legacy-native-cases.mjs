@@ -7,7 +7,7 @@ import { captureClipboard, prepareClipboardWitness, restoreClipboard } from "./n
 import { done, pending, waitUntil } from "../../../tests/helpers/wait.ts";
 import { assertEquals } from "@std/assert";
 
-const PALETTES = [
+export const PALETTES = [
   ["globnotes-light", false, "ffffff", "38bdf8", "2c3139", "eceef0"],
   ["globnotes-dark", true, "22262c", "38bdf8", "c1c7d0", "5e6b80"],
   ["dracula", true, "282a36", "bd93f9", "f8f8f2", "44475a"],
