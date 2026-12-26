@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { isDeploymentSource } from "./configurationProvenance.js";
 import { reactive } from "vue";
-import { blocked, KEPT, PROCEED } from "./settingsDeparture.js";
+import { blocked, KEPT, PROCEED, SETTLE } from "./settingsDeparture.js";
 
 const pluginsPage = Object.freeze({ id: "core:plugins", label: "Plugins" });
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -192,7 +192,7 @@ export function createPluginInventoryController({ getCatalog, getSession, writab
     await settle();
     const waiting = unsettled();
     if (waiting) return waiting;
-    if (!openWork()) return PROCEED;
+    if (decision === SETTLE || !openWork()) return PROCEED;
     const choice = decision ?? await confirm({ reason, pages: [{ page: { label: snapshot().label }, canSave: snapshot().canRetry }], canSave: snapshot().canRetry });
     if (choice === "discard") return discard() ? PROCEED : refused();
     if (choice === "save" || choice === "retry") return await retry() && !hasWork() ? PROCEED : refused();

@@ -540,10 +540,30 @@ describe("real App/Note session integration", () => {
       wrapper.findComponent(SettingsModal).vm.$emit("logout"); await vi.advanceTimersByTimeAsync(5001); await flushPromises();
       expect(getStoredToken()).toBe(accountToken); expect(state.router.currentRoute.value.name).toBe("note");
       expect(document.querySelector('#settings-modal-title')).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(5001); await flushPromises();
+      expect(document.querySelector('[data-modal-top="true"] h2').textContent).toBe("You can't be logged out yet");
       resolve({ policy: { revision: 1, signature: "p1" } }); await flushPromises();
+      visibleButton("Stay here").click(); await flushPromises();
       expect(getStoredToken()).toBe(accountToken); expect(state.router.currentRoute.value.name).toBe("note");
       expect(putPluginEnabled).toHaveBeenCalledTimes(1);
     } finally { resolve?.({ policy: { revision: 1, signature: "p1" } }); vi.useRealTimers(); await flushPromises(); }
+  });
+  it.each(["Log out anyway", "Check again"])("%s still logs out when the session was refreshed under the notice", async label => {
+    await mountApp(); await publishCatalog(rootCatalog());
+    putPluginEnabled.mockRejectedValue(new Error("reply lost")); getPluginHostCatalog.mockRejectedValue(new Error("offline"));
+    dispatchAction(TOPICS.APP_OPEN_SETTINGS, { page: "core:plugins" }); await flushPromises();
+    document.querySelector('[data-plugin-inventory-id="inventory"] button').click(); await flushPromises();
+    wrapper.findComponent(SettingsModal).vm.$emit("logout");
+    const title = () => document.querySelector('[data-modal-top="true"] h2')?.textContent;
+    await vi.waitFor(() => expect(title()).toBe("You can't be logged out yet"));
+    // Someone else changes who can use the vault.
+    state.session.adopt(accountProjection({ revision: "2:1" })); await flushPromises();
+    expect([title(), getStoredToken()]).toEqual(["You can't be logged out yet", accountToken]);
+    getPluginHostCatalog.mockResolvedValue(rootCatalog());
+    decisionButton(label).click(); await flushPromises();
+    if (label === "Check again") { await vi.waitFor(() => expect(title()).toBe("Unsaved changes")); decisionButton("Discard").click(); }
+    await vi.waitFor(() => expect([getStoredToken(), state.router.currentRoute.value.name]).toEqual([null, "login"]));
+    expect(putPluginEnabled).toHaveBeenCalledTimes(1);
   });
   it("review repairs: R13 Access submission cannot overtake an inventory wire and late ACK does not resume its failed handoff", async () => {
     await mountApp();
@@ -560,7 +580,9 @@ describe("real App/Note session integration", () => {
       await access.load(); access.setEverybody("view");
       expect(access.state.canSave).toBe(true);
       const submission = access.requestCommit();
-      await vi.advanceTimersByTimeAsync(5001); await flushPromises();
+      await vi.advanceTimersByTimeAsync(10_002); await flushPromises();
+      expect(document.querySelector('[data-modal-top="true"] h2').textContent).toBe("Your access can't be changed yet");
+      visibleButton("Stay here").click(); await flushPromises();
       expect(await submission).toBe(false); expect(putIdentityAccess).not.toHaveBeenCalled();
       resolve({ policy: { revision: 1, signature: "p1" } }); await flushPromises();
       expect(putIdentityAccess).not.toHaveBeenCalled();

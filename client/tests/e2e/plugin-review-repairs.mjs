@@ -66,6 +66,48 @@ async function api(path, method = "GET", body, session) {
   const text = await response.text(); return { status: response.status, body: text ? JSON.parse(text) : null };
 }
 const catalog = async session => { const result = await api("plugin-host", "GET", undefined, session); assert(result.status === 200, "Actual catalogue read rejected"); return result.body; };
+// The prompt's decision is sent, but no reply arrives. Logging out then says why
+// it can't happen, and goes on once the server has answered a check.
+async function logoutWithUnknownPermission(session) {
+  const top = '[data-modal-top=true]', heading = `document.querySelector('${top} h2')?.textContent`, lost = [];
+  const signedIn = () => session.evaluate(tokenExpression());
+  const stop = session.page.onEvent(({ method, params }) => {
+    if (method !== "Fetch.requestPaused") return;
+    lost.push(params.request.method);
+    void session.send("Fetch.failRequest", { requestId: params.requestId, errorReason: "ConnectionClosed" });
+  });
+  async function refusedLogout() {
+    await session.button("Log out", "[data-settings-content]");
+    await session.poll(`${heading}==="You can't be logged out yet"`);
+    const shown = await session.evaluate(`({text:document.querySelector('${top}').textContent,buttons:[...document.querySelectorAll('${top} button')].map(button=>button.textContent.trim())})`);
+    assert(shown.text.includes("whether your change to Permissions for Review fixture was saved") && JSON.stringify(shown.buttons) === JSON.stringify(["Log out anyway", "Stay here", "Check again"]), `Logout notice: ${JSON.stringify(shown)}`);
+  }
+  try {
+    await session.send("Fetch.enable", { patterns: [{ urlPattern: "*/_/api/plugin-host/review/permission*", requestStage: "Response" }] });
+    await session.button("Approve", top);
+    await until(() => lost.length >= 2, "The decision and its read-back were sent and their replies lost");
+    // The server stored the decision, so its change event may close the prompt first.
+    await session.poll(`(()=>{if(!document.querySelector('#permission-request-title'))return true;
+      [...document.querySelectorAll('${top} button')].find(button=>button.textContent.trim()==='Review later'&&!button.disabled)?.click();return false})()`);
+    await openNativeSettings(session, "core:account");
+    await refusedLogout();
+    const before = lost.length;
+    await session.button("Check again", top);
+    await until(() => lost.length > before, "The check was sent and its reply lost");
+    await session.poll(`[...document.querySelectorAll('${top} button')].some(button=>button.textContent.trim()==='Check again'&&!button.disabled)`);
+    await session.button("Stay here", top);
+    assert(await signedIn(), "A refused logout ended the session");
+    await capture("logout-refused-settings");
+  } finally { stop(); await session.send("Fetch.disable"); }
+  await refusedLogout();
+  await capture("logout-notice");
+  await session.button("Check again", top);
+  await session.poll(`${heading}==="Unsaved changes" && document.querySelector('${top}').textContent.includes("before logout")`);
+  await session.button("Discard", top);
+  await session.poll("!!document.querySelector('#identity-login-name')");
+  assert(!await signedIn(), "The logout that was asked for did not finish");
+  return { lostRequests: lost, refusedWhileUnknown: true, finishedAfterCheck: true };
+}
 async function finishPeerPolicy(expected, unavailable) {
   const peer = current.peer;
   await settleSettingsInventory(peer, expected);
@@ -371,7 +413,9 @@ try {
   const pending = (await api("plugin-host/review/permissions")).body;
   assert(pending.pendingRequests.length === 1 && !pending.approvedNetwork.length && !pending.allowNetwork && current.requests.filter(row => row.method === "POST" && row.path.includes("/decision")).length === 0, "Postponement deferred/denied/granted server state");
   assert(current.requests.filter(row => row.method === "GET" && row.path.endsWith("/permissions")).length >= 2, "Prompt reused cached failed/superseded admission");
-  await capture("prompt-fresh-focus-owner"); await outcome("postponed prompt", { requestId: pending.pendingRequests[0].id, noDecisionWrites: true, noApproval: true, wizardFocusRetained: true, freshAcceptedLoad: true }); await finish();
+  await capture("prompt-fresh-focus-owner");
+  const logout = await logoutWithUnknownPermission(current.session);
+  await outcome("postponed prompt", { requestId: pending.pendingRequests[0].id, noDecisionWrites: true, noApproval: true, wizardFocusRetained: true, freshAcceptedLoad: true, logout }); await finish();
   }
 
   assert(outcomes.length === selectedCases.reduce((sum, item) => sum + item.groups, 0) && outcomes.every(row => row.passed), "Incomplete native repair groups");

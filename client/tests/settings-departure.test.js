@@ -461,7 +461,8 @@ describe("Close anyway leaves an unconfirmed page as it is", () => {
     const f = await settings({ registerParticipant: (_id, value) => { participant = value; return () => {}; } });
     f.config.accountId = "alice"; f.config.vaultId = "alpha"; await nextTick(); await f.session.selectPage(probe.id);
     f.registry.commit.mockRejectedValue(lost()); f.session.pageState.edit(probe.id, "message", "sent"); await f.session.pageState.commit(probe.id, "message");
-    expect(await participant.settlePending()).toBe(false);
+    const settling = participant.settlePending("switching vaults"); await vi.waitFor(() => expect(f.shown()?.leaveLabel).toBe("Switch anyway"));
+    f.session.stayOnPage(); expect(await settling).toBe(false);
     await f.session.requestSelectVault(beta); await f.session.leaveAnyway();
     expect([await participant.settlePending(), participant.hasUnsavedChanges()]).toEqual([true, false]);
     f.config.vaultId = "beta"; await nextTick(); await f.session.openSettings(probe.id);
@@ -643,5 +644,100 @@ describe("Sync, plugin switches and permissions wait with their account and vaul
     api.putPluginPolicy.mockResolvedValue({ policy: { revision: 1, signature: "n" } }); await f.session.toggleAutoEnable(); await f.session.requestClose();
     expect([f.shown(), await f.session.leaveAnyway(), f.visible.value]).toEqual([
       notice(closeTitle, "Your change to Plugins was saved, but the result could not be read yet. That page will still offer to check.", "check", "Close anyway"), true, false]);
+  });
+});
+
+describe("no handoff that asks Settings is refused silently", () => {
+  const actions = [
+    ["logout", "You can't be logged out yet", "Log out anyway", "log out"], ["changing your credentials", "Your credentials can't be changed yet", "Change anyway", "change them"],
+    ["changing your access", "Your access can't be changed yet", "Change anyway", "change it"], ["switching vaults", "The vault can't be switched yet", "Switch anyway", "switch"],
+    ["login", "You can't sign in yet", "Sign in anyway", "sign in"], ["finishing setup", "Setup can't be finished yet", "Continue anyway", "continue"],
+  ];
+  const kinds = {
+    Sync: { label: "Sync", lose: f => { api.syncDriver.mockRejectedValueOnce(lost()); return f.session.drivers.syncNow("home"); }, unknown: f => f.session.drivers.state.unknown },
+    Plugins: { label: "Plugins", lose: f => { api.putPluginPolicy.mockRejectedValueOnce(lost()); return f.session.toggleAutoEnable(); }, unknown: f => f.session.inventory.snapshot().unknown },
+    Permissions: { label: "Permissions for Probe", lose: f => { api.putPluginPermissions.mockRejectedValueOnce(lost()); return f.session.permissions.setMaster("probe", true); }, unknown: f => f.session.permissions.snapshot("probe").unknown },
+    "a plugin page": { label: "Probe", lose: f => { f.registry.commit.mockRejectedValueOnce(lost()); f.session.pageState.edit(probe.id, "message", "sent"); return f.session.pageState.commit(probe.id, "message"); }, unknown: f => !!f.session.pageState.snapshot(probe.id).uncertain },
+    Branding: { label: "Branding", lose: f => { api.postBrand.mockRejectedValueOnce(lost()); f.session.core.editBrand("name", "New"); return f.session.core.saveBrand(); }, unknown: f => f.session.core.brandSnapshot().unknown },
+  };
+  const names = Object.keys(kinds);
+  const means = (label, verb) => `It is not known whether your change to ${label} was saved. If you ${verb} anyway, it may or may not have been saved, and that page will still offer to check${verb === "log out" ? " when you sign in again in this tab" : ""}.`;
+  async function unknown(name) {
+    let online = true; const answer = value => async () => { if (!online) throw lost(); return JSON.parse(JSON.stringify(value())); };
+    const catalog = ref({ plugins: [{ id: "probe", name: "Probe", enabled: true, runtime: { server: "s.js" } }], policy: { revision: 0, signature: "p", effectiveAutoEnable: true } });
+    const instance = { id: "home", label: "Home", plugin: "s", revision: 1, enabled: true, settings: {}, secrets: [], declaration: { settings: [], secrets: [], capabilities: {} }, status: "idle", attention: null, lastSync: null, nextRetry: null };
+    api.getDrivers.mockImplementation(answer(() => ({ revision: 1, plugins: [], notice: null, instances: [instance] }))); api.getPluginPermissions.mockImplementation(answer(() => permissionView));
+    api.getPluginPermissionRequests.mockResolvedValue([]); api.getConfig.mockImplementation(answer(() => ({ brand: { name: "New" } })));
+    const f = await settings({ catalog, refreshCatalog: answer(() => ({ status: "accepted", catalog: catalog.value })), createDrivers: options => createDriverSettings({ ...options, subscribe: () => () => {}, acquireChanges: () => () => {}, unload: { set() {}, dispose() {} } }),
+      registerParticipant: (id, callbacks) => { const release = registerSessionParticipant(id, callbacks); closes.push(release); return release; } });
+    f.registry.read.mockImplementation(answer(() => ({ values: { message: "sent" }, revision: f.registry.commit.mock.calls.length + 1 })));
+    f.config.accountId = "alice"; f.config.vaultId = "alpha"; await nextTick();
+    for (const page of ["core:sync", probe.id, "core:plugins"]) { await f.session.selectPage(page); await flushPromises(); }
+    await f.session.permissions.load("probe"); const losing = kinds[name].lose(f); online = false; await losing; await flushPromises();
+    await f.session.pageState.load(probe.id); f.visible.value = false;
+    return { ...f, setOnline: value => { online = value; }, unknown: () => kinds[name].unknown(f), notice: () => vi.waitFor(() => { expect(f.shown()).not.toBeNull(); return f.shown(); }) };
+  }
+  it.each(actions)("%s says why, and Stay here refuses it", async (action, title, leaveLabel, verb) => {
+    const f = await unknown("Sync"), leaving = resolveParticipants(action);
+    expect(await f.notice()).toEqual(notice(title, means("Sync", verb), "check", leaveLabel));
+    f.session.stayOnPage(); expect([await leaving, f.unknown(), f.shown()]).toEqual(["cancel", true, null]);
+  });
+  it.each(names)("%s: logout says why and goes on after Log out anyway", async name => {
+    const f = await unknown(name), leaving = resolveParticipants("logout");
+    expect(await f.notice()).toEqual(notice("You can't be logged out yet", means(kinds[name].label, "log out"), "check", "Log out anyway"));
+    expect([await f.session.leaveAnyway(), await leaving, f.unknown(), f.shown()]).toEqual([true, "proceed", true, null]);
+  });
+  it.each(names)("%s: is still there after signing in again in the same tab", async name => {
+    const f = await unknown(name), leaving = resolveParticipants("logout"); await f.notice(); await f.session.leaveAnyway(); expect(await leaving).toBe("proceed");
+    const account = { ...f.config }; Object.assign(f.config, accountProjection({ guest: true }), { accountId: null, vaultId: "alpha" }); await nextTick(); await flushPromises();
+    f.setOnline(true); Object.assign(f.config, account, { sessionGeneration: "again" }); await nextTick(); await flushPromises();
+    await f.session.openSettings(name === "a plugin page" ? probe.id : name === "Branding" ? "core:branding" : name === "Sync" ? "core:sync" : "core:plugins"); await flushPromises();
+    expect(f.unknown()).toBe(true);
+  });
+  it.each(names)("%s: Check again goes on with the logout once it is answered", async name => {
+    const f = await unknown(name), leaving = resolveParticipants("logout"); await f.notice();
+    expect([await f.session.actOnDepartureNotice(), f.shown().checking]).toEqual([false, false]);
+    f.setOnline(true); await f.session.actOnDepartureNotice();
+    if (["Plugins", "Permissions"].includes(name)) { await vi.waitFor(() => expect(f.session.state.departureVisible).toBe(true)); f.session.decideDeparture("discard"); }
+    expect([await leaving, f.unknown(), f.shown()]).toEqual(["proceed", false, null]);
+  });
+  it.each(names)("%s: a write that outlasts the wait says so", async name => {
+    vi.useFakeTimers(); const wire = Promise.withResolvers(), f = await settings({ createDrivers: options => createDriverSettings({ ...options, subscribe: () => () => {}, acquireChanges: () => () => {}, unload: { set() {}, dispose() {} } }),
+      registerParticipant: (id, callbacks) => { const release = registerSessionParticipant(id, callbacks); closes.push(release); return release; } });
+    api.getDrivers.mockResolvedValue({ revision: 1, plugins: [], notice: null, instances: [{ id: "home", label: "Home", plugin: "s", revision: 1, enabled: true, settings: {}, secrets: [], declaration: { settings: [], secrets: [], capabilities: {} }, status: "idle", attention: null }] });
+    api.getPluginPermissions.mockResolvedValue(permissionView); api.getPluginPermissionRequests.mockResolvedValue([]);
+    for (const page of ["core:sync", probe.id, "core:plugins"]) { await f.session.selectPage(page); await vi.advanceTimersByTimeAsync(0); } await f.session.permissions.load("probe");
+    for (const call of [api.syncDriver, api.putPluginPolicy, api.putPluginPermissions, api.postBrand, f.registry.commit]) call.mockReturnValue(wire.promise);
+    if (name === "a plugin page") { f.session.pageState.edit(probe.id, "message", "sent"); void f.session.pageState.commit(probe.id, "message"); }
+    else if (name === "Branding") { f.session.core.editBrand("name", "New"); void f.session.core.saveBrand(); }
+    else void { Sync: () => f.session.drivers.syncNow("home"), Plugins: () => f.session.toggleAutoEnable(), Permissions: () => f.session.permissions.setMaster("probe", true) }[name]();
+    await vi.advanceTimersByTimeAsync(0); const leaving = resolveParticipants("logout"); await vi.advanceTimersByTimeAsync(21_000);
+    expect(f.shown()).toEqual(notice("You can't be logged out yet", `Your change to ${kinds[name].label} is still being saved or checked.`, "check"));
+    f.session.stayOnPage(); expect(await leaving).toBe("cancel"); wire.reject(lost()); await vi.advanceTimersByTimeAsync(0);
+  });
+  it("a save chosen at logout that is refused says so and leads to its page", async () => {
+    const f = await unknown("Sync"); f.setOnline(true); await f.session.drivers.review(); f.session.pageState.edit(probe.id, "message", "typed"); f.registry.commit.mockRejectedValue(refused());
+    const leaving = resolveParticipants("logout"); await vi.waitFor(() => expect(f.session.state.departureVisible).toBe(true)); f.session.decideDeparture("save");
+    expect(await f.notice()).toEqual(notice("You can't be logged out yet", "Your change to Probe was not saved. Go to Probe to see why.", "page"));
+    await f.session.actOnDepartureNotice();
+    expect([await leaving, f.visible.value, f.session.state.currentPageId, f.session.pageState.snapshot(probe.id).drafts]).toEqual(["cancel", true, probe.id, { message: "typed" }]);
+  });
+  it("a save chosen at logout whose reply is lost can be checked, and the logout goes on", async () => {
+    const f = await unknown("Sync"); f.setOnline(true); await f.session.drivers.review(); f.session.pageState.edit(probe.id, "message", "sent"); f.registry.commit.mockRejectedValueOnce(lost());
+    const leaving = resolveParticipants("logout"); await vi.waitFor(() => expect(f.session.state.departureVisible).toBe(true)); f.session.decideDeparture("save");
+    expect(await f.notice()).toEqual(notice("You can't be logged out yet", means("Probe", "log out"), "check", "Log out anyway"));
+    expect([await f.session.actOnDepartureNotice(), await leaving, f.registry.commit.mock.calls.length]).toEqual([true, "proceed", 1]);
+  });
+  it("a refused Sync change is asked about at logout instead of ending it", async () => {
+    const f = await unknown("Sync"); f.setOnline(true); await f.session.drivers.review(); api.syncDriver.mockRejectedValueOnce(refused()); await f.session.drivers.syncNow("home"); await flushPromises();
+    const leaving = resolveParticipants("logout"); await vi.waitFor(() => expect(f.session.state.departureVisible).toBe(true)); f.session.decideDeparture("discard");
+    expect([await leaving, f.session.drivers.hasWork()]).toEqual(["proceed", false]);
+  });
+  it("a write of an earlier session that still runs is said too", async () => {
+    vi.useFakeTimers(); let participant; const f = await settings({ registerParticipant: (_id, value) => { participant = value; return () => {}; } }), wire = Promise.withResolvers();
+    await f.session.selectPage(probe.id); f.registry.commit.mockReturnValueOnce(wire.promise); f.session.pageState.edit(probe.id, "message", "sent"); void f.session.pageState.commit(probe.id, "message");
+    f.config.sessionGeneration = "next"; await vi.advanceTimersByTimeAsync(0); const settling = participant.settlePending("logout"); await vi.advanceTimersByTimeAsync(21_000);
+    expect(f.shown()?.message).toBe("Your change to Probe is still being saved or checked."); f.session.stayOnPage(); expect(await settling).toBe(false);
+    wire.reject(lost()); await vi.advanceTimersByTimeAsync(0);
   });
 });

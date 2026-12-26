@@ -4,7 +4,7 @@ import { settingsFieldGroups } from "./declarativeSettings.js";
 import { pinExplanation } from "./configurationProvenance.js";
 import { createOperationOwner } from "./operationOwner.js";
 import { bindContext, createSessionContext, retiredContext } from "./sessionContext.js";
-import { blocked, departurePage, KEPT, PROCEED } from "./settingsDeparture.js";
+import { blocked, departurePage, KEPT, PROCEED, SETTLE } from "./settingsDeparture.js";
 
 const copy = value => JSON.parse(JSON.stringify(value));
 export function validateSettingsInput(field, raw) {
@@ -453,7 +453,18 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
     if (!dirty(record) && !record.uncertain) return true;
     return commit(id);
   }
+  /** Settle, and name what is left. This includes writes that an earlier
+   * session sent, whose pages have been replaced since. */
+  async function settleDeparture() {
+    const sent = [...wires.values()].map(({ record }) => record);
+    if (await settle()) return PROCEED;
+    const running = [...wires.values()][0]?.record;
+    if (running) return blocked("busy", departurePage(running.page));
+    const uncertain = [...currentRecords(), ...sent].find(record => record.uncertain && !left(record));
+    return uncertain ? blocked("unconfirmed", departurePage(uncertain.page)) : PROCEED;
+  }
   async function resolveDeparture(ids, reason, confirmedDecision) {
+    if (confirmedDecision === SETTLE) return await settleDeparture();
     const current = capture(), selected = ids.map(id => records.get(recordKey(id))).filter(record => record && !left(record));
     const unresolved = record => dirty(record) || !!record.uncertain;
     // The record a new context replaced still names what the user was editing.

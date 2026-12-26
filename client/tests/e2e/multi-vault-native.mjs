@@ -225,6 +225,12 @@ async function settingsClosed(session) {
   }
 }
 
+async function vaultSwitchRefused(session) {
+  await session.poll(`document.querySelector(${JSON.stringify(`${top} h2`)})?.textContent === "The vault can't be switched yet"`);
+  assertEquals(await session.evaluate(`[...document.querySelectorAll(${JSON.stringify(`${top} button`)})].map(button => button.textContent.trim())`),
+    ["Switch anyway", "Stay here", "Check again"]);
+}
+
 // Close is pressed while the reply to "Check current status" is held: it waits
 // for that check and then closes by itself.
 async function closeDuringCheck(session, url) {
@@ -281,11 +287,21 @@ async function closeWhileUnreachable(session, url) {
     await settings(session, "alpha unreachable setting");
     assertEquals(await session.evaluate(`[...document.querySelectorAll(${JSON.stringify(`${recovery} button`)})].map(button => button.textContent.trim())`), ["Check current status"]);
     await refused();
+    await session.button("Stay here", top);
+    // Browser Back to the other vault asks the same way, and can go anyway.
+    await session.evaluate("history.back()");
+    await vaultSwitchRefused(session);
+    await session.button("Switch anyway", top);
+    await viewer(session, "beta", "betasavedcanary");
     assertEquals([lost, error], [["PUT", "GET"], undefined]);
   } finally {
     stop();
     await session.send("Fetch.disable");
   }
+  await session.evaluate("history.forward()");
+  await viewer(session, "alpha", "alpha held save");
+  await settings(session, "alpha unreachable setting");
+  await session.click('[aria-label="Close settings"]');
   await session.button("Check again", top);
   await settingsClosed(session);
 }
@@ -443,6 +459,9 @@ async function uncertainHistory(session, url, root, result) {
     await verifySettingsBytes(root, "alpha", "alpha held setting");
     await observeBackRestore(session);
     await response.release("ConnectionClosed");
+    // The Back that waited for this save now says why it can't happen.
+    await vaultSwitchRefused(session);
+    await session.button("Stay here", top);
     await session.poll(`[...document.querySelectorAll(${JSON.stringify(`${top} button`)})]
       .some(button => button.textContent.trim() === "Check current status" && !button.disabled)`);
     assertEquals(await session.evaluate(`[

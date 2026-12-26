@@ -2,7 +2,7 @@
 import { shallowRef, watch } from "vue";
 import { createAccountSettingsState } from "./accountSettingsState.js";
 import { accessPage, createIdentityAccessSettingsState } from "./identityAccessSettingsState.js";
-import { blocked, KEPT, PROCEED } from "./settingsDeparture.js";
+import { blocked, KEPT, PROCEED, SETTLE } from "./settingsDeparture.js";
 import { resolveParticipantSettlement } from "./sessionActions.js";
 import { getToastOptions } from "./helpers.js";
 import { createOwnershipScope } from "../shared/ownership.js";
@@ -136,20 +136,22 @@ export function createIdentitySettingsControllers({ session, config = session.sn
     }
     return null;
   }
+  async function settle() {
+    const group = active.value;
+    for (const kind of work()) if (!await group[kind].settle()) return false;
+    synchronize(); return true;
+  }
   return Object.freeze({ blocker, sessionKey: session.key, captureSession: session.capture, captureCredential: session.captureCredential,
     get account() { return active.value.account; }, get access() { return active.value.access; },
     retainedWork, work, hasWork: () => work().length > 0, departurePages,
-    async settle() {
-      const group = active.value;
-      for (const kind of work()) if (!await group[kind].settle()) return false;
-      synchronize(); return true;
-    },
+    settle,
     async resolveDeparture(reason, decision) {
       for (const kind of work()) await active.value[kind][kind === "account" ? "waitForWrite" : "settle"]();
       const group = active.value, kinds = work();
       if (!kinds.length) { synchronize(); return PROCEED; }
       const waiting = blocker();
       if (waiting) return waiting;
+      if (decision === SETTLE) return await settle() ? PROCEED : blocker() ?? PROCEED;
       const pages = departurePages();
       const choice = decision ?? await confirmDeparture({ reason, pages, canSave: pages.every(page => page.canSave) });
       if (!["save", "discard"].includes(choice)) return KEPT;

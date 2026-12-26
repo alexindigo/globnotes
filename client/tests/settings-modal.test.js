@@ -433,6 +433,10 @@ describe("review repairs: R13 real inventory policy wires participate in protect
       await open("core:plugins"); inventoryButton().click(); await flushPromises();
       pending = resolveParticipants("logout"); await flushPromises();
       wire.reject({ response: { status: 503, data: { detail: "policy persisted but activation failed" } } }); await flushPromises();
+      const notice = document.querySelector('[data-modal-top="true"]');
+      expect([notice.querySelector("h2").textContent, [...notice.querySelectorAll("[data-settings-actions] button")].map(el => el.textContent.trim())])
+        .toEqual(["You can't be logged out yet", ["Log out anyway", "Stay here", "Check again"]]);
+      button("Stay here", notice).click();
       expect(await pending).toBe("cancel"); expect(hasUnsavedWork()).toBe(true);
     } finally { wire.resolve({ policy: { revision: 1, signature: "late" } }); await flushPromises(); if (pending) await pending; }
   });

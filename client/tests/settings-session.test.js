@@ -9,7 +9,7 @@ import { findPage, settingsPages } from "../settingsRegistry.js";
 import { pluginCatalog } from "../pluginRuntime.js";
 import { createAttentionRegistry } from '../attention.js';
 import * as api from "../api.js";
-import { KEPT, PROCEED } from "../settingsDeparture.js";
+import { blocked, KEPT, PROCEED } from "../settingsDeparture.js";
 
 vi.mock("../pluginRuntime.js", async () => {
   const { ref } = await import("vue");
@@ -487,8 +487,14 @@ describe("aggregated session participant and departure decisions", () => {
   });
   it.each(["inventory", "pageState", "permissions", "core"])("stops settlement when %s fails", async owner => {
     const f = fixture(), owners = ["inventory", "pageState", "permissions", "core"];
-    f[owner].settle.mockResolvedValue(false); expect(await f.participant.settlePending()).toBe(false);
-    for (const later of owners.slice(owners.indexOf(owner) + 1)) expect(f[later].settle).not.toHaveBeenCalled();
+    const steps = { inventory: f.inventory.resolveDeparture, pageState: f.pageState.resolveDeparture, permissions: f.permissions.settle, core: f.core.settle };
+    f.records[pluginPage.id] = {}; f.permissionRecords.a.draft = {}; f.permissionRecords.a.busy = owner === "permissions"; f.permissions.settle.mockResolvedValue(owner !== "permissions");
+    f.core.hasWork.mockReturnValue(true); if (owner === "core") f.core.brandSnapshot.mockReturnValue({ unknown: true });
+    if (["inventory", "pageState"].includes(owner)) steps[owner].mockResolvedValue(blocked("busy", { id: "p", label: "It" }));
+    const settling = f.participant.settlePending("logout"); await flushPromises();
+    expect([f.session.state.departureNotice?.title, f.session.state.departureVisible]).toEqual(["You can't be logged out yet", false]);
+    f.session.stayOnPage(); expect(await settling).toBe(false);
+    for (const later of owners.slice(owners.indexOf(owner) + 1)) if (later !== "permissions") expect(steps[later]).not.toHaveBeenCalled();
   });
   it("aggregates all retained labels/capabilities and shares a pending decision without replacing it", async () => {
     const f = fixture(); f.records[pluginPage.id] = { dirty: true, canSave: false };
@@ -531,9 +537,13 @@ describe("aggregated session participant and departure decisions", () => {
   });
   it("permission retries stop on failure and branding saves must leave the owner clean", async () => {
     const f = fixture(); f.permissionRecords.a.draft = {}; f.permissions.retry.mockResolvedValue(false);
-    expect(await f.participant.save()).toBe(false); expect(f.core.settle).not.toHaveBeenCalled();
+    const refused = async label => {
+      const saving = f.participant.save(); await flushPromises(); expect(f.session.state.departureNotice.message).toBe(`Your change to ${label} was not saved. Go to ${label} to see why.`);
+      f.session.stayOnPage(); return await saving;
+    };
+    expect(await refused("Permissions for A")).toBe(false); expect(f.core.settle).not.toHaveBeenCalled();
     f.permissionRecords.a.draft = null; f.core.hasWork.mockReturnValue(true);
-    expect(await f.participant.save()).toBe(false); expect(f.core.saveBrand).toHaveBeenCalledOnce();
+    expect(await refused("Branding")).toBe(false); expect(f.core.saveBrand).toHaveBeenCalledOnce();
   });
   it("retains invalid raw drafts on cancelled close and commits only explicit valid departure through the real page owner", async () => {
     const f = fixture({ createPages: createSettingsPageState });
