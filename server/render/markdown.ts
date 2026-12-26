@@ -12,6 +12,7 @@ import Prism from "prismjs";
 // Loads every language grammar into the Prism singleton (mirrors the
 // ToastUI code-syntax-highlight "-all" bundle the client used).
 import loadLanguages from "prismjs/components/index.js";
+import { installTaskLists } from "./task_lists.ts";
 
 loadLanguages();
 
@@ -109,5 +110,6 @@ export function createMarkdown(): MarkdownIt {
   md.renderer.rules.fence = (tokens, idx) =>
     fenceHtml(tokens[idx].info, tokens[idx].content);
 
+  installTaskLists(md);
   return md;
 }

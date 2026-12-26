@@ -112,6 +112,28 @@ Deno.test("render: a numbered list keeps the number it starts with", async () =>
   }
 });
 
+Deno.test("render: task items get a disabled checkbox, other brackets stay text", async () => {
+  const vault = await Deno.makeTempDir();
+  try {
+    setupState(vault, null);
+    const box = '<input class="task-list-checkbox" type="checkbox" disabled=""';
+    assertEquals(
+      await renderMarkdown("- [ ] open **now**\n  1. [x] done\n- [ ]\n"),
+      '<ul data-source-line="0" data-line="L1"><li class="task-list-item">' +
+        `<p>${box}>open <strong>now</strong></p>\n` +
+        '<ol data-source-line="1" data-line="L2"><li class="task-list-item">' +
+        `<p>${box} checked="">done</p>\n</li>\n</ol>\n</li>\n` +
+        '<li data-source-line="2" data-line="L3"><p>[ ]</p>\n</li>\n</ul>\n',
+    );
+    assertEquals(
+      await renderMarkdown("[ ] not in a list"),
+      '<p data-source-line="0" data-line="L1">[ ] not in a list</p>\n',
+    );
+  } finally {
+    await Deno.remove(vault, { recursive: true });
+  }
+});
+
 Deno.test("render: default plugins", async (t) => {
   const vault = await Deno.makeTempDir();
   try {
