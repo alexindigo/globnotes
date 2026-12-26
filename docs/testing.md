@@ -423,6 +423,14 @@ temporary index (`GIT_INDEX_FILE`) or to re-run a commit's check:
 GLOBNOTES_CHECK_BASE=HEAD~1 git hook run pre-commit   # the change HEAD~1..index
 ```
 
+`GLOBNOTES_CHECK_LAUNCHER=<program>` runs both steps somewhere else, for example
+on a cloud machine when this one is busy. The program takes the same arguments as
+`run.sh` (`[--browser] --source DIR --run-dir DIR -- COMMAND...`), runs the
+command with the snapshot's own `run.sh`, brings `logs/` and `artifacts/` back
+into the run directory, and exits with the command's status, or non-zero if it
+lost contact. The snapshot, the selection, the gates and their limits stay the
+same.
+
 ### What a change selects
 
 The selection (`scripts/select-checks.ts`) reads the snapshot. Every choice is
