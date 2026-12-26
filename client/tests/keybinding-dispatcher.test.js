@@ -36,11 +36,7 @@ function keyEvent(type, which, options = {}) {
 }
 
 function pressKey(which, options = {}) {
-  // A browser sends no keypress with modifiers. Bare letters have both.
-  const hasModifiers = MODIFIER_PROPS.some((p) => options[p]);
-  document.dispatchEvent(
-    keyEvent(hasModifiers ? "keydown" : "keypress", which, options),
-  );
+  document.dispatchEvent(keyEvent("keydown", which, options));
 }
 
 describe("dispatcher", () => {

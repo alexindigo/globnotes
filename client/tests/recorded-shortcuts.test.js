@@ -27,7 +27,7 @@ describe.each(["MacIntel", "Win32", "Linux x86_64"])("recorded shortcuts on %s",
   });
   afterEach(() => {
     setLayer("custom");
-    for (const action of [...ACTIONS, TOPICS.APP_GO_HOME]) removeCustomBinding(action);
+    for (const action of [...ACTIONS, TOPICS.APP_GO_HOME, TOPICS.APP_NEW_NOTE]) removeCustomBinding(action);
     setLayer("obsidian");
     field.remove();
     for (const release of releases) release();
@@ -84,6 +84,30 @@ describe.each(["MacIntel", "Win32", "Linux x86_64"])("recorded shortcuts on %s",
     expect(await press(document.body, keys)).toEqual({ ran: [TOPICS.APP_OPEN_SETTINGS], taken: true });
     setCustomBinding(TOPICS.APP_GO_HOME, { mac: "Ctrl+J", other: "Ctrl+J" });
     expect(await press(document.body, keys)).toEqual({ ran: [TOPICS.APP_GO_HOME], taken: true });
+  });
+
+  it.runIf(platform === "MacIntel")("a new Ctrl+Option shortcut wins over one stored by its character", async () => {
+    // Earlier versions stored Ctrl+Option+H as "Ctrl+Alt+\u02D9".
+    const keys = ["\u02D9", 72, { ctrlKey: true, altKey: true }];
+    const old = { mac: "Ctrl+Alt+\u02D9", other: "Ctrl+Alt+\u02D9" };
+    setLayer("custom");
+    setCustomBinding(TOPICS.APP_OPEN_SETTINGS, old);
+    expect(await press(document.body, keys)).toEqual({ ran: [TOPICS.APP_OPEN_SETTINGS], taken: true });
+    expect(record(TOPICS.APP_NEW_NOTE, keys).stored).toBe("Ctrl+Alt+H");
+    expect(await press(document.body, keys)).toEqual({ ran: [TOPICS.APP_NEW_NOTE], taken: true });
+    setCustomBinding(TOPICS.APP_OPEN_SETTINGS, old);
+    expect(await press(document.body, keys)).toEqual({ ran: [TOPICS.APP_OPEN_SETTINGS], taken: true });
+  });
+
+  it("a newer shortcut on another key does not take a character's own", async () => {
+    // French: "&" is on the key of the "1", which the numeric keypad has too.
+    const ampersand = ["&", 49, { ctrlKey: true }], keypad = ["1", 97, { ctrlKey: true }];
+    record(TOPICS.APP_OPEN_SETTINGS, ampersand);
+    record(TOPICS.APP_NEW_NOTE, keypad);
+    expect([await press(document.body, ampersand), await press(document.body, keypad)]).toEqual([
+      { ran: [TOPICS.APP_OPEN_SETTINGS], taken: true },
+      { ran: [TOPICS.APP_NEW_NOTE], taken: true },
+    ]);
   });
 
   it("refuses a key that cannot be a shortcut and waits for another", () => {

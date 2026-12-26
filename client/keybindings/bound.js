@@ -8,7 +8,7 @@ import { computed } from "vue";
 // Cycle note: commands.js reads the bindings; both sides use the imports
 // inside functions only, never at module-evaluation time.
 import { hasCommand } from "../commands.js";
-import { isMac, platformKey, pressedShortcuts, shortcutName } from "./keys.js";
+import { isMac, isRecordedByKey, platformKey, pressedShortcuts, shortcutName } from "./keys.js";
 import { ACTIONS } from "./layers.js";
 import { effectiveBindings } from "./store.js";
 
@@ -32,14 +32,18 @@ export function boundKeys() {
  * plugin's command changes, not on every key. When two actions have the same
  * key, the later one has it. */
 const shortcuts = () =>
-  computed(() => new Map(boundKeys().map((entry) => [shortcutName(entry.key), entry])));
+  computed(() => new Map(boundKeys().map((entry, order) => [shortcutName(entry.key), { ...entry, order }])));
 const macShortcuts = shortcuts(), otherShortcuts = shortcuts();
 
 /** The entry of boundKeys that a keydown means, or undefined. `byCharacter`
- * tells the match on the character from the one on the key. */
+ * tells the match on the character from the one on the key. The character goes
+ * first, but where Settings has recorded the same press both ways, the later
+ * entry has it. */
 export function boundShortcut(event) {
   const bound = (isMac() ? macShortcuts : otherShortcuts).value;
-  for (const [index, pressed] of pressedShortcuts(event).entries()) {
-    if (bound.has(pressed)) return { ...bound.get(pressed), byCharacter: index === 0 };
-  }
+  const found = pressedShortcuts(event)
+    .map((pressed, index) => bound.has(pressed) && { ...bound.get(pressed), byCharacter: index === 0 })
+    .filter(Boolean);
+  if (isRecordedByKey(event)) found.sort((a, b) => b.order - a.order);
+  return found[0];
 }

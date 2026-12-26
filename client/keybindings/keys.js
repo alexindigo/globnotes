@@ -86,13 +86,19 @@ const NAMED_KEYS = new Set([
   "ArrowRight", "Home", "End", "PageUp", "PageDown",
 ]);
 
+/** Whether Settings records the key and not its character: Option changes the
+ * character also when Ctrl or Cmd keep it from being typed ("Ctrl+Alt+H").
+ * Earlier versions recorded the character. */
+export const isRecordedByKey = (event) =>
+  isMac() && event.altKey && (event.ctrlKey || event.metaKey) && !!keyCap(event);
+
 /** The shortcut that Settings stores for a keydown, or null for a key that
- * cannot be one. Option changes the character also when Ctrl or Cmd keep it
- * from being typed; the key is recorded then ("Ctrl+Alt+H"). */
+ * cannot be one. */
 export function recordedShortcut(event) {
-  const optionCap = isMac() && event.altKey && (event.ctrlKey || event.metaKey) && keyCap(event);
   const name = NAMED_KEYS.has(event.key) ? event.key
-    : optionCap || (event.key.length === 1 ? event.key.toUpperCase() : null);
+    : isRecordedByKey(event) ? keyCap(event)
+    : event.key.length === 1 ? event.key.toUpperCase()
+    : null;
   return name && [...heldModifiers(event), name].join("+");
 }
 
