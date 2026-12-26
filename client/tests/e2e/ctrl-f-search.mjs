@@ -5,6 +5,7 @@
 // Cmd shortcuts work. Chromium only reports the Mac platform here.
 // A custom editor shortcut with the Cmd or Windows/Super key, and one with
 // "+", work with their own keys and no others, in both editors.
+// With a Mac keyboard, a custom Option shortcut leaves what Option types.
 // Typora's Ctrl+Shift+K makes a code block; CodeMirror's own deletes the line.
 import { bootServer } from "../../../tests/helpers/boot.ts";
 import { applicationServer } from "./http-origin.mjs";
@@ -296,6 +297,37 @@ try {
   await page.poll(`document.querySelector("ul.switcher-results") !== null`);
   check("Cmd+O opens the quick switcher", true);
   await checkBold("Mac", "Cmd+J", { ...keyJ, modifiers: META }, { ...keyJ, modifiers: CTRL });
+
+  // -- Mac keyboard: Option+L types "@" on a German layout ------------------
+  const optionL = async () => {
+    const key = { key: "@", modifiers: 1, ...keyOf("l") };
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", text: "@", ...key });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+  };
+  const settingsOpen = `document.querySelector("#settings-modal-title") !== null`;
+  await page.evaluate(`localStorage.setItem("globnotes-keybindings", "custom");
+    localStorage.setItem("globnotes-keybindings-custom", ${JSON.stringify(JSON.stringify({ "app:open-settings": { mac: "Alt+L", other: "Alt+L" } }))});`);
+  await Deno.writeTextFile(`${vault}/option.md`, "word");
+  for (const [mode, text] of [["source", ".cm-content"], ["edit", ".ProseMirror p"]]) {
+    await page.goto(`${server.baseUrl}/option#${mode}`);
+    await page.poll(`document.querySelector("${text}")?.textContent === "word"`);
+    await page.click(text);
+    await page.key("End", { windowsVirtualKeyCode: 35 });
+    await optionL();
+    const result = await page.evaluate(`({ text: document.querySelector("${text}").textContent, settings: ${settingsOpen} })`);
+    check(
+      `Mac, #${mode}: Option+L types "@" although it is a shortcut`,
+      JSON.stringify(result) === JSON.stringify({ text: "word@", settings: false }),
+      JSON.stringify(result),
+    );
+    // Undone, so that leaving the note asks nothing.
+    await page.key("Backspace", { windowsVirtualKeyCode: 8 });
+  }
+  await page.goto(`${server.baseUrl}/long`);
+  await page.poll(`document.querySelector(".rendered-markdown") !== null`);
+  await optionL();
+  await page.poll(settingsOpen);
+  check("Mac: the same Option+L opens Settings outside text input", true);
 
   if (failures > 0) {
     console.log(`CTRLF: ${failures} failure(s)`);

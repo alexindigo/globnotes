@@ -8,9 +8,9 @@
  *
  * - App-level actions ("binding: app" in ACTIONS) are bound here via
  *   Mousetrap from the active layer, rebound on every layer change.
- *   Combos with Ctrl, Cmd or Alt bind globally so they work inside the
- *   editors; bare and shifted keys bind normally so they never fire
- *   while typing.
+ *   isGlobalKey (keys.js) decides which ones bind globally, so that they
+ *   work inside form fields and editors; the others bind normally and never
+ *   fire while typing.
  * - Editor-internal actions ("binding: editor") are injected into the
  *   mounted editor's keymap (CM6 compartment / Milkdown keymap), which
  *   publish editor:* actions on the bus.

@@ -5,8 +5,8 @@
  * binding:"editor" actions and publish them on the editor action channel,
  * and shadow global app-level shortcuts so editor-internal defaults
  * (CM6's Mod-Enter insertBlankLine / Mod-I selectParentSyntax, Milkdown's
- * Mod-E inline code) can't double-fire under a rebound key. Bare and shifted
- * keys are never shadowed, so typing still works. A key whose action the
+ * Mod-E inline code) can't double-fire under a rebound key. Keys that type
+ * (isGlobalKey in keys.js) are never shadowed. A key whose action the
  * editor cannot do is not claimed at all: it stays with the editor's defaults
  * or the browser (the rich editor has no find of its own, so Mod-F is the
  * browser's).

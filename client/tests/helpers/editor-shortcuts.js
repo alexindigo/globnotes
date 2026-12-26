@@ -2,7 +2,7 @@
 // keyboard reports it. CodeMirror and ProseMirror read the platform once, when
 // they load, so each platform needs its own test file, which sets
 // navigator.platform before it imports this one.
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { MilkdownProvider } from "@milkdown/vue";
 import { EditorView } from "@codemirror/view";
@@ -10,11 +10,13 @@ import { EditorView } from "@codemirror/view";
 import { publish, subscribe, TOPICS } from "../../bus/index.js";
 import MarkdownEditor from "../../components/MarkdownEditor.vue";
 import WysiwygEditorInner from "../../components/WysiwygEditorInner.vue";
+import { registerPluginCommand } from "../../commands.js";
 import { createCoreSettingsAdapters } from "../../coreSettingsAdapters.js";
+import { initDispatcher } from "../../keybindings/dispatcher.js";
 import { SESSION_ACTIONS } from "../../keybindings/editor-keymap.js";
 import { isMac, platformKey } from "../../keybindings/keys.js";
 import { ACTIONS, LAYERS } from "../../keybindings/layers.js";
-import { effectiveBindings, removeCustomBinding, setLayer } from "../../keybindings/store.js";
+import { effectiveBindings, removeCustomBinding, setCustomBinding, setLayer } from "../../keybindings/store.js";
 import { sourceActionMap } from "../../sourceEditorActions.js";
 import { wysiwygCommandMap } from "../../wysiwygEditorActions.js";
 
@@ -136,5 +138,96 @@ export function testEditorShortcuts(exceptions = []) {
       expect(own.events).toEqual([action]);
       expect({ ...pressed, taken: event.defaultPrevented }).toEqual({ ...own, taken: true });
     });
+  });
+}
+
+const PLUGIN_COMMAND = "plugin:sample:stamp";
+
+/** A keydown with exactly the fields that a browser reports. */
+function reported(key, keyCode, fields) {
+  const event = new KeyboardEvent("keydown", { key, keyCode, bubbles: true, cancelable: true, ...fields });
+  Object.defineProperty(event, "which", { value: keyCode }); // Mousetrap reads it.
+  return event;
+}
+
+/** App and plugin shortcuts beside typing, with the page's dispatcher and each
+ * real editor's own keymap both listening. */
+export function testTypedCharacters() {
+  const altKey = true, ctrlKey = true, shiftKey = true, modifierAltGraph = true;
+  // [custom shortcut, the event's key, key code and fields]
+  const typed = isMac()
+    ? [
+      // A German keyboard, then a US one. Firefox adds AltGraph to Option.
+      ["Alt+@", "@", 76, { altKey }],
+      ["Alt+@", "@", 76, { altKey, modifierAltGraph }],
+      ["Alt+L", "@", 76, { altKey }],
+      ["Alt+Shift+L", "\uFB02", 76, { altKey, shiftKey }],
+      ["Alt+\u0152", "\u0153", 81, { altKey }],
+      ["Alt+Shift+\u0152", "\u0152", 81, { altKey, shiftKey }],
+    ]
+    : [
+      // Chromium and Firefox report AltGr as AltGraph, without Ctrl and Alt.
+      // The first is the built-in Ctrl+Alt+N on a Polish keyboard.
+      ["Ctrl+Alt+Q", "\u0144", 78, { modifierAltGraph }],
+      ["Ctrl+Alt+Q", "@", 81, { modifierAltGraph }],
+      ["Ctrl+Alt+Shift+L", "\u0141", 76, { modifierAltGraph, shiftKey }],
+    ];
+  const pressed = isMac()
+    ? [
+      ["Ctrl+Alt+Q", "\u0153", 81, { ctrlKey, altKey }],
+      ["Ctrl+Alt+Q", "\u0153", 81, { ctrlKey, altKey, modifierAltGraph }],
+      ["Cmd+J", "j", 74, { metaKey: true }],
+      ["Alt+Enter", "Enter", 13, { altKey }],
+    ]
+    : [
+      ["Ctrl+Alt+Q", "q", 81, { ctrlKey, altKey }],
+      ["Alt+L", "l", 76, { altKey }],
+      ["Alt+Shift+L", "L", 76, { altKey, shiftKey }],
+      ["Alt+Enter", "Enter", 13, { altKey }],
+    ];
+  const actions = [TOPICS.APP_OPEN_SETTINGS, PLUGIN_COMMAND];
+  const rows = (keys) => actions.flatMap((action) => keys.map((row) => [action, ...row]));
+
+  describe.each(Object.keys(EDITORS))("typing in the %s editor", (name) => {
+    let ran = [];
+    beforeAll(() => {
+      initDispatcher();
+      const release = registerPluginCommand("sample", { id: "stamp", label: "Stamp", target: "browser" }, () => ran.push(PLUGIN_COMMAND));
+      return release;
+    });
+    afterEach(() => {
+      setLayer("custom");
+      actions.forEach(removeCustomBinding);
+      setLayer("obsidian");
+    });
+
+    async function press(event) {
+      ran = [];
+      const { events } = await outcome(EDITORS[name], (target) => {
+        // A browser says so for every editor; jsdom does not know it.
+        Object.defineProperty(target, "isContentEditable", { value: true });
+        target.dispatchEvent(event);
+      });
+      return { ran: [...events, ...ran], taken: event.defaultPrevented };
+    }
+    function bind(action, shortcut) {
+      setLayer("custom");
+      setCustomBinding(action, { mac: shortcut, other: shortcut });
+    }
+
+    it.each(rows(typed))("%s on %s leaves the character %s", async (action, shortcut, ...event) => {
+      bind(action, shortcut);
+      expect(await press(reported(...event))).toEqual({ ran: [], taken: false });
+    });
+    it.each(rows(pressed))("%s on %s runs once", async (action, shortcut, ...event) => {
+      bind(action, shortcut);
+      expect(await press(reported(...event))).toEqual({ ran: [action], taken: true });
+    });
+    it.each([["n", 78, TOPICS.APP_NEW_NOTE], ["h", 72, TOPICS.APP_GO_HOME]])(
+      "the built-in Ctrl+Alt+%s runs once",
+      async (key, keyCode, action) => {
+        expect(await press(reported(key, keyCode, { ctrlKey, altKey }))).toEqual({ ran: [action], taken: true });
+      },
+    );
   });
 }

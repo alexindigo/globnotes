@@ -36,6 +36,7 @@ const MODIFIERS = new Map([
   ["shift", { mousetrap: "shift", editor: "Shift" }],
 ]);
 const SHIFT = MODIFIERS.get("shift");
+const ALT = MODIFIERS.get("alt");
 
 /** A key's modifiers and the key itself, which can be "+" ("Shift++"). Null
  * when a modifier is not one of ours. */
@@ -56,12 +57,20 @@ export function toMousetrap(key) {
       .join("+");
 }
 
-/** Whether an app-level shortcut also works while typing in a form field or
- * an editor: only with Ctrl, Cmd or Alt. A key that is bare or only shifted
- * ("E", "Shift+E", "+") types text there. */
+/** Whether an app-level shortcut also works in a form field or an editor. One
+ * that is typing there does not: a key that is bare or only shifted ("E",
+ * "Shift+E", "+"), and on a Mac also a character with Option ("Alt+L").
+ *
+ * AltGr needs no rule. Chromium and Firefox report a character typed with it
+ * without Ctrl and Alt, on Windows too, so it never looks like "Ctrl+Alt+N".
+ * Do not test for "AltGraph" instead: Firefox on a Mac reports that for every
+ * Option key. */
 export function isGlobalKey(key) {
-  const modifiers = keyParts(key)?.modifiers ?? [];
-  return modifiers.some((modifier) => modifier !== SHIFT);
+  const { modifiers = [], name = "" } = keyParts(key) ?? {};
+  const optionTypes = isMac() && name.length === 1;
+  return modifiers.some((modifier) =>
+    modifier !== SHIFT && !(modifier === ALT && optionTypes)
+  );
 }
 
 const editorName = (modifiers, name) =>
