@@ -76,6 +76,8 @@ export function createPluginPermissionController({ readView, writeView, readPend
   const sessionKey = ref("initial"), ownerKey = ref("initial"), eligible = ref(false), writable = ref(false), pendingRequests = ref([]);
   const namespaces = new Map(), queues = new Map(), reviews = new Map();
   let epoch = 0, pendingGeneration = 0, disposed = false;
+  // Left by the user while unconfirmed; it waits until its row is opened again.
+  const left = record => record.left && record.unknown;
   const retained = record => !!record.draft || record.pending > 0 || record.inFlight > 0 || record.unknown;
   /** Records belong to an account in a vault; the session only fences requests. */
   function namespace() {
@@ -87,7 +89,7 @@ export function createPluginPermissionController({ readView, writeView, readPend
     const records = namespace().records;
     if (!records.has(id)) records.set(id, { id, plugin: null, view: null, available: true,
       pending: 0, inFlight: 0, loadGeneration: 0, intentVersion: 0, draft: null, error: "", status: "unloaded",
-      needsReview: false, unknown: false, readBack: false, reviewing: false });
+      needsReview: false, unknown: false, readBack: false, left: false, reviewing: false });
     return records.get(id);
   }
   function snapshot(id) {
@@ -207,7 +209,7 @@ export function createPluginPermissionController({ readView, writeView, readPend
     const base = permissionControls(record.view), controls = intentControls(record.view, intent);
     const ownerEpoch = epoch, version = ++record.intentVersion;
     const active = () => !disposed && eligible.value && ownerEpoch === epoch;
-    record.draft = { intent: copy(intent), base, controls, version }; record.pending++; ++record.loadGeneration;
+    record.draft = { intent: copy(intent), base, controls, version }; record.left = false; record.pending++; ++record.loadGeneration;
     const queueKey = `${ownerKey.value}\0${id}`, previous = queues.get(queueKey) ?? Promise.resolve();
     const task = previous.then(async () => {
       if (!active()) return false;
@@ -279,11 +281,26 @@ export function createPluginPermissionController({ readView, writeView, readPend
   }
   function discard(id) {
     const record = ensure(id);
-    if (record.pending || record.inFlight) return false;
-    record.draft = null; record.error = ""; record.needsReview = false; record.unknown = false; record.status = "idle";
+    const unread = record.unknown && !record.readBack;
+    if (record.pending || record.inFlight || unread && !left(record)) return false;
+    if (!left(record)) clearChoice(record);
     for (const [requestId, draft] of namespace().requestDrafts) if (draft.pluginId === id) namespace().requestDrafts.delete(requestId);
     return true;
   }
+  function clearChoice(record) {
+    record.draft = null; record.error = ""; record.needsReview = false; record.unknown = false; record.left = false; record.status = "idle";
+  }
+  /** Leave an unconfirmed decision as it is. Sends nothing and claims nothing. */
+  function leaveUnconfirmed(id) { const record = ensure(id); record.left = record.unknown; }
+  /** Take that back for one plugin, or for all; answers which ones waited. */
+  function open(id) {
+    const waiting = [...namespace().records.values()].filter(record => left(record) && (id === undefined || record.id === id));
+    for (const record of waiting) record.left = false;
+    return waiting.map(record => record.id);
+  }
+  const openRecord = record => retained(record) && !left(record);
+  const editedRequests = () => [...namespace().requestDrafts.values()].filter(draft => draft.edited).map(draft => draft.pluginId);
+  const idsOf = included => [...new Set([...namespace().records.values()].filter(record => record.draft && included(record)).map(record => record.id).concat(editedRequests()))];
   function defer(requestId) { namespace().deferred.add(requestId); }
   function requestChoices(request) {
     const drafts = namespace().requestDrafts;
@@ -304,15 +321,17 @@ export function createPluginPermissionController({ readView, writeView, readPend
   async function settle() {
     const recordList = [...namespace().records.values()];
     await Promise.all([...queues.values(), ...reviews.values()]);
-    return recordList.every(record => !record.pending && !record.inFlight && !record.unknown);
+    return recordList.every(record => !record.pending && !record.inFlight && (!record.unknown || record.left));
   }
   return { snapshot, permissionView, load, reconcile, setSession, refreshPending, pendingRequests, requestChoices, editRequest,
     approve: (id, kind, scope, expectedView) => admit(id, { type: "approve", kind, scope }, false, expectedView),
     remove: (id, kind, coverage, expectedView) => admit(id, { type: "remove", kind, coverage }, false, expectedView),
     setMaster: (id, value) => admit(id, { type: "master", value }),
     decide: (id, request, decision, allowNetwork, scopes = []) => admit(id, { type: "decision", requestId: request.id, kind: request.kind, decision, allowNetwork, scopes }),
-    review, retry, discard, defer, nextRequest, settle,
-    hasWork: () => [...namespace().records.values()].some(retained) || [...namespace().requestDrafts.values()].some(draft => draft.edited),
-    recoveryIds: () => [...new Set([...namespace().records.values()].filter(record => record.draft).map(record => record.id).concat([...namespace().requestDrafts.values()].filter(draft => draft.edited).map(draft => draft.pluginId)))],
+    review, retry, discard, defer, nextRequest, settle, leaveUnconfirmed, open,
+    hasWork: () => [...namespace().records.values()].some(openRecord) || editedRequests().length > 0,
+    recoveryIds: () => idsOf(() => true),
+    // What leaving still has to decide.
+    departureIds: () => idsOf(openRecord),
     dispose() { disposed = true; epoch++; pendingGeneration++; pendingRequests.value = []; } };
 }

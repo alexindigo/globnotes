@@ -66,7 +66,7 @@ function noticeMessage({ reason, page, saved, edits, note }, elsewhere, canLeave
   if (reason === "failed") {
     return `Your change to ${label} was not saved. ${elsewhere ? `Go to ${label} to see why.` : "See the message on this page."}`;
   }
-  return saved ? `Your change to ${label} was saved, but the result could not be read yet.`
+  return saved ? `Your change to ${label} was saved, but the result could not be read yet.${canLeaveUnconfirmed ? " That page will still offer to check." : ""}`
     : `It is not known whether your change to ${label} was saved.${canLeaveUnconfirmed ? LEAVE_MEANING : note ? ` ${note}` : ""}`;
 }
 

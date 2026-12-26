@@ -255,11 +255,13 @@ describe("every row of the silent refusals", () => {
     await f.controller.setAutoEnable(false);
     expect(await f.controller.resolveDeparture("leaving")).toEqual(blocked("unconfirmed", pluginsPage, { saved: true }));
   });
-  it("row 8: a permission write that ends unknown while leaving waits asks what to do", async () => {
-    const f = await settings(); await permissionChoice(f); const wire = Promise.withResolvers(); api.putPluginPermissions.mockReturnValueOnce(wire.promise);
+  it("row 8: a permission write that ends unknown while leaving waits is unconfirmed until a check answers", async () => {
+    const f = await settings(); await permissionChoice(f); const wire = Promise.withResolvers(); api.putPluginPermissions.mockReturnValueOnce(wire.promise); api.getPluginPermissions.mockRejectedValue(lost());
     const saving = f.session.permissions.setMaster("probe", true); await flushPromises();
     const leaving = f.session.requestClose(); wire.reject(lost());
-    expect([await decide(f, leaving, "cancel"), await saving, f.visible.value, f.shown()]).toEqual([false, false, true, null]);
+    expect([await leaving, await saving, f.shown()]).toEqual([false, false, notice(closeTitle, mayBeSaved("Permissions for Probe"), "check", "Close anyway")]);
+    api.getPluginPermissions.mockResolvedValue(permissionView);
+    expect([await decide(f, f.session.actOnDepartureNotice(), "cancel"), f.visible.value, f.shown()]).toEqual([false, true, null]);
   });
   it("row 8: a permission write still running after the wait is busy", async () => {
     vi.useFakeTimers(); const f = await settings(); await permissionChoice(f); const wire = Promise.withResolvers(); api.putPluginPermissions.mockReturnValueOnce(wire.promise);
@@ -279,9 +281,11 @@ describe("every row of the silent refusals", () => {
     f.config.sessionGeneration = "next"; await nextTick(); f.session.decideDeparture("cancel");
     expect([await leaving, f.shown()]).toEqual([false, notice(closeTitle, "Your account, access or vault changed in the meantime. Your edits to Permissions for Probe are kept.", null)]);
   });
-  it("row 9: Discard drops a permission choice whose outcome is unread", async () => {
+  it("row 9: Discard drops an unknown permission choice once a check has answered", async () => {
     const f = await settings(); await permissionChoice(f); api.putPluginPermissions.mockRejectedValue(lost()); api.getPluginPermissions.mockRejectedValue(lost());
-    await f.session.permissions.setMaster("probe", true); expect(f.session.permissions.snapshot("probe")).toMatchObject({ unknown: true, readBack: false });
+    await f.session.permissions.setMaster("probe", true);
+    expect([f.session.permissions.discard("probe"), f.session.permissions.snapshot("probe")]).toEqual([false, expect.objectContaining({ unknown: true, readBack: false })]);
+    api.getPluginPermissions.mockResolvedValue(permissionView); await f.session.permissions.review("probe");
     expect([await decide(f, f.session.requestClose(), "discard"), f.visible.value, f.session.permissions.snapshot("probe").draft]).toEqual([true, false, null]);
   });
   it("row 10: a lost branding save is unconfirmed; a running check is waited for", async () => {
@@ -370,7 +374,7 @@ describe("every row of the silent refusals", () => {
 
 it("a page starts loading in the turn that shows it, before it can render", async () => {
   const activate = vi.fn(), started = [];
-  const f = await settings({ createDrivers: () => ({ state: {}, activate, resolveDeparture: async () => PROCEED, dispose() {} }) });
+  const f = await settings({ createDrivers: () => ({ state: {}, activate, open() {}, resolveDeparture: async () => PROCEED, dispose() {} }) });
   closes.push(watch(() => f.session.state.currentPageId, () => queueMicrotask(() => started.push(activate.mock.calls.length)), { flush: "sync" }));
   expect([await f.session.selectPage("core:sync"), started]).toEqual([true, [1]]);
 });
@@ -541,5 +545,89 @@ describe("logout and session handoffs do not go around an unknown Access write",
   it("closing the app while the notice waits cancels the handoff", async () => {
     const f = await unknown("creation"), leaving = resolveParticipants("logout"); await waitForNotice(f); f.session.dispose();
     expect(await leaving).toBe("cancel");
+  });
+});
+
+describe("Sync, plugin switches and permissions wait with their account and vault", () => {
+  const homeInstance = { id: "home", label: "Home", plugin: "s", revision: 1, enabled: true, settings: { url: "old" }, secrets: [{ key: "token", label: "Token", set: false }], status: "idle", attention: null, lastSync: null, nextRetry: null,
+    declaration: { settings: [{ key: "url", label: "URL", type: "text", default: "" }], secrets: [{ key: "token", label: "Token" }], capabilities: {} } };
+  const kinds = {
+    Sync: { page: "core:sync", label: "Sync", sent: () => api.syncDriver.mock.calls.length,
+      async lose(f) { api.syncDriver.mockRejectedValue(lost()); await f.session.drivers.syncNow("home"); await flushPromises(); },
+      unknown: f => f.session.drivers.state.unknown },
+    Plugins: { page: "core:plugins", label: "Plugins", sent: () => api.putPluginPolicy.mock.calls.length,
+      async lose(f) { api.putPluginPolicy.mockRejectedValue(lost()); await f.session.toggleAutoEnable(); },
+      unknown: f => f.session.inventory.snapshot().unknown },
+    Permissions: { page: "core:plugins", label: "Permissions for Probe", sent: () => api.putPluginPermissions.mock.calls.length,
+      prepare: f => f.session.toggleExpansion("probe"),
+      async lose(f) { api.putPluginPermissions.mockRejectedValue(lost()); await f.session.permissions.setMaster("probe", true); },
+      unknown: f => f.session.permissions.snapshot("probe").unknown },
+  };
+  const names = Object.keys(kinds);
+  let online;
+  async function lostChange(name) {
+    let participant; const kind = kinds[name]; online = true;
+    api.getDrivers.mockImplementation(async () => { if (!online) throw lost(); return { revision: 1, plugins: [{ id: "s", name: "S" }], notice: null, instances: [structuredClone(homeInstance)] }; });
+    api.getPluginPermissions.mockImplementation(async () => { if (!online) throw lost(); return permissionView; }); api.getPluginPermissionRequests.mockResolvedValue([]);
+    const catalog = ref({ plugins: [{ id: "probe", name: "Probe", enabled: true, runtime: { server: "s.js" } }], policy: { revision: 0, signature: "p", effectiveAutoEnable: true } });
+    const refreshCatalog = vi.fn(async () => { if (!online) throw lost(); return { status: "accepted", catalog: catalog.value }; });
+    const f = await settings({ catalog, refreshCatalog, createDrivers: options => createDriverSettings({ ...options, subscribe: () => () => {}, acquireChanges: () => () => {}, unload: { set() {}, dispose() {} } }),
+      registerParticipant: (_id, value) => { participant = value; return () => {}; } });
+    f.config.accountId = "alice"; f.config.vaultId = "alpha"; await nextTick();
+    await f.session.selectPage(kind.page); await kind.prepare?.(f); await flushPromises(); const lose = kind.lose(f); online = false; await lose; await flushPromises();
+    const reads = () => api.getDrivers.mock.calls.length + refreshCatalog.mock.calls.length + api.getPluginPermissions.mock.calls.length;
+    return { ...f, kind, participant, reads, unknown: () => kind.unknown(f), enter: async vault => { f.config.vaultId = vault; await nextTick(); await flushPromises(); } };
+  }
+  const why = f => notice(closeTitle, mayBeSaved(f.kind.label), "check", "Close anyway");
+  it.each(names.flatMap(name => [
+    [name, "close", f => f.session.requestClose(), f => [f.visible.value], [false]],
+    [name, "another page", f => f.session.selectPage("core:appearance"), f => [f.visible.value, f.session.state.currentPageId], [true, "core:appearance"]],
+    [name, "Create vault", f => f.session.requestCreateVault(), f => [f.visible.value, f.onCreateVault.mock.calls], [false, [[]]]],
+    [name, "the vault selector", f => f.session.requestSelectVault({ id: "beta" }), f => [f.visible.value, f.onSelectVault.mock.calls.length], [false, 1]],
+  ]))("%s: Close anyway leaves by %s and sends nothing", async (name, _way, leave, result, expected) => {
+    const f = await lostChange(name); expect([await leave(f), f.shown().message, f.shown().leaveLabel]).toEqual([false, mayBeSaved(f.kind.label), "Close anyway"]);
+    const before = [f.reads(), f.kind.sent()];
+    expect([await f.session.leaveAnyway(), result(f), [f.reads(), f.kind.sent()], f.unknown(), f.shown()]).toEqual([true, expected, before, true, null]);
+  });
+  it.each(names)("%s: stays out of the other vault, and is checked again in its own", async name => {
+    const f = await lostChange(name); await f.session.requestSelectVault({ id: "beta" });
+    expect([await f.session.leaveAnyway(), await f.participant.settlePending("switching vaults"), f.participant.hasUnsavedChanges()]).toEqual([true, true, false]);
+    online = true; await f.enter("beta"); await f.session.openSettings(f.kind.page); await flushPromises();
+    expect([f.unknown(), await f.session.requestClose()]).toEqual([false, true]);
+    online = false; await f.enter("alpha"); await f.session.openSettings(f.kind.page); await flushPromises();
+    expect([f.unknown(), await f.session.requestClose(), f.shown()]).toEqual([true, false, why(f)]);
+    online = true; const again = f.session.actOnDepartureNotice();
+    if (name !== "Sync") await decide(f, again, "discard");
+    expect([await again, f.unknown(), f.visible.value, f.kind.sent()]).toEqual([true, false, false, 1]);
+  });
+  it.each(names)("%s: survives an access change and is checked again after it", async name => {
+    const f = await lostChange(name); f.config.authorityRevision = "9:9"; await nextTick(); await flushPromises();
+    expect([f.unknown(), await f.session.requestClose(), f.shown()]).toEqual([true, false, why(f)]);
+    online = true; const again = f.session.actOnDepartureNotice();
+    if (name !== "Sync") await decide(f, again, "discard");
+    expect([await again, f.unknown(), f.kind.sent()]).toEqual([true, false, 1]);
+  });
+  it.each(names)("%s: asks again after its page was opened again", async name => {
+    const f = await lostChange(name); await f.session.selectPage("core:appearance"); await f.session.leaveAnyway();
+    expect([await f.session.requestClose(), f.shown()]).toEqual([true, null]);
+    await f.session.openSettings(f.kind.page); await flushPromises();
+    expect([f.unknown(), f.session.state.expandedPluginId, await f.session.requestClose(), f.shown()]).toEqual([true, name === "Permissions" ? "probe" : null, false, why(f)]);
+  });
+  it("Sync: a typed key is asked about, and Discard keeps the unknown action", async () => {
+    const f = await lostChange("Sync"); f.session.drivers.editKey("home", "token", "secret"); const input = () => f.session.drivers.state.instances[0].secrets[0].input;
+    await f.session.requestClose();
+    expect([await decide(f, f.session.leaveAnyway(), "cancel"), input(), f.visible.value]).toEqual([false, "secret", true]);
+    expect([await decide(f, f.session.requestClose(), "discard"), input(), f.unknown(), f.visible.value]).toEqual([true, "", true, false]);
+  });
+  it("Permissions: edited request choices are asked about, and Discard keeps the unknown decision", async () => {
+    const f = await lostChange("Permissions"); f.session.permissions.editRequest({ id: "r", pluginId: "probe", source: permissionView.source, scopes: [] }, { allowNetwork: true });
+    await f.session.requestClose();
+    expect([await decide(f, f.session.leaveAnyway(), "discard"), f.unknown(), f.session.permissions.departureIds()]).toEqual([true, true, []]);
+  });
+  it("Plugins: a saved switch whose result was not read can be left too", async () => {
+    const f = await lostChange("Plugins"); online = true; await f.session.inventory.review(); f.session.inventory.discard(); online = false;
+    api.putPluginPolicy.mockResolvedValue({ policy: { revision: 1, signature: "n" } }); await f.session.toggleAutoEnable(); await f.session.requestClose();
+    expect([f.shown(), await f.session.leaveAnyway(), f.visible.value]).toEqual([
+      notice(closeTitle, "Your change to Plugins was saved, but the result could not be read yet. That page will still offer to check.", "check", "Close anyway"), true, false]);
   });
 });

@@ -14,12 +14,15 @@ export function createPluginInventoryController({ getCatalog, getSession, writab
   acknowledge, writeEnabled, writePolicy, refreshCatalog, prepareDisable = async () => true,
   confirm = async () => "cancel", timeout = 5000, clock = globalThis }) {
   const state = reactive({ intent: null, status: "idle", preparing: false, pending: false, inFlight: false,
-    reviewing: false, unknown: false, needsReview: false, reviewed: false, committed: false, error: "", version: 0 });
+    reviewing: false, unknown: false, needsReview: false, reviewed: false, committed: false, left: false, error: "", version: 0 });
   let task = null, request = null, wire = null, checking = null, disposed = false, failureVersion = 0, reviewTicket = 0;
   const current = target => !disposed && task === target && target.key === getSession() && target.owner.current();
   const policy = () => getCatalog()?.policy;
   const busy = () => !!request || !!wire || state.preparing || state.reviewing;
   const hasWork = () => !!state.intent || busy();
+  // Left by the user while unconfirmed; it waits until the page is opened again.
+  const left = () => state.left && !busy() && (state.unknown || state.committed);
+  const openWork = () => hasWork() && !left();
 
   async function observe(promise, message) {
     let timer;
@@ -43,7 +46,7 @@ export function createPluginInventoryController({ getCatalog, getSession, writab
   }
   function clearChoice() {
     task = null; state.intent = null; state.status = "idle"; state.unknown = false; state.needsReview = false;
-    state.reviewed = false; state.committed = false; state.error = "";
+    state.reviewed = false; state.committed = false; state.left = false; state.error = "";
   }
   function recordAcknowledgement(target, result) {
     if (!Number.isSafeInteger(result?.policy?.revision) || typeof result.policy.signature !== "string") throw Error("Inventory acknowledgement is incomplete; read current policy before deciding.");
@@ -120,7 +123,7 @@ export function createPluginInventoryController({ getCatalog, getSession, writab
     const captured = { intent: copy(intent), base: copy({ revision: expected.revision, signature: expected.signature }),
       key: getSession(), owner: captureOwner(), version: ++state.version, sent: false, committed: null };
     if (!captured.owner.current()) return Promise.resolve(false);
-    task = captured; state.intent = copy(intent); state.unknown = false; state.needsReview = false; state.reviewed = false; state.committed = false;
+    task = captured; state.intent = copy(intent); state.unknown = false; state.needsReview = false; state.reviewed = false; state.committed = false; state.left = false;
     const pending = execute(captured).finally(() => { if (request === pending) { request = null; state.pending = false; } });
     request = pending;
     return pending;
@@ -167,6 +170,7 @@ export function createPluginInventoryController({ getCatalog, getSession, writab
   async function settle() {
     const failure = failureVersion;
     await checking;
+    if (left()) return true;
     try {
       if (request) {
         const outcome = await observe(request, "Inventory did not settle before this handoff. Your policy choice remains retained.");
@@ -180,6 +184,7 @@ export function createPluginInventoryController({ getCatalog, getSession, writab
     const session = getSession();
     function unsettled() {
       if (busy()) return blocked("busy", pluginsPage);
+      if (left()) return null;
       if (state.unknown && !state.reviewed) return blocked("unconfirmed", pluginsPage);
       return state.committed ? blocked("unconfirmed", pluginsPage, { saved: true }) : null;
     }
@@ -187,13 +192,16 @@ export function createPluginInventoryController({ getCatalog, getSession, writab
     await settle();
     const waiting = unsettled();
     if (waiting) return waiting;
-    if (!hasWork()) return PROCEED;
+    if (!openWork()) return PROCEED;
     const choice = decision ?? await confirm({ reason, pages: [{ page: { label: snapshot().label }, canSave: snapshot().canRetry }], canSave: snapshot().canRetry });
     if (choice === "discard") return discard() ? PROCEED : refused();
     if (choice === "save" || choice === "retry") return await retry() && !hasWork() ? PROCEED : refused();
     return KEPT;
   }
-  return { snapshot, hasWork, retains: hasWork, settle, review, retry, discard, resolveDeparture,
+  /** Leave the unconfirmed choice as it is. Sends nothing and claims nothing. */
+  function leaveUnconfirmed() { state.left = state.unknown || state.committed; }
+  function open() { state.left = false; }
+  return { snapshot, hasWork: openWork, retains: hasWork, leaveUnconfirmed, open, settle, review, retry, discard, resolveDeparture,
     setEnabled: (id, value, expected) => admit({ type: "enabled", id, value }, expected),
     setAutoEnable: (value, expected) => admit({ type: "auto-enable", value }, expected),
     dispose() { disposed = true; reviewTicket++; } };

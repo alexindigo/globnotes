@@ -139,7 +139,7 @@ export function createSettingsSession({
     settlePending: async action => (!identityControllers || await settleIdentity(action)) && await syncs.current.settle() && await inventories.current.settle() && await pageState.settle() && await permissions.settle() && await core.settle(),
     requestDecision: reason => {
       const pages = pageState.pageIds().map(id => pageState.snapshot(id)).filter(page => (page.dirty || page.pending) && !(page.left && page.uncertain));
-      const permissionPages = permissions.recoveryIds().map(id => ({ page: { label: `Permissions for ${pluginName(id)}` }, canSave: !!permissions.snapshot(id).draft }));
+      const permissionPages = permissions.departureIds().map(id => ({ page: { label: `Permissions for ${pluginName(id)}` }, canSave: !!permissions.snapshot(id).draft }));
       const corePages = core.hasWork() ? [{ page: { label: 'Branding' }, canSave: writable() }] : [];
       const inventoryPages = inventories.current.hasWork() ? [{ page: { label: 'Plugins' }, canSave: inventories.current.snapshot().canRetry }] : [];
       const all = [...pages, ...permissionPages, ...corePages, ...inventoryPages, ...(syncs.current.hasWork() ? syncs.current.departurePages() : []), ...(identityControllers?.departurePages() ?? [])];
@@ -152,12 +152,12 @@ export function createSettingsSession({
   // the user already made for all of them is passed on instead of asked again.
   const departureStep = (resolve, check, leaveUnconfirmed) => ({ resolve, check, leaveUnconfirmed });
   const pageStep = (ids, ...decision) => departureStep(reason => pageState.resolveDeparture(ids(), reason, ...decision), page => pageState.retry(page.id), page => pageState.leaveUnconfirmed(page.id));
-  const permissionStep = (ids, ...decision) => departureStep(reason => resolvePermissionDeparture(ids(), reason, ...decision), page => permissions.review(page.plugin));
+  const permissionStep = (ids, ...decision) => departureStep(reason => resolvePermissionDeparture(ids(), reason, ...decision), page => permissions.review(page.plugin), page => permissions.leaveUnconfirmed(page.plugin));
   function departureSteps(pageIds, permissionIds, ...decision) {
     return [
       ...(identityControllers ? [departureStep(reason => identityControllers.resolveDeparture(reason, ...decision), () => identityControllers.check())] : []),
-      departureStep(reason => syncs.current.resolveDeparture(reason, ...decision), () => syncs.current.review()),
-      departureStep(reason => inventories.current.resolveDeparture(reason, ...decision), () => inventories.current.review()),
+      departureStep(reason => syncs.current.resolveDeparture(reason, ...decision), () => syncs.current.review(), () => syncs.current.leaveUnconfirmed()),
+      departureStep(reason => inventories.current.resolveDeparture(reason, ...decision), () => inventories.current.review(), () => inventories.current.leaveUnconfirmed()),
       pageStep(pageIds, ...decision),
       permissionStep(permissionIds, ...decision),
       departureStep(reason => resolveCoreDeparture(reason, ...decision), () => core.reviewBrand(), () => core.leaveUnconfirmed()),
@@ -173,7 +173,7 @@ export function createSettingsSession({
       return identityControllers.blocker() ?? PROCEED;
     }, () => identityControllers.check())] });
   }
-  const everyStep = (...decision) => departureSteps(() => pageState.pageIds(), () => permissions.recoveryIds(), ...decision);
+  const everyStep = (...decision) => departureSteps(() => pageState.pageIds(), () => permissions.departureIds(), ...decision);
   const resolveHandoff = async decision => canLeave((await runDeparture(everyStep(decision), "session handoff")).outcome);
   const disposeParticipant = registerParticipant("settings", participant);
   // Current registry order plus captured recovery definitions, normalized once
@@ -316,6 +316,13 @@ export function createSettingsSession({
   function reopenPage() {
     if (currentPage.value?.kind === 'branding') core.openBrand();
     if (currentPage.value?.kind === 'plugin-page') pageState.open(currentPageId.value);
+    if (currentPage.value?.kind === 'sync') syncs.current.open();
+    if (currentPage.value?.kind === 'plugins') {
+      inventories.current.open();
+      // A row that waits for its check opens, so its notice can be seen.
+      const waiting = permissions.open().find(id => pluginRows.value.some(row => row.id === id && row.hasServer));
+      if (waiting !== undefined && !expandedPluginId.value) { expandedPluginId.value = waiting; void permissions.load(waiting); }
+    }
   }
   async function loadPage(id) {
     reopenPage();
@@ -405,7 +412,9 @@ export function createSettingsSession({
     if (ids.some(id => permissions.snapshot(id).busy || permissions.snapshot(id).reviewing)) await permissions.settle();
     const busy = ids.find(id => permissions.snapshot(id).busy);
     if (busy !== undefined) return blocked("busy", page(busy));
-    const changed = ids.filter(id => permissions.recoveryIds().includes(id));
+    const unread = ids.find(id => { const { unknown, readBack, left } = permissions.snapshot(id); return unknown && !readBack && !left; });
+    if (unread !== undefined) return blocked("unconfirmed", page(unread));
+    const changed = ids.filter(id => permissions.departureIds().includes(id));
     if (!changed.length) return PROCEED;
     const pages = changed.map(id => ({ page: page(id), canSave: !!permissions.snapshot(id).draft }));
     const decision = confirmedDecision ?? await askDeparture({ reason, pages, canSave: pages.every(page => page.canSave) });
@@ -431,7 +440,7 @@ export function createSettingsSession({
     function commit() {
       if (next && !pluginRows.value.some(row => row.id === next && row.hasServer)) return;
       expandedPluginId.value = next; changed = true;
-      if (next) loading = permissions.load(next);
+      if (next) { permissions.open(next); loading = permissions.load(next); }
     }
     const steps = () => previous && previous !== next ? [permissionStep(() => [previous])] : [];
     await departures.leave({ reason: "collapsing plugin permissions", steps, commit });

@@ -22,7 +22,7 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
   writable = () => true, getSession = () => "sync", confirm = async () => "cancel", confirmRemove = async () => false,
   unload = createUnloadConfirmation(), clock = globalThis, timeout = 5000 } = {}) {
   const data = reactive({ loaded:false, loading:false, stale:false, error:"", notice:null, plugins:[],
-    records:new Map(), adding:false, plugin:"", label:"", addError:"", busy:false, reviewing:false, unknown:false, needsReview:false, message:"", feedback:"" });
+    records:new Map(), adding:false, plugin:"", label:"", addError:"", busy:false, reviewing:false, unknown:false, left:false, needsReview:false, message:"", feedback:"" });
   const inputs = reactive(new Map()), inputVersions = new Map();
   let disposed = false, active = false, generation = 0, readTicket = 0, flight = null, dirty = false;
   const operation = shallowRef(null);
@@ -32,7 +32,11 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
   const hasDraft = record => Object.keys(record.drafts).length > 0;
   const hasInputs = () => [...inputs.values()].some(Boolean);
   const hasWork = () => !!operation.value || data.busy || data.reviewing || data.unknown || hasInputs() || data.adding && !!data.label || [...data.records.values()].some(hasDraft);
-  const updateUnload = () => unload.set(hasWork());
+  // Left by the user while unconfirmed: it waits here until the page is opened
+  // again. Only a typed key still has to be decided; it is not kept behind.
+  const left = () => data.left && data.unknown;
+  const openWork = () => left() ? hasInputs() : hasWork();
+  const updateUnload = () => unload.set(openWork());
   const canMutate = () => !disposed && live() && writable() && data.loaded && !data.busy && !data.reviewing && !operation.value && !data.stale;
   async function observe(promise) {
     let timer;
@@ -188,7 +192,7 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
   async function dispatch(kind, id, payload, send, extra = {}) {
     if (!canMutate()) return false;
     const target = { kind, id, payload, ...extra }, session = identity.value;
-    operation.value = target; data.busy = true; data.message = ""; data.feedback = "Saving sync settings..."; data.error = "";
+    operation.value = target; data.left = false; data.busy = true; data.message = ""; data.feedback = "Saving sync settings..."; data.error = "";
     ++readTicket; flight = null; data.loading = false; updateUnload();
     let observed = false;
     const original = Promise.resolve().then(() => {
@@ -313,18 +317,23 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
     const failures = failureVersion;
     await checking;
     if (wire) { try { await observe(wire.catch(() => null)); } catch { return false; } }
-    return !disposed && failures === failureVersion && !data.busy && !data.reviewing && !data.unknown && !data.needsReview;
+    if (disposed || data.busy || data.reviewing) return false;
+    return left() || failures === failureVersion && !data.unknown && !data.needsReview;
   }
+  /** Leave the unconfirmed request as it is. Sends nothing and claims nothing. */
+  function leaveUnconfirmed() { data.left = data.unknown; updateUnload(); }
+  function open() { data.left = false; updateUnload(); }
   const departurePages = () => [{ page:{ label:"Sync" }, canSave:!operation.value && !hasInputs() && !data.adding && [...data.records.values()].every(record => !hasDraft(record) || snapshotRecord(record).canSave) }];
   async function resolveDeparture(reason, choice) {
     const session = getSession();
-    const unsettled = () => data.busy || data.reviewing ? blocked("busy", syncPage) : data.unknown ? blocked("unconfirmed", syncPage) : null;
+    const unsettled = () => data.busy || data.reviewing ? blocked("busy", syncPage) : data.unknown && !left() ? blocked("unconfirmed", syncPage) : null;
     const saveRefused = () => unsettled() ?? (session === getSession() ? blocked("failed", syncPage) : blocked("changed", syncPage, { edits:"kept" }));
     await settle();
     const waiting = unsettled();
     if (waiting) return waiting;
-    if (!hasWork()) return PROCEED;
+    if (!openWork()) return PROCEED;
     const pages = departurePages(), selected = choice ?? await confirm({ reason, pages, canSave:pages[0].canSave });
+    if (selected === "discard" && left()) { inputs.clear(); updateUnload(); return PROCEED; }
     if (selected === "discard") return discard() ? PROCEED : saveRefused();
     if (selected !== "save") return KEPT;
     if (!pages[0].canSave) return saveRefused();
@@ -342,5 +351,5 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
   }
   return { state, activate, deactivate, retains:hasWork, refresh, edit, editKey, startAdd, editAdd, createInstance, cancelAdd, save, toggle,
     remove:removeInstance, saveKey:(id, key) => secret(id, key), clearKey:(id, key) => secret(id, key, true),
-    syncNow, decision, review, discard, hasWork, settle, departurePages, resolveDeparture, dispose };
+    syncNow, decision, review, discard, hasWork:openWork, leaveUnconfirmed, open, settle, departurePages, resolveDeparture, dispose };
 }
