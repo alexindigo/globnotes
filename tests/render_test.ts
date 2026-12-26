@@ -98,6 +98,20 @@ Deno.test("render: recursive default blocks have unique source starts", async ()
   }
 });
 
+Deno.test("render: a numbered list keeps the number it starts with", async () => {
+  const vault = await Deno.makeTempDir();
+  try {
+    setupState(vault, null);
+    assertEquals(
+      await renderMarkdown("7. seven\n8. eight\n"),
+      '<ol data-source-line="0" data-line="L1" start="7"><li><p>seven</p>\n</li>\n' +
+        '<li data-source-line="1" data-line="L2"><p>eight</p>\n</li>\n</ol>\n',
+    );
+  } finally {
+    await Deno.remove(vault, { recursive: true });
+  }
+});
+
 Deno.test("render: default plugins", async (t) => {
   const vault = await Deno.makeTempDir();
   try {
