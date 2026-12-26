@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { nextTick, reactive, ref } from "vue";
 import { flushPromises } from "@vue/test-utils";
 import { accountProjection } from "./helpers/account-projection.js";
-import { identitySessionKey } from "../appSessionPolicy.js";
+import { identityOwnerKey, identitySessionKey } from "../appSessionPolicy.js";
 import { createSettingsSession } from "../settingsSession.js";
 import { createSettingsPageState } from "../settingsPageState.js";
 import { findPage, settingsPages } from "../settingsRegistry.js";
@@ -58,6 +58,7 @@ function fixture(options = {}) {
     permissionView: vi.fn(id => ({ id, requests:[], network:[], imports:[], allowNetwork:false,
       pendingText:permissionRecords[id]?.pendingText ?? '', recovery:permissionRecords[id]?.draft ? {text:"Retained permission choice"} : null })),
     recoveryIds: vi.fn(() => Object.keys(permissionRecords).filter(id => permissionRecords[id].draft)),
+    departureIds: vi.fn(() => permissions.recoveryIds()), open: vi.fn(() => []),
     setSession: vi.fn(), reconcile: vi.fn(), hasWork: vi.fn(() => false), settle: vi.fn(async () => true),
     load: vi.fn(async () => true), retry: vi.fn(async () => true), discard: vi.fn(() => true), dispose: vi.fn(),
     approve: vi.fn(async () => true), remove: vi.fn(async () => true),
@@ -65,7 +66,7 @@ function fixture(options = {}) {
   const core = { appearance:vi.fn(()=>({})), brandSnapshot: vi.fn(() => ({ name: config.brand.name })), keybindings: vi.fn(() => ({ id: "custom" })),
     hasWork: vi.fn(() => false), settle: vi.fn(async () => true), stopCapture: vi.fn(), dispose: vi.fn(),
     loadBrand: vi.fn(), openBrand: vi.fn(), discardBrand: vi.fn(() => true), saveBrand: vi.fn(async () => true), resetMessage: vi.fn(() => "Reset retained brand") };
-  const inventory = { snapshot: vi.fn(() => ({ label: "Inventory", canMutate:true, canRetry: true, canDiscard: true })),
+  const inventory = { retains: vi.fn(() => false), open: vi.fn(), snapshot: vi.fn(() => ({ label: "Inventory", canMutate:true, canRetry: true, canDiscard: true })),
     hasWork: vi.fn(() => false), settle: vi.fn(async () => true), resolveDeparture: vi.fn(async () => PROCEED),
     setEnabled: vi.fn(async () => true), setAutoEnable: vi.fn(async () => true), discard: vi.fn(() => true), dispose: vi.fn() };
   const factories = { createCore: vi.fn(() => core), createPages: vi.fn(() => pageState),
@@ -257,13 +258,15 @@ describe("Settings composition and ownership", () => {
     expect(inventory.getCatalog()).toEqual(f.catalog.value);
     expect(inventory.getSession()).toBe(identitySessionKey(f.config));
     Object.assign(f.config, accountProjection({ login: "bob", generation: "second" }));
-    expect(inventory.getSession()).toBe('[["account","bob"],"second","fixture","1:1"]');
+    // Another account gets its own controller; the earlier one has no session.
+    expect(f.factories.createInventory.mock.lastCall[0].getSession()).toBe('[["account","bob"],"second","fixture","1:1"]');
+    expect(inventory.getSession()).toBeNull();
     expect(permissions).toMatchObject({ readView: api.getPluginPermissions, writeView: api.putPluginPermissions,
       readPending: api.getPluginPermissionRequests, decideRequest: api.decidePluginPermissionRequest });
     expect(f.registerParticipant).toHaveBeenCalledWith("settings", f.participant);
     f.writable.value = false; await nextTick();
     expect(core.writable()).toBe(false);
-    expect(f.permissions.setSession).toHaveBeenLastCalledWith(identitySessionKey(f.config), { active: true, canWrite: false });
+    expect(f.permissions.setSession).toHaveBeenLastCalledWith(identitySessionKey(f.config), { owner: identityOwnerKey(f.config), active: true, canWrite: false });
   });
   it("reconciles catalogue/registry changes and stops both watches on disposal", async () => {
     const f = fixture();

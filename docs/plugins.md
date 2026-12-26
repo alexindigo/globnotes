@@ -294,8 +294,9 @@ upload-time behavior and simultaneous-write limitations are in the plugin guide.
 Settings drafts use explicit Save settings or Discard edits. Leaving Settings or
 changing pages asks before losing local work and always says why it can't happen
 yet; unknown requests must settle and be reviewed before retry or departure.
-Close anyway leaves a plugin settings page or Branding with its unknown request
-as it is: nothing is sent, and the page offers the check again when reopened. Password inputs clear after their owned PUT
+Close anyway leaves a page with its unknown request as it is: nothing is sent, and
+the page offers the check again when reopened in the same vault and browser tab.
+Access changes have no Close anyway. Password inputs clear after their owned PUT
 settles, preserving newer input; key values never enter browser storage, history
 snapshots or bus facts. A read returns only Set/Not set and update time.
 

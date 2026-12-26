@@ -32,7 +32,7 @@ export async function syncCase(name, run) {
   const scenario = nativeAccountScenario();
   const results=[], writes=[];
   async function api(route,method="GET",body) {
-    const privileged = route === "drivers" || route.startsWith("plugin-host");
+    const privileged = route === "drivers" || route === "access" || route.startsWith("plugin-host");
     const response=await fetch(`${server.baseUrl}/_/api/${route}`,{method,headers:{"content-type":"application/json",...(privileged ? adminHeaders : {})},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
     const value=await response.json();assert(response.ok,`${method} ${route}: ${response.status}`);return value;
   }

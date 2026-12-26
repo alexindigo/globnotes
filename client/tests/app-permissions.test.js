@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { nextTick, reactive, ref } from "vue";
 import { flushPromises } from "@vue/test-utils";
 import { accountProjection } from "./helpers/account-projection.js";
-import { identitySessionKey } from "../appSessionPolicy.js";
+import { identityOwnerKey, identitySessionKey } from "../appSessionPolicy.js";
 import { createAppPermissions, permissionRequestKey } from "../appPermissions.js";
 import * as api from "../api.js";
 import { createAttentionRegistry } from '../attention.js';
@@ -115,19 +115,19 @@ describe("App permission owner", () => {
     const f = fixture();
     expect(f.createPermissions).toHaveBeenCalledWith(expect.objectContaining({ readView: api.getPluginPermissions,
       writeView: api.putPluginPermissions, readPending: api.getPluginPermissionRequests, decideRequest: api.decidePluginPermissionRequest }));
-    expect(f.permissions.setSession).toHaveBeenCalledWith(identitySessionKey(f.inputs.config), { active: false, canWrite: false });
+    expect(f.permissions.setSession).toHaveBeenCalledWith(identitySessionKey(f.inputs.config), { owner: identityOwnerKey(f.inputs.config), active: false, canWrite: false });
     expect(f.startRuntime).not.toHaveBeenCalled(); expect(f.stopRuntime).not.toHaveBeenCalled();
   });
   it("reconciles eligible sessions/catalogs and starts/stops the matching runtime namespace", async () => {
     const f = fixture(); f.inputs.ready = true; await nextTick();
-    expect(f.permissions.setSession).toHaveBeenLastCalledWith(identitySessionKey(f.inputs.config), { active: true, canWrite: true });
+    expect(f.permissions.setSession).toHaveBeenLastCalledWith(identitySessionKey(f.inputs.config), { owner: identityOwnerKey(f.inputs.config), active: true, canWrite: true });
     expect(f.startRuntime).toHaveBeenLastCalledWith(identitySessionKey(f.inputs.config));
     f.catalog.value = { plugins: [{ id: "p" }] }; await nextTick();
     expect(f.permissions.reconcile).toHaveBeenLastCalledWith(f.catalog.value); expect(f.refreshConfig).toHaveBeenCalledOnce();
     f.inputs.config = accountProjection({login:"bob"}); await nextTick();
     expect(f.startRuntime).toHaveBeenLastCalledWith('[["account","bob"],"1:1:2000000000","fixture","1:1"]');
     f.inputs.route = "login"; await nextTick();
-    expect(f.permissions.setSession).toHaveBeenLastCalledWith('[["account","bob"],"1:1:2000000000","fixture","1:1"]', { active: false, canWrite: false });
+    expect(f.permissions.setSession).toHaveBeenLastCalledWith('[["account","bob"],"1:1:2000000000","fixture","1:1"]', { owner: identityOwnerKey(f.inputs.config), active: false, canWrite: false });
     expect(f.stopRuntime).toHaveBeenCalledOnce();
   });
   it("keeps inactive catalog reconciliation separate from configuration readiness", async () => {

@@ -85,6 +85,35 @@ await syncCase("sync-settings-native",async f=>{
     boundary.settingsOpened=true;
   } finally {s.poll=poll;s.click=click;stop();await s.send('Fetch.disable');}
   await f.capture("empty");
+  // Someone changes access while Sync is on screen: the page reads its
+  // settings again in the new session and still offers Add.
+  {
+    const requests=[],stopReads=s.page.onEvent(({method,params})=>{
+      if(method==='Network.requestWillBeSent'&&params.request.method==='GET'){
+        const name=new URL(params.request.url).pathname.split('/_/api/')[1];
+        if(['config','drivers'].includes(name))requests.push({name,id:params.requestId,finished:false});
+      }
+      if(method==='Network.loadingFinished')for(const request of requests)if(request.id===params.requestId)request.finished=true;
+    });
+    const offersAdd="[...document.querySelectorAll('[data-sync-settings] button')].some(button=>button.textContent.trim()==='Add')";
+    // Only a finished Sync read behind this change's own config read counts.
+    async function changeAccess(everybody,label){
+      const {grants,revision,signature}=await f.api("access"),from=requests.length;
+      await f.api("access","PUT",{everybody,grants,revision,signature,updateId:crypto.randomUUID()});
+      await until(()=>{
+        const config=requests.findIndex((request,index)=>index>=from&&request.name==='config');
+        return config>=0&&requests.slice(config).some(request=>request.name==='drivers'&&request.finished);
+      },label);
+      await s.poll(offersAdd);
+    }
+    try {
+      await s.poll(offersAdd);
+      const {everybody}=await f.api("access");
+      await changeAccess(everybody==='view'?'none':'view',"Sync settings read again after an access change");
+      await changeAccess(everybody,"Sync settings read again after access was restored");
+      f.results.push({label:'add-after-access-change',requests});
+    } finally {stopReads();}
+  }
   // This case is selected by CI. Observe both shared lanes at the real pages,
   // including the narrow width that previously wrapped the policy control.
   for(const width of [1280,1600,360]){
