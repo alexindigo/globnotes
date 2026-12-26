@@ -5,7 +5,8 @@
 // Cmd shortcuts work. Chromium only reports the Mac platform here.
 // A custom editor shortcut with the Cmd or Windows/Super key, and one with
 // "+", work with their own keys and no others, in both editors.
-// With a Mac keyboard, a custom Option shortcut leaves what Option types.
+// With a Mac keyboard, a custom Option shortcut leaves what Option types, and
+// an arrow key and an Option character recorded in Settings run.
 // Typora's Ctrl+Shift+K makes a code block; CodeMirror's own deletes the line.
 import { bootServer } from "../../../tests/helpers/boot.ts";
 import { applicationServer } from "./http-origin.mjs";
@@ -307,9 +308,11 @@ try {
   const settingsOpen = `document.querySelector("#settings-modal-title") !== null`;
   await page.evaluate(`localStorage.setItem("globnotes-keybindings", "custom");
     localStorage.setItem("globnotes-keybindings-custom", ${JSON.stringify(JSON.stringify({ "app:open-settings": { mac: "Alt+L", other: "Alt+L" } }))});`);
-  await Deno.writeTextFile(`${vault}/option.md`, "word");
   for (const [mode, text] of [["source", ".cm-content"], ["edit", ".ProseMirror p"]]) {
-    await page.goto(`${server.baseUrl}/option#${mode}`);
+    // A note for each mode, so that the page loads anew: on the same note the
+    // editor's own update of the fragment can come after the navigation.
+    await Deno.writeTextFile(`${vault}/option-${mode}.md`, "word");
+    await page.goto(`${server.baseUrl}/option-${mode}#${mode}`);
     await page.poll(`document.querySelector("${text}")?.textContent === "word"`);
     await page.click(text);
     await page.key("End", { windowsVirtualKeyCode: 35 });
@@ -328,6 +331,47 @@ try {
   await optionL();
   await page.poll(settingsOpen);
   check("Mac: the same Option+L opens Settings outside text input", true);
+
+  // -- Mac keyboard: shortcuts recorded in Settings ------------------------
+  const arrow = async () => await page.key("ArrowUp", { modifiers: CTRL, windowsVirtualKeyCode: 38 });
+  const switcherOpen = `document.querySelector("ul.switcher-results") !== null`;
+  await page.clickText("Keybindings");
+  for (const [action, press, shown] of [
+    ["app:open-switcher", optionL, "Alt+@"],
+    ["app:go-home", arrow, "Ctrl+ArrowUp"],
+  ]) {
+    const button = `[data-command-binding="${action}"] button`;
+    await page.poll(`document.querySelector('${button}') !== null`);
+    await page.click(button);
+    await page.poll(`document.querySelector('${button}').textContent.includes("Press a key")`);
+    await press();
+    await page.poll(`document.querySelector('${button}').textContent.trim() === "${shown}"`);
+  }
+  check("Mac: Settings records Option+L and Ctrl+ArrowUp", true);
+  // Another new note: the last one can still have the draft with the "@".
+  await Deno.writeTextFile(`${vault}/option-recorded.md`, "word");
+  await page.goto(`${server.baseUrl}/option-recorded#source`);
+  await page.poll(`document.querySelector(".cm-content")?.textContent === "word"`);
+  await page.click(".cm-content");
+  await page.key("End", { windowsVirtualKeyCode: 35 });
+  await optionL();
+  const typed = await page.evaluate(`({ text: document.querySelector(".cm-content").textContent, switcher: ${switcherOpen} })`);
+  check(
+    "Mac: the recorded Option+L types in the editor",
+    JSON.stringify(typed) === JSON.stringify({ text: "word@", switcher: false }),
+    JSON.stringify(typed),
+  );
+  await page.key("Backspace", { windowsVirtualKeyCode: 8 });
+  await page.goto(`${server.baseUrl}/long`);
+  await page.poll(`document.querySelector(".rendered-markdown") !== null`);
+  await optionL();
+  await page.poll(switcherOpen);
+  check("Mac: the recorded Option+L opens the switcher outside text input", true);
+  await page.goto(`${server.baseUrl}/long`);
+  await page.poll(`document.querySelector(".rendered-markdown") !== null`);
+  await arrow();
+  await page.poll(`location.pathname === "/"`);
+  check("Mac: the recorded Ctrl+ArrowUp goes home", true);
 
   if (failures > 0) {
     console.log(`CTRLF: ${failures} failure(s)`);
