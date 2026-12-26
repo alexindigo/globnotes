@@ -85,7 +85,15 @@ function gateResponse(method, path) {
   const gate = { method, path, response: null, released: false, ready: Promise.withResolvers(), release: Promise.withResolvers() };
   current.nextGate = gate; current.gates.push(gate); return gate;
 }
-async function release(gate) { gate.released = true; gate.release.resolve(); }
+/** Hold every such reply, not only the next one, until released. */
+function gateResponses(method, path) {
+  const gate = gateResponse(method, path);
+  current.nextGate = null; current.standingGate = gate; return gate;
+}
+async function release(gate) {
+  if (current.standingGate === gate) current.standingGate = null;
+  gate.released = true; gate.release.resolve();
+}
 async function fixture(label, { protectedAccount = false, browser = false } = {}) {
   assert(fixtures.every(value => value.closed), "Previous successful fixture not closed");
   const lifetime = (await suite.acquire(createFixtureScope, lifetime => lifetime.close())).value;
@@ -128,9 +136,9 @@ async function fixture(label, { protectedAccount = false, browser = false } = {}
     const response = await fetch(`${owner.server.baseUrl}${url.pathname}${url.search}`, { method: request.method, headers, body, redirect: "manual", signal });
     scope.assertCurrent();
     owner.requests.push({ method: request.method, path: url.pathname, status: response.status, at: Date.now() });
-    const gate = owner.nextGate;
-    if (gate?.method === request.method && gate.path === url.pathname) {
-      owner.nextGate = null;
+    const gate = [owner.nextGate, owner.standingGate].find(gate => gate?.method === request.method && gate.path === url.pathname);
+    if (gate) {
+      if (gate === owner.nextGate) owner.nextGate = null;
       const bytes = await response.arrayBuffer(); scope.assertCurrent(); gate.response = { status: response.status, body: new TextDecoder().decode(bytes), at: Date.now() }; gate.ready.resolve();
       await gate.release.promise;
       return new Response(bytes, { status: response.status, headers: response.headers });
@@ -232,18 +240,31 @@ try {
   await choose(current.session,'edit');
   await selectAccessLevel(current.session, targetField, "edit");
   await access(current.peer);await choose(current.peer,'view');
+  // The peer's change refreshes this session. Hold every such refresh, so that
+  // it lands while the review below is still being answered.
+  const refresh = gateResponses('GET', '/_/api/config');
   await commitNativeAccess(current.peer, `${current.server.baseUrl}/_/api/access`, () => current.peer.button('Save access'));
   const before=await Deno.readTextFile(`${current.state}/access.json`),credentials=await Deno.readTextFile(`${current.directory}/state/_/accounts.json`);
   await current.session.button('Save access');await current.session.poll("document.querySelector('[data-settings-content]')?.textContent.includes('Access was not saved.')");
   assert(await Deno.readTextFile(`${current.state}/access.json`)===before,'Conflicted ACL write preserves current bytes');
-  await capture('access-conflict-review');await current.session.button('Review current access');await current.session.poll("document.querySelector('[data-settings-content]')?.textContent.includes('Current access reviewed')");
+  await capture('access-conflict-review');
+  await until(() => refresh.response, 'The peer change did not refresh this session');
+  const reads = () => current.requests.filter(row => row.method === 'GET' && row.path === '/_/api/access').length;
+  const readsBefore = reads(), review = gateResponse('GET', '/_/api/access');
+  await current.session.button('Review current access'); await until(() => review.response, 'Review read not reached');
+  // Only a session that was replaced reads the note index again.
+  const mark = current.requests.length; await release(refresh);
+  await until(() => current.requests.slice(mark).some(row => row.path === '/_/api/note-index'), 'The session was not refreshed during the review');
+  await release(review);
+  await current.session.poll("document.querySelector('[data-settings-content]')?.textContent.includes('Current access reviewed')");
   assert(await current.session.evaluate(`document.querySelector('#access-everybody')?.value===JSON.stringify('view') && document.querySelector(${JSON.stringify(targetField)})?.value===JSON.stringify('edit') && document.querySelector('[data-settings-content]')?.textContent.includes('Updated by someone else: Everybody else.')`), 'Review drops and names the overlapping choice while retaining the independent proposal');
+  assert(reads()===readsBefore+2,'The review was asked again once, under the refreshed session');
   assert(current.requests.filter(row=>row.method==='PUT'&&row.path==='/_/api/access').length===1,'Review does not replay writes');
   await commitNativeAccess(current.session, `${current.entryBase}/_/api/access`, () => current.session.button('Save access'));
   const stored=JSON.parse(await Deno.readTextFile(`${current.state}/access.json`));assert(stored.everybody==='view'&&stored.grants[target.id]==='edit'&&stored.revision===3,'Explicit retry commits only the independent edit against the reviewed ACL revision');
   assert(await Deno.readTextFile(`${current.directory}/state/_/accounts.json`)===credentials,'ACL recovery never edits credentials');
   assert((await api('auth-check','GET',undefined,current.session)).status===200,'Own session unaffected by ordinary ACL changes');
-  await outcome('Access conflict recovery',{conflictedBytesRetained:true,reviewedRevision:2,finalRevision:stored.revision,retainedProposal:true,peerChoicePreserved:true,separateSaves:2,credentialsUnchanged:true});await finish();
+  await outcome('Access conflict recovery',{conflictedBytesRetained:true,reviewedRevision:2,reviewSurvivedRefresh:true,finalRevision:stored.revision,retainedProposal:true,peerChoicePreserved:true,separateSaves:2,credentialsUnchanged:true});await finish();
   }
 
   if (selected("browser-ownership")) {

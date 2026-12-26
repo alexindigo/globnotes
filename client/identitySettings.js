@@ -76,6 +76,7 @@ export function createIdentitySettingsControllers({ session, config = session.sn
     const access = createIdentityAccessSettingsState({ ...accessIO,
       token: () => session.isDisposed?.() ? null : session.tokens.getStoredToken(), sessionKey: retainedScope(session, id, vault),
       canManage: () => session.key() != null && config().accountId === id && config().vaultId === vault && config().capabilities?.canManageVault === true,
+      captureSession: session.capture,
       currentAccount: () => ({ id, login: config().principal?.login }),
       currentEpoch: () => parseAuthorityRevision(authorityRevision())?.epoch ?? null,
       canNotifyCreation: () => id != null && config().accountId === id && config().vaultId === vault && currentCredential(),
