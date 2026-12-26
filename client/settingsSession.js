@@ -252,6 +252,7 @@ export function createSettingsSession({
     if (currentPage.value?.kind === 'plugin-page') return currentSnapshot.value.status === 'saving' ? 'Saving…' : '';
     if (currentPage.value?.kind === 'branding') return brandingSnapshot.value.busy ? brandingSnapshot.value.pendingText : '';
     if (currentPage.value?.kind === 'sync') return driverSnapshot.value.statusText;
+    if (currentPage.value?.preference === 'keybindings') return keybindingSnapshot.value.message;
     if (currentPage.value?.kind === 'plugins') return [
       autoEnableView.value.recovery?.pendingText,
       ...pluginRows.value.flatMap(row => [row.recovery?.pendingText, row.permission.pendingText ? `${row.name}: ${row.permission.pendingText}` : '']),

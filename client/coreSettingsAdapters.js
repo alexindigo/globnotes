@@ -8,7 +8,7 @@ import { debugEnabled, toggleDebug } from "./debug.js";
 import { saveViewLineNumbers, viewLineNumbers } from "./pluginSettings.js";
 import { currentTheme, setTheme, themePreviews } from "./themes.js";
 import { CUSTOM_BASE_LAYER_ID, CUSTOM_LAYER_ID, LAYER_ORDER, LAYERS } from "./keybindings/layers.js";
-import { isMac, platformKey } from "./keybindings/keys.js";
+import { isMac, isModifierKey, platformKey, recordedShortcut } from "./keybindings/keys.js";
 import { pinExplanation } from "./configurationProvenance.js";
 import { currentLayerId, customOverridesMap, effectiveBindings, isCustomLayer, removeCustomBinding, setCustomBinding, setLayer } from "./keybindings/store.js";
 
@@ -16,7 +16,6 @@ const slots = ["logo", "icon"];
 const brandFileTypes=[['SVG',['.svg']],['PNG',['.png']],['JPG',['.jpg','.jpeg']],['WebP',['.webp']],['GIF',['.gif']],['ICO',['.ico']]];
 const brandFileAccept=brandFileTypes.flatMap(([,extensions])=>extensions).join(',');
 const brandFileHelp=brandFileTypes.map(([label])=>label).join(', ');
-const namedKeys = new Set(["Enter", "Tab", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
 const copy = value => JSON.parse(JSON.stringify(value));
 async function observe(wire, message = "Branding write outcome is unknown; review current status before an explicit retry.") {
   let timer;
@@ -203,7 +202,7 @@ function createBrandingDraft({ getBrand, applyBrand, writable, readable, writeBr
 /** Core effects and vault-owned File drafts. Pages receive only snapshots/callbacks. */
 export function createCoreSettingsAdapters({ getBrand, applyBrand, writable, readable = writable, writeBrand, readBrand,
   sessionKey = () => "settings", getVault = () => "settings" }) {
-  const drafts = new Map(), state = reactive({ capturing: null });
+  const drafts = new Map(), state = reactive({ capturing: null, message: "" });
   let disposed = false, generation = 0;
   const stopVault = watch(getVault, () => { generation++; }, { flush: "sync" });
   function branding() {
@@ -230,13 +229,13 @@ export function createCoreSettingsAdapters({ getBrand, applyBrand, writable, rea
     return [...groups].map(([name, rows]) => ({ name, rows }));
   });
   function startCapture(action) { if (isCustomLayer() && !state.capturing) state.capturing = action; }
-  function stopCapture() { state.capturing = null; }
+  function stopCapture() { state.capturing = null; state.message = ""; }
   function captureKey(event) {
     if (!state.capturing) return false;
     event.preventDefault(); if (event.key === "Escape") { stopCapture(); return true; }
-    if (event.key.length !== 1 && !namedKeys.has(event.key)) return true;
-    const parts = []; if (event.ctrlKey) parts.push("Ctrl"); if (event.metaKey) parts.push("Cmd"); if (event.altKey) parts.push("Alt"); if (event.shiftKey) parts.push("Shift"); parts.push(event.key.length === 1 ? event.key.toUpperCase() : event.key);
-    const mac = parts.join("+"), other = isMac() ? mac.replace("Cmd+", "Ctrl+") : mac;
+    const mac = recordedShortcut(event);
+    if (!mac) { state.message = isModifierKey(event) ? "" : "This key can't be a shortcut. Press another one."; return true; }
+    const other = isMac() ? mac.replace("Cmd+", "Ctrl+") : mac;
     setCustomBinding(state.capturing, { mac, other }); stopCapture(); return true;
   }
   function appearance() {
@@ -245,7 +244,7 @@ export function createCoreSettingsAdapters({ getBrand, applyBrand, writable, rea
     return { system, families:[...groups].map(([label,themes]) => ({label,themes})), ids:[system.id,...previews.map(theme=>theme.id)] };
   }
   return { currentTheme, setTheme, appearance,
-    layers, keybindings: () => ({ id: currentLayerId.value, description: (LAYERS[currentLayerId.value] ?? LAYERS[CUSTOM_BASE_LAYER_ID]).description, custom: isCustomLayer(), capturing: state.capturing, groups: bindings.value }),
+    layers, keybindings: () => ({ id: currentLayerId.value, description: (LAYERS[currentLayerId.value] ?? LAYERS[CUSTOM_BASE_LAYER_ID]).description, custom: isCustomLayer(), capturing: state.capturing, message: state.message, groups: bindings.value }),
     setLayer, startCapture, stopCapture, captureKey, resetBinding: removeCustomBinding, viewLineNumbers, saveViewLineNumbers, debugEnabled, toggleDebug,
     ...brandActions,
     dispose() { if (!disposed) { disposed = true; stopVault(); stopCapture(); for (const draft of drafts.values()) draft.dispose(); } } };

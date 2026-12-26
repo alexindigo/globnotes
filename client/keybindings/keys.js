@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-/** Key notation helpers.
+/** Shortcut notation, and what a key event means in it.
  *
  * Layer data spells keys per-platform with explicit modifiers:
  * `{ mac: "Cmd+S", other: "Ctrl+S" }` — "Cmd"/"Ctrl" always mean the
@@ -8,14 +8,9 @@
  * literal Ctrl on macOS too (the cross-layer Ctrl+Alt+N/H constants)
  * simply say "Ctrl" in `mac` as well.
  *
- * Converters translate a resolved platform key into the notation each
- * binding mechanism expects:
- * - Mousetrap: lowercase, "ctrl"/"alt"/"shift" modifier names, and "meta"
- *   for Cmd. Mousetrap ignores a modifier name it does not know, "cmd"
- *   included, and binds the bare key instead.
- * - CodeMirror 6 / ProseMirror: dash-separated, and "Meta" for Cmd, which is
- *   Cmd on macOS and the Windows/Super key elsewhere. Their "Mod" is Ctrl
- *   there, and they refuse a whole keymap over a modifier they do not know.
+ * Settings records with the same functions that match a pressed key, so what
+ * it shows is what runs. The page and both editors ask here (through
+ * bound.js); none of them has its own idea of a key.
  */
 
 export function isMac() {
@@ -29,76 +24,82 @@ export function platformKey(binding) {
   return isMac() ? binding.mac : binding.other;
 }
 
-const MODIFIERS = new Map([
-  ["ctrl", { mousetrap: "ctrl", editor: "Ctrl" }],
-  ["cmd", { mousetrap: "meta", editor: "Meta" }],
-  ["alt", { mousetrap: "alt", editor: "Alt" }],
-  ["shift", { mousetrap: "shift", editor: "Shift" }],
-]);
-const SHIFT = MODIFIERS.get("shift");
-const ALT = MODIFIERS.get("alt");
+/** The modifiers, in the order in which a shortcut names them. */
+const MODIFIERS = [["Ctrl", "ctrlKey"], ["Cmd", "metaKey"], ["Alt", "altKey"], ["Shift", "shiftKey"]];
 
-/** A key's modifiers and the key itself, which can be "+" ("Shift++"). Null
- * when a modifier is not one of ours. */
-function keyParts(key) {
-  const split = key.slice(0, -1).lastIndexOf("+");
-  const modifiers = split < 0 ? [] : key.slice(0, split).split("+")
-    .map((name) => MODIFIERS.get(name.toLowerCase()));
-  if (modifiers.includes(undefined)) return null;
-  return { modifiers, name: key.slice(split + 1) };
+/** One spelling for a shortcut: "shift+Ctrl+k" is "Ctrl+Shift+K". The key can
+ * be "+" ("Shift++"). Null when a modifier is not one of ours. */
+export function shortcutName(shortcut) {
+  const split = shortcut.slice(0, -1).lastIndexOf("+");
+  const held = split < 0 ? [] : shortcut.slice(0, split).toLowerCase().split("+");
+  const names = MODIFIERS.map(([name]) => name);
+  if (!held.every((modifier) => names.some((name) => name.toLowerCase() === modifier))) return null;
+  return [...names.filter((name) => held.includes(name.toLowerCase())), shortcut.slice(split + 1).toUpperCase()]
+    .join("+");
 }
 
-/** Mousetrap sequence for a resolved key ("Cmd+S" → "meta+s"), or null for
- * a key with an unknown modifier, which must not be bound. */
-export function toMousetrap(key) {
-  const parts = keyParts(key);
-  return parts &&
-    [...parts.modifiers.map(({ mousetrap }) => mousetrap), parts.name.toLowerCase()]
-      .join("+");
+const heldModifiers = (event) =>
+  MODIFIERS.filter(([, property]) => event[property]).map(([name]) => name);
+
+const PUNCTUATION = {
+  59: ";", 61: "=", 106: "*", 107: "+", 109: "-", 110: ".", 111: "/", 173: "-", 186: ";", 187: "=",
+  188: ",", 189: "-", 190: ".", 191: "/", 192: "`", 219: "[", 220: "\\", 221: "]", 222: "'",
+};
+
+/** The letter, digit or sign on the key itself, whatever Shift, Option or a
+ * non-Latin keyboard makes of it. */
+function keyCap({ keyCode }) {
+  if (keyCode >= 96 && keyCode <= 105) return String(keyCode - 96);
+  if ((keyCode >= 48 && keyCode <= 57) || (keyCode >= 65 && keyCode <= 90)) {
+    return String.fromCharCode(keyCode);
+  }
+  return PUNCTUATION[keyCode];
 }
 
-/** Whether an app-level shortcut also works in a form field or an editor. One
- * that is typing there does not: a key that is bare or only shifted ("E",
- * "Shift+E", "+"), and on a Mac also a character with Option ("Alt+L").
+/** The shortcuts that a keydown can stand for, the best match first: by the
+ * character, as Settings records it, then with Ctrl, Cmd or Alt also by the
+ * key ("Ctrl+Shift+1" for "!", "Ctrl+S" on a Russian keyboard). */
+export function pressedShortcuts(event) {
+  // The browser's autofill sends a keydown without a key.
+  if (!event.key) return [];
+  const held = heldModifiers(event), cap = keyCap(event);
+  const names = [[...held, event.key.toUpperCase()].join("+")];
+  if (cap && (event.ctrlKey || event.metaKey || event.altKey)) names.push([...held, cap].join("+"));
+  return [...new Set(names)];
+}
+
+/** Whether a shortcut works in a form field or an editor on this keydown. It
+ * needs Ctrl, Cmd or Alt there, and on a Mac Option alone is typing when it
+ * makes a character ("@") or a dead key.
  *
  * AltGr needs no rule. Chromium and Firefox report a character typed with it
  * without Ctrl and Alt, on Windows too, so it never looks like "Ctrl+Alt+N".
  * Do not test for "AltGraph" instead: Firefox on a Mac reports that for every
  * Option key. */
-export function isGlobalKey(key) {
-  const { modifiers = [], name = "" } = keyParts(key) ?? {};
-  const optionTypes = isMac() && name.length === 1;
-  return modifiers.some((modifier) =>
-    modifier !== SHIFT && !(modifier === ALT && optionTypes)
-  );
+export function worksInTextInput({ key, ctrlKey, metaKey, altKey }) {
+  const optionTypes = isMac() && (key.length === 1 || key === "Dead");
+  return ctrlKey || metaKey || (altKey && !optionTypes);
 }
 
-const editorName = (modifiers, name) =>
-  [...modifiers.map(({ editor }) => editor), name].join("-");
+const NAMED_KEYS = new Set([
+  "Enter", "Tab", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft",
+  "ArrowRight", "Home", "End", "PageUp", "PageDown",
+]);
 
-/** ProseMirror's names for a resolved key ("Cmd+S" → ["Meta-s"]), or none for
- * a key with an unknown modifier, which must not be bound. A letter under
- * Shift has two ("Ctrl-Shift-K", "Ctrl-Shift-k"): the library looks up the
- * character that the browser reports, and only with some modifiers and
- * platforms also the letter on the key. */
-export function toProseMirror(key) {
-  const parts = keyParts(key);
-  if (!parts) return [];
-  const { modifiers, name } = parts;
-  if (name.length > 1) return [editorName(modifiers, name)];
-  const cases = modifiers.includes(SHIFT)
-    ? [name.toUpperCase(), name.toLowerCase()]
-    : [name.toLowerCase()];
-  return [...new Set(cases)].map((name) => editorName(modifiers, name));
+/** The shortcut that Settings stores for a keydown, or null for a key that
+ * cannot be one. Option changes the character also when Ctrl or Cmd keep it
+ * from being typed; the key is recorded then ("Ctrl+Alt+H"). */
+export function recordedShortcut(event) {
+  const optionCap = isMac() && event.altKey && (event.ctrlKey || event.metaKey) && keyCap(event);
+  const name = NAMED_KEYS.has(event.key) ? event.key
+    : optionCap || (event.key.length === 1 ? event.key.toUpperCase() : null);
+  return name && [...heldModifiers(event), name].join("+");
 }
 
-/** CodeMirror 6's names for a resolved key: ProseMirror's, but a character
- * that Shift made ("+", "!") is looked up without Shift. Letters, digits and
- * the punctuation that needs no Shift are found by their key instead. */
-export function toCm6(key) {
-  const parts = keyParts(key);
-  const madeByShift = parts?.modifiers.includes(SHIFT) &&
-    parts.name.length === 1 && !/[a-z0-9 `\-=[\]\\;',./]/i.test(parts.name);
-  if (!madeByShift) return toProseMirror(key);
-  return [editorName(parts.modifiers.filter((modifier) => modifier !== SHIFT), parts.name)];
-}
+const MODIFIER_KEYS = new Set([
+  "Shift", "Control", "Alt", "AltGraph", "Meta", "OS", "CapsLock", "NumLock",
+  "ScrollLock", "Fn", "FnLock", "Hyper", "Super", "Symbol", "SymbolLock",
+]);
+
+/** Whether the key only starts a shortcut. */
+export const isModifierKey = ({ key }) => MODIFIER_KEYS.has(key);

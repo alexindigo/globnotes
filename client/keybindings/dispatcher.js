@@ -6,11 +6,10 @@
  * layer. Layers are pure data (layers.js) — nothing here imports an
  * editor. Two input paths feed the same dispatchAction choke point:
  *
- * - App-level actions ("binding: app" in ACTIONS) are bound here via
- *   Mousetrap from the active layer, rebound on every layer change.
- *   isGlobalKey (keys.js) decides which ones bind globally, so that they
- *   work inside form fields and editors; the others bind normally and never
- *   fire while typing.
+ * - App-level actions ("binding: app" in ACTIONS) and plugin commands run
+ *   from one keydown listener on the document. worksInTextInput (keys.js)
+ *   decides which presses also count inside form fields and editors; the
+ *   others never fire while typing.
  * - Editor-internal actions ("binding: editor") are injected into the
  *   mounted editor's keymap (CM6 compartment / Milkdown keymap), which
  *   publish editor:* actions on the bus.
@@ -20,17 +19,14 @@
  * without touching the editors.
  */
 
-import Mousetrap from "./mousetrap.js";
-
 import { publish, subscribe, TOPICS } from "../bus/index.js";
 // Cycle note: commands.js imports dispatchAction from here; both sides use
 // the imports inside functions only, never at module-evaluation time.
-import { commandRegistry, hasCommand, runCommand } from "../commands.js";
+import { commandRegistry, runCommand } from "../commands.js";
 import { watch } from "vue";
 import { isActionAvailable } from "../modalState.js";
-import { ACTIONS } from "./layers.js";
-import { isGlobalKey, platformKey, toMousetrap } from "./keys.js";
-import { effectiveBindings } from "./store.js";
+import { boundKeys, boundShortcut } from "./bound.js";
+import { shortcutName, worksInTextInput } from "./keys.js";
 
 /** Publish an action on the bus. Every input source funnels through here. */
 export function dispatchAction(action, payload) {
@@ -51,63 +47,53 @@ export function resolveAction(binding, action, selection) {
   return action;
 }
 
-function mousetrapHandler(action, binding) {
-  return () => {
-    dispatchAction(resolveAction(binding, action));
-    return false;
-  };
+/** Whether the key goes to a form field or an editor. The event's own target is
+ * the shadow host for a field inside a shadow root. */
+function isInTextInput(event) {
+  const element = event.composedPath()[0];
+  return ["INPUT", "SELECT", "TEXTAREA"].includes(element.tagName) ||
+    !!element.isContentEditable;
 }
 
-/** Bind one app-level or plugin shortcut. */
-function bindShortcut(action, key, handler) {
-  const sequence = toMousetrap(key);
-  if (sequence === null) {
-    console.error(
-      `Shortcut "${key}" for ${action} has an unknown modifier and is not used.`,
-    );
-  } else if (isGlobalKey(key)) {
-    Mousetrap.bindGlobal(sequence, handler);
-  } else {
-    Mousetrap.bind(sequence, handler);
+/** Run the app action or plugin command that a keydown means, if any. */
+function onKeydown(event) {
+  // The key belongs to the text that an input method is composing.
+  if (event.isComposing) return;
+  const bound = boundShortcut(event);
+  if (!bound || bound.owner === "editor") return;
+  if (isInTextInput(event) && !worksInTextInput(event)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const { action, binding, owner } = bound;
+  if (owner === "app") {
+    dispatchAction(resolveAction(binding, action));
+    return;
+  }
+  runCommand(action, {}).catch((error) => {
+    console.error(`command '${action}' failed`, error);
+  });
+}
+
+/** Name the shortcuts that no key can mean, whenever the bindings change. */
+function reportUnknownModifiers() {
+  for (const { action, key, owner } of boundKeys()) {
+    if (owner !== "editor" && shortcutName(key) === null) {
+      console.error(
+        `Shortcut "${key}" for ${action} has an unknown modifier and is not used.`,
+      );
+    }
   }
 }
 
 let initialized = false;
 
-/** Bind the active layer's app-level actions via Mousetrap and rebind on
- * every layer change. Idempotent; called once from App.vue. */
+/** Listen for shortcuts. Every press is looked up in the current bindings, so a
+ * change needs no rebinding. Idempotent; called once from App.vue. */
 export function initDispatcher() {
   if (initialized) return;
   initialized = true;
-  rebindDispatcher();
-  subscribe(TOPICS.KEYBINDINGS_CHANGE, rebindDispatcher);
-  watch(commandRegistry, rebindDispatcher);
-}
-
-/** Rebind all app-level actions from the currently active layer. Plugin
- * command mappings (user-remapped `plugin:*` ids) bind through the same
- * handler path; dormant mappings for disabled owners simply don't bind. */
-export function rebindDispatcher() {
-  Mousetrap.reset();
-  const bindings = effectiveBindings();
-  for (const [action, binding] of Object.entries(bindings)) {
-    if (action.startsWith("plugin:")) {
-      if (!hasCommand(action)) continue;
-      const handler = () => {
-        runCommand(action, {}).catch((error) => {
-          console.error(`command '${action}' failed`, error);
-        });
-        return false;
-      };
-      bindShortcut(action, platformKey(binding), handler);
-      continue;
-    }
-    const meta = ACTIONS[action];
-    if (!meta || meta.binding !== "app") continue;
-    const keys = [platformKey(binding)];
-    if (binding.alias) keys.push(platformKey(binding.alias));
-    for (const key of keys) {
-      bindShortcut(action, key, mousetrapHandler(action, binding));
-    }
-  }
+  document.addEventListener("keydown", onKeydown);
+  reportUnknownModifiers();
+  subscribe(TOPICS.KEYBINDINGS_CHANGE, reportUnknownModifiers);
+  watch(commandRegistry, reportUnknownModifiers);
 }

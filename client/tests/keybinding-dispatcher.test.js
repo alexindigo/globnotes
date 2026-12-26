@@ -1,4 +1,4 @@
-// Dispatcher: Mousetrap-bound app-level keys publish bus actions per the
+// Dispatcher: app-level keys publish bus actions per the
 // active layer, including the smart selection-context resolution.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -7,7 +7,6 @@ import { registerModal } from "../modalState.js";
 import {
   dispatchAction,
   initDispatcher,
-  rebindDispatcher,
   resolveAction,
 } from "../keybindings/dispatcher.js";
 import { ACTIONS, LAYERS } from "../keybindings/layers.js";
@@ -15,7 +14,7 @@ import { effectiveBindings, removeCustomBinding, setCustomBinding, setLayer } fr
 import { registerPluginCommand } from "../commands.js";
 import { createCoreSettingsAdapters } from "../coreSettingsAdapters.js";
 
-// Mousetrap reads e.which (not e.key); jsdom's KeyboardEvent ignores
+// The dispatcher reads key and keyCode; jsdom's KeyboardEvent ignores
 // keyCode in its init dict, so define it post-construction.
 const MODIFIER_PROPS = ["ctrlKey", "metaKey", "shiftKey", "altKey"];
 
@@ -37,7 +36,7 @@ function keyEvent(type, which, options = {}) {
 }
 
 function pressKey(which, options = {}) {
-  // Bare letters bind to keypress, modifier combos to keydown (Mousetrap).
+  // A browser sends no keypress with modifiers. Bare letters have both.
   const hasModifiers = MODIFIER_PROPS.some((p) => options[p]);
   document.dispatchEvent(
     keyEvent(hasModifiers ? "keydown" : "keypress", which, options),
@@ -139,7 +138,7 @@ describe("dispatcher", () => {
     expect(switcher).toHaveLength(0);
   });
 
-  it("editor-internal actions are not Mousetrap-bound", async () => {
+  it("the dispatcher leaves editor-internal actions to the editors", async () => {
     const { setLayer } = await import("../keybindings/store.js");
     setLayer("vscode-lite");
     const bold = collect(TOPICS.EDITOR_TOGGLE_BOLD);
@@ -280,7 +279,6 @@ describe.each([["MacIntel", "mac"], ["Linux x86_64", "other"], ["Win32", "other"
         () => events.push(PLUGIN_COMMAND),
       ));
       initDispatcher();
-      rebindDispatcher();
     });
     afterEach(() => {
       setLayer("custom");

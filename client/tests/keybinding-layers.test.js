@@ -11,7 +11,13 @@ import {
   LAYERS,
   LAYER_ORDER,
 } from "../keybindings/layers.js";
-import { isGlobalKey, toCm6, toMousetrap, toProseMirror } from "../keybindings/keys.js";
+import {
+  isModifierKey,
+  pressedShortcuts,
+  recordedShortcut,
+  shortcutName,
+  worksInTextInput,
+} from "../keybindings/keys.js";
 
 describe("keybinding layer matrix", () => {
   it("resolves every id in LAYER_ORDER (Custom resolved by the store)", () => {
@@ -115,97 +121,104 @@ describe("keybinding layer matrix", () => {
       mac: "Cmd+O",
       other: "Ctrl+O",
     });
-    expect(isGlobalKey(LAYERS[DEFAULT_LAYER_ID].bindings[TOPICS.APP_OPEN_SWITCHER].other)).toBe(true);
     expect(LAYER_ORDER).not.toContain("legacy");
     expect(LAYERS.legacy).toBeUndefined();
   });
 });
 
-describe("key notation converters", () => {
+describe("shortcut notation", () => {
   afterEach(() => vi.restoreAllMocks());
+  const on = (platform) => vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+  const altKey = true, ctrlKey = true, metaKey = true, shiftKey = true;
+  const down = (key, keyCode, modifiers) => new KeyboardEvent("keydown", { key, keyCode, ...modifiers });
 
-  it("uses Mousetrap's names, where Cmd is meta", () => {
-    expect(toMousetrap("Cmd+Shift+K")).toBe("meta+shift+k");
-    expect(toMousetrap("Ctrl+Cmd+Alt+E")).toBe("ctrl+meta+alt+e");
-    expect(toMousetrap("Ctrl+Alt+N")).toBe("ctrl+alt+n");
-    expect(toMousetrap("Escape")).toBe("escape");
-    expect(["+", "Shift++", "Ctrl++"].map(toMousetrap)).toEqual([
-      "+",
-      "shift++",
-      "ctrl++",
-    ]);
-  });
-
-  it("has no Mousetrap sequence for a modifier it does not know", () => {
-    expect(["Hyper+E", "Hyper+Ctrl+E", "E+K"].map(toMousetrap)).toEqual([
-      null,
-      null,
-      null,
-    ]);
-  });
-
-  it("names a key for CodeMirror and ProseMirror", () => {
-    // [key, both, or CodeMirror then ProseMirror]
-    const names = [
-      // Cmd is Meta, never Mod, which is Ctrl outside macOS.
-      ["Cmd+S", ["Meta-s"]],
-      ["Ctrl+S", ["Ctrl-s"]],
-      ["Alt+C", ["Alt-c"]],
-      ["Cmd+Alt+1", ["Meta-Alt-1"]],
-      ["Cmd+Enter", ["Meta-Enter"]],
-      ["Shift+Tab", ["Shift-Tab"]],
-      ["Escape", ["Escape"]],
-      // The libraries look up "K" or "k", depending on the other modifiers.
-      ["Ctrl+Shift+K", ["Ctrl-Shift-K", "Ctrl-Shift-k"]],
-      ["Shift+E", ["Shift-E", "Shift-e"]],
-      ["Ctrl+Shift+1", ["Ctrl-Shift-1"]],
-      ["Ctrl+Shift+`", ["Ctrl-Shift-`"]],
-      ["Ctrl+-", ["Ctrl--"]],
-      ["Ctrl++", ["Ctrl-+"]],
-      ["Cmd++", ["Meta-+"]],
-      ["Ctrl+Shift++", ["Ctrl-+"], ["Ctrl-Shift-+"]],
-      ["Ctrl+Shift+!", ["Ctrl-!"], ["Ctrl-Shift-!"]],
-      ["Ctrl+Shift+Л", ["Ctrl-Л"], ["Ctrl-Shift-Л", "Ctrl-Shift-л"]],
-      // Not bound.
-      ["Hyper+E", []],
-      ["Hyper+Ctrl+E", []],
-      ["E+K", []],
+  it("has one spelling for a shortcut, and none with an unknown modifier", () => {
+    const spellings = [
+      ["Ctrl+Shift+K", "Ctrl+Shift+K"],
+      ["shift+Ctrl+k", "Ctrl+Shift+K"],
+      ["Alt+Cmd+Ctrl+E", "Ctrl+Cmd+Alt+E"],
+      ["Ctrl+Ctrl+J", "Ctrl+J"],
+      ["Escape", "ESCAPE"],
+      ["Alt+ArrowLeft", "Alt+ARROWLEFT"],
+      ["+", "+"],
+      ["Shift++", "Shift++"],
+      ["Ctrl++", "Ctrl++"],
+      ["Ctrl+-", "Ctrl+-"],
+      ["Ctrl+ ", "Ctrl+ "],
+      ["Hyper+E", null],
+      ["Hyper+Ctrl+E", null],
+      ["E+K", null],
     ];
-    expect(names.map(([key]) => [key, toCm6(key), toProseMirror(key)]))
-      .toEqual(names.map(([key, cm6, proseMirror = cm6]) => [key, cm6, proseMirror]));
+    expect(spellings.map(([key]) => [key, shortcutName(key)])).toEqual(spellings);
+  });
+
+  it("reads a press by its character, then with Ctrl, Cmd or Alt by its key", () => {
+    const presses = [
+      [["s", 83, { ctrlKey }], ["Ctrl+S"]],
+      [["K", 75, { ctrlKey, shiftKey }], ["Ctrl+Shift+K"]],
+      [["!", 49, { ctrlKey, shiftKey }], ["Ctrl+Shift+!", "Ctrl+Shift+1"]],
+      [["~", 192, { ctrlKey, shiftKey }], ["Ctrl+Shift+~", "Ctrl+Shift+`"]],
+      [["Dead", 78, { ctrlKey, altKey }], ["Ctrl+Alt+DEAD", "Ctrl+Alt+N"]],
+      [["@", 76, { altKey }], ["Alt+@", "Alt+L"]],
+      [["\u044B", 83, { ctrlKey }], ["Ctrl+\u042B", "Ctrl+S"]],
+      [["1", 97, { ctrlKey }], ["Ctrl+1"]],
+      [["ArrowLeft", 37, { metaKey }], ["Cmd+ARROWLEFT"]],
+      // Without them only the character counts, so AltGr+L is not Shift+L.
+      [["!", 49, { shiftKey }], ["Shift+!"]],
+      [["\u0141", 76, { shiftKey }], ["Shift+\u0141"]],
+      [["e", 69, {}], ["E"]],
+    ];
+    expect(presses.map(([press]) => [press, pressedShortcuts(down(...press))])).toEqual(presses);
+    // The browser's autofill sends a keydown that has no key.
+    expect(pressedShortcuts(new Event("keydown"))).toEqual([]);
   });
 
   it.each([["MacIntel", false], ["iPad", false], ["Win32", true], ["Linux x86_64", true]])(
-    "only a shortcut that types nothing in a text field is global on %s",
+    "only a press that types nothing works in text input on %s",
     (platform, altWithCharacter) => {
-      vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
-      const keys = [
-        ["Ctrl+K", true],
-        ["Cmd+K", true],
-        ["Cmd+Shift+K", true],
-        ["Ctrl++", true],
-        ["Ctrl+Alt+N", true],
-        ["Cmd+Alt+1", true],
+      on(platform);
+      const presses = [
+        [["k", 75, { ctrlKey }], true],
+        [["k", 75, { metaKey }], true],
+        [["n", 78, { ctrlKey, altKey }], true],
+        [["\u00A1", 49, { metaKey, altKey }], true],
         // Option types a character on a Mac.
-        ["Alt+K", altWithCharacter],
-        ["Alt+Shift+K", altWithCharacter],
-        ["Shift+Alt+K", altWithCharacter],
-        ["Alt+@", altWithCharacter],
-        ["Alt++", altWithCharacter],
-        ["Alt+ ", altWithCharacter],
-        ["Alt+Enter", true],
-        ["Alt+Shift+ArrowLeft", true],
-        ["Alt+F2", true],
-        ["E", false],
-        ["Escape", false],
-        ["Shift+E", false],
-        ["Shift+Tab", false],
-        ["+", false],
-        ["Shift++", false],
-        ["Hyper+E", false],
-        ["Hyper+Ctrl+E", false],
+        [["@", 76, { altKey }], altWithCharacter],
+        [["K", 75, { altKey, shiftKey }], altWithCharacter],
+        [[" ", 32, { altKey }], altWithCharacter],
+        [["Dead", 69, { altKey }], altWithCharacter],
+        [["Enter", 13, { altKey }], true],
+        [["ArrowLeft", 37, { altKey, shiftKey }], true],
+        [["F2", 113, { altKey }], true],
+        [["e", 69, {}], false],
+        [["E", 69, { shiftKey }], false],
+        [["Escape", 27, {}], false],
+        [["Tab", 9, { shiftKey }], false],
+        [["\u0144", 78, { modifierAltGraph: true }], false],
       ];
-      expect(keys.map(([key]) => [key, isGlobalKey(key)])).toEqual(keys);
+      expect(presses.map(([press]) => [press, worksInTextInput(down(...press))])).toEqual(presses);
     },
   );
+
+  it.each(["MacIntel", "Linux x86_64"])("records a press on %s, or refuses it", (platform) => {
+    on(platform);
+    const mac = platform === "MacIntel";
+    const presses = [
+      [["j", 74, { ctrlKey, shiftKey }], "Ctrl+Shift+J"],
+      [["!", 49, { ctrlKey, shiftKey }], "Ctrl+Shift+!"],
+      [["ArrowLeft", 37, { altKey }], "Alt+ArrowLeft"],
+      [["+", 107, { metaKey }], "Cmd++"],
+      [["@", 76, { altKey }], "Alt+@"],
+      // Ctrl or Cmd keep Option from typing, so the key is what counts.
+      [["\u02D9", 72, { ctrlKey, altKey }], mac ? "Ctrl+Alt+H" : "Ctrl+Alt+\u02D9"],
+      [["Dead", 78, { ctrlKey, altKey }], mac ? "Ctrl+Alt+N" : null],
+      [["Dead", 69, { altKey }], null],
+      [["Dead", 220, {}], null],
+      [["F5", 116, { ctrlKey }], null],
+      [["Shift", 16, { shiftKey }], null],
+    ];
+    expect(presses.map(([press]) => [press, recordedShortcut(down(...press))])).toEqual(presses);
+    expect(["Shift", "Control", "AltGraph", "Meta", "F5", "Dead"].map((key) => isModifierKey({ key })))
+      .toEqual([true, true, true, true, false, false]);
+  });
 });

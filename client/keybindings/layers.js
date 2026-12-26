@@ -153,7 +153,7 @@ export const LAYER_ORDER = [
 ];
 
 /** Action metadata: human label for the cheat sheet, which binding
- * mechanism resolves the key ("app" = dispatcher/Mousetrap, "editor" =
+ * mechanism resolves the key ("app" = the page's dispatcher, "editor" =
  * the mounted editor's keymap), and cheat-sheet group. */
 export const ACTIONS = {
   [TOPICS.APP_OPEN_SETTINGS]: {
