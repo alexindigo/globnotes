@@ -8,10 +8,19 @@
 import { commandsCtx, editorViewCtx } from "@milkdown/core";
 import { redoCommand, undoCommand } from "@milkdown/plugin-history";
 import {
+  blockquoteSchema,
+  bulletListSchema,
+  codeBlockSchema,
   createCodeBlockCommand,
+  emphasisSchema,
+  headingSchema,
+  inlineCodeSchema,
   insertHardbreakCommand,
   liftListItemCommand,
+  linkSchema,
+  orderedListSchema,
   sinkListItemCommand,
+  strongSchema,
   toggleEmphasisCommand,
   toggleInlineCodeCommand,
   toggleStrongCommand,
@@ -21,7 +30,8 @@ import {
   wrapInHeadingCommand,
   wrapInOrderedListCommand,
 } from "@milkdown/preset-commonmark";
-import { toggleStrikethroughCommand } from "@milkdown/preset-gfm";
+import { strikethroughSchema, toggleStrikethroughCommand } from "@milkdown/preset-gfm";
+import { AllSelection, Selection } from "prosemirror-state";
 
 import { toggleChecklist } from "./milkdown-checklist.js";
 
@@ -74,46 +84,49 @@ export function callCommand(editor, name) {
 /** Read which formatting marks/block nodes are active in the current
  * selection so toolbar buttons can show an active state. */
 export function readActive(editor) {
-  if (!editor) return {};
-  return editor.action((ctx) => {
-    const view = ctx.get(editorViewCtx);
-    const { state } = view;
-    const { from, to, empty, $from } = state.selection;
-    const hasMark = (mark) => {
-      if (!mark) return false;
-      if (empty) {
-        return !!mark.isInSet(state.storedMarks || $from.marks());
-      }
-      return state.doc.rangeHasMark(from, to, mark);
-    };
-    const schema = state.schema;
-    return {
-      bold: hasMark(schema.marks.strong),
-      italic: hasMark(schema.marks.em),
-      strike: hasMark(schema.marks.strikethrough),
-      inlineCode: hasMark(schema.marks.code),
-      heading: (() => {
-        const node = findParent($from, "heading")
-          || ($from.parent.type.name === "heading" ? $from.parent : null);
-        return node ? "h" + (node.attrs.level || 1) : null;
-      })(),
-      blockquote: !!findParent($from, "blockquote")
-        || $from.parent.type.name === "blockquote",
-      bulletList: !!findParent($from, "bulletList"),
-      orderedList: !!findParent($from, "orderedList"),
-      codeBlock: $from.parent.type.name === "code_block",
-      link: !!findLinkMark(view),
-    };
-  });
+  return editor ? editor.action(activeFormatting) : {};
+}
+
+/** The same from inside the editor. The types come from Milkdown's own
+ * schemas: a name it does not have would only never match. */
+export function activeFormatting(ctx) {
+  const { state } = ctx.get(editorViewCtx);
+  const { from, to, empty } = state.selection;
+  // Select all starts outside every block: the first one counts, as it does
+  // for the same text selected by hand.
+  const { $from } = state.selection instanceof AllSelection
+    ? Selection.atStart(state.doc)
+    : state.selection;
+  const hasMark = (schema) => {
+    const mark = schema.type(ctx);
+    return empty
+      ? !!mark.isInSet(state.storedMarks || $from.marks())
+      : state.doc.rangeHasMark(from, to, mark);
+  };
+  const innermost = (...schemas) =>
+    findParent($from, schemas.map((schema) => schema.type(ctx)));
+  const heading = innermost(headingSchema);
+  const list = innermost(bulletListSchema, orderedListSchema);
+  return {
+    bold: hasMark(strongSchema),
+    italic: hasMark(emphasisSchema),
+    strike: hasMark(strikethroughSchema),
+    inlineCode: hasMark(inlineCodeSchema),
+    heading: heading ? "h" + heading.attrs.level : null,
+    blockquote: !!innermost(blockquoteSchema),
+    bulletList: list?.type === bulletListSchema.type(ctx),
+    orderedList: list?.type === orderedListSchema.type(ctx),
+    codeBlock: !!innermost(codeBlockSchema),
+    link: !!findLinkMark(ctx),
+  };
 }
 
 /** The link mark in the current selection/cursor, or null. Returns the
  * mark so callers can read `href` for the link popover. */
-function findLinkMark(view) {
-  const { state } = view;
+function findLinkMark(ctx) {
+  const { state } = ctx.get(editorViewCtx);
   const { empty, $from, from, to } = state.selection;
-  const linkType = state.schema.marks.link;
-  if (!linkType) return null;
+  const linkType = linkSchema.type(ctx);
   if (empty) {
     return $from.marks().find((m) => m.type === linkType) ?? null;
   }
@@ -132,7 +145,7 @@ function findLinkMark(view) {
 export function readLink(editor) {
   if (!editor) return null;
   return editor.action((ctx) => {
-    const mark = findLinkMark(ctx.get(editorViewCtx));
+    const mark = findLinkMark(ctx);
     return mark ? { href: mark.attrs.href || "" } : null;
   });
 }
@@ -150,6 +163,15 @@ function markRange($pos, mark) {
   return { from: $pos.posAtIndex(first), to: $pos.posAtIndex(last + 1) };
 }
 
+/** What a link command works on: the selection, or the whole link that the
+ * cursor is in. Null for a cursor elsewhere. */
+function linkedRange(ctx) {
+  const { selection } = ctx.get(editorViewCtx).state;
+  if (!selection.empty) return selection;
+  const link = findLinkMark(ctx);
+  return link && markRange(selection.$from, link);
+}
+
 /** Link the selected text, or the whole link that the cursor is in, to
  * `href`. A cursor elsewhere gets the address itself as a link. */
 export function insertLinkCommand(editor, href) {
@@ -157,13 +179,12 @@ export function insertLinkCommand(editor, href) {
   editor.action((ctx) => {
     const view = ctx.get(editorViewCtx);
     const { state, dispatch } = view;
-    const { empty, $from } = state.selection;
-    const linkType = state.schema.marks.link;
+    const { $from } = state.selection;
+    const linkType = linkSchema.type(ctx);
     const link = linkType.create({ href });
-    const existing = empty ? findLinkMark(view) : null;
-    if (!empty || existing) {
-      const { from, to } = existing ? markRange($from, existing) : state.selection;
-      dispatch(state.tr.addMark(from, to, link));
+    const range = linkedRange(ctx);
+    if (range) {
+      dispatch(state.tr.addMark(range.from, range.to, link));
     } else if ($from.parent.type.allowsMarkType(linkType)) {
       dispatch(state.tr.insert($from.pos, state.schema.text(href, [link])));
     }
@@ -171,28 +192,24 @@ export function insertLinkCommand(editor, href) {
   });
 }
 
-/** Remove the link mark from the current selection/cursor. */
+/** Remove the link from the selected text, or the whole link that the cursor
+ * is in. The text stays. */
 export function removeLinkCommand(editor) {
   if (!editor) return;
   editor.action((ctx) => {
     const view = ctx.get(editorViewCtx);
-    const { state, dispatch } = view;
-    const { empty, $from, from, to } = state.selection;
-    const linkType = state.schema.marks.link;
-    if (!linkType) return;
-    if (empty) {
-      const mark = $from.marks().find((m) => m.type === linkType);
-      if (mark) dispatch(state.tr.removeStoredMark(mark));
-    } else {
-      dispatch(state.tr.removeMark(from, to, linkType));
+    const range = linkedRange(ctx);
+    if (range) {
+      view.dispatch(view.state.tr.removeMark(range.from, range.to, linkSchema.type(ctx)));
     }
     view.focus();
   });
 }
 
-function findParent($pos, type) {
+/** The nearest node around `$pos` of one of these types, or null. */
+function findParent($pos, types) {
   for (let d = $pos.depth; d > 0; d--) {
-    if ($pos.node(d).type.name === type) return $pos.node(d);
+    if (types.includes($pos.node(d).type)) return $pos.node(d);
   }
   return null;
 }

@@ -37,7 +37,7 @@ import {
   frontmatterSchema,
 } from "../frontmatter-node.js";
 import { milkdownLayerKeymap } from "../keybindings/editor-keymap.js";
-import { callCommand, insertLinkCommand, readActive, readLink, removeLinkCommand } from "./milkdown-commands.js";
+import { activeFormatting, callCommand, insertLinkCommand, readActive, readLink, removeLinkCommand } from "./milkdown-commands.js";
 import { createWysiwygDocument } from "../wysiwygDocument.js";
 
 const props = defineProps({
@@ -64,7 +64,10 @@ const { get: getEditor } = useEditor((root) =>
     .config((ctx) => {
       ctx.set(rootCtx, root);
       ctx.set(defaultValueCtx, props.initialValue ?? "");
-      ctx.get(listenerCtx).mounted(ctx => documentAdapter.mounted(ctx));
+      ctx.get(listenerCtx).mounted(ctx => {
+        documentAdapter.mounted(ctx);
+        emit("activeChange", activeFormatting(ctx));
+      });
       ctx.update(uploadConfig.key, (prev) => ({
         ...prev,
         uploader: async (files, schema) => {
