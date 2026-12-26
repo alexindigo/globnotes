@@ -733,6 +733,27 @@ describe("no handoff that asks Settings is refused silently", () => {
     const leaving = resolveParticipants("logout"); await vi.waitFor(() => expect(f.session.state.departureVisible).toBe(true)); f.session.decideDeparture("discard");
     expect([await leaving, f.session.drivers.hasWork()]).toEqual(["proceed", false]);
   });
+  it("Log out anyway does not carry the earlier Save to other pages, but asks about them", async () => {
+    const f = await unknown("Sync"); f.setOnline(true); await f.session.drivers.review(); api.postBrand.mockResolvedValue({ name: "Typed" }); api.postBrand.mockClear();
+    f.session.pageState.edit(probe.id, "message", "sent"); f.registry.commit.mockRejectedValueOnce(lost()); f.session.core.editBrand("name", "Typed");
+    const leaving = resolveParticipants("logout"); await vi.waitFor(() => expect(f.session.state.departureVisible).toBe(true)); f.session.decideDeparture("save");
+    expect((await f.notice()).message).toBe(means("Probe", "log out"));
+    void f.session.leaveAnyway(); await vi.waitFor(() => expect(f.session.state.departureVisible).toBe(true));
+    expect([f.session.state.departureMessage.includes("Branding"), api.postBrand.mock.calls.length, f.registry.commit.mock.calls.length]).toEqual([true, 0, 1]);
+    f.session.decideDeparture("cancel");
+    expect([await leaving, f.session.core.hasWork(), api.postBrand.mock.calls.length]).toEqual(["cancel", true, 0]);
+  });
+  it("an unknown change whose check a session refresh interrupts is still said", async () => {
+    let participant; const f = await settings({ registerParticipant: (_id, value) => { participant = value; return () => {}; } });
+    f.config.accountId = "alice"; f.config.vaultId = "alpha"; await nextTick(); await f.session.selectPage(probe.id); await flushPromises();
+    f.registry.commit.mockRejectedValueOnce(lost()); f.registry.read.mockRejectedValue(lost()); f.session.pageState.edit(probe.id, "message", "sent"); await f.session.pageState.commit(probe.id, "message");
+    expect(!!f.session.pageState.snapshot(probe.id).uncertain).toBe(true);
+    const read = Promise.withResolvers(); f.registry.read.mockReturnValue(read.promise); void f.session.pageState.retry(probe.id); await flushPromises();
+    const settling = participant.settlePending("logout"); await flushPromises();
+    f.visible.value = false; f.config.sessionGeneration = "next"; await nextTick(); read.reject(lost());
+    await vi.waitFor(() => expect(f.shown()?.message).toBe(means("Probe", "log out")));
+    f.session.stayOnPage(); expect(await settling).toBe(false);
+  });
   it("a write of an earlier session that still runs is said too", async () => {
     vi.useFakeTimers(); let participant; const f = await settings({ registerParticipant: (_id, value) => { participant = value; return () => {}; } }), wire = Promise.withResolvers();
     await f.session.selectPage(probe.id); f.registry.commit.mockReturnValueOnce(wire.promise); f.session.pageState.edit(probe.id, "message", "sent"); void f.session.pageState.commit(probe.id, "message");

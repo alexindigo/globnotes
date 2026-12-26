@@ -167,8 +167,14 @@ export function createSettingsSession({
   }
   const everyStep = (...decision) => departureSteps(() => pageState.pageIds(), () => permissions.departureIds(), ...decision);
   /** Logout and every other handoff: the caller waits until the notice, if one
-   * is needed, has been answered, and is never refused without it. */
-  const handOff = (reason, decision) => departures.settle({ reason, handoff: true, steps: () => everyStep(decision) });
+   * is needed, has been answered, and is never refused without it. Leaving a
+   * page unconfirmed sends nothing, so it ends an earlier Save for all pages:
+   * the others are asked about again. */
+  function handOff(reason, decision) {
+    let choice = decision;
+    return departures.settle({ reason, handoff: true, steps: () => everyStep(choice),
+      leftUnconfirmed() { if (choice === "save") choice = undefined; } });
+  }
   const disposeParticipant = registerParticipant("settings", participant);
   // Current registry order plus captured recovery definitions, normalized once
   // for both navigation consumers. Retained descriptors replace the same ID in

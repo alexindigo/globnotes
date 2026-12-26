@@ -140,6 +140,7 @@ export function createSettingsDepartures({ currentPageId, showPage }) {
     // A check may still send the write again, so it finishes first.
     if (!own?.leaveUnconfirmed || checking.value) return false;
     own.leaveUnconfirmed(own.outcome.page);
+    own.departure.leftUnconfirmed?.();
     return await leave(own.departure, () => shown.value === own);
   }
   function goToPage() {
