@@ -6,7 +6,7 @@ import { acquireVaultChanges } from "./vaultChanges.js";
 import { validateSettingsInput } from "./settingsPageState.js";
 import { visibleSettingsFields } from "./declarativeSettings.js";
 import { createUnloadConfirmation } from "./unloadGuard.js";
-import { blocked, KEPT, PROCEED } from "./settingsDeparture.js";
+import { blocked, KEPT, PROCEED, SETTLE } from "./settingsDeparture.js";
 import { driverStates as statuses, driverReasons as reasons, driverReason } from "./driverPresentation.js";
 
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -331,7 +331,7 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
     await settle();
     const waiting = unsettled();
     if (waiting) return waiting;
-    if (!openWork()) return PROCEED;
+    if (choice === SETTLE || !openWork()) return PROCEED;
     const pages = departurePages(), selected = choice ?? await confirm({ reason, pages, canSave:pages[0].canSave });
     if (selected === "discard" && left()) { inputs.clear(); updateUnload(); return PROCEED; }
     if (selected === "discard") return discard() ? PROCEED : saveRefused();

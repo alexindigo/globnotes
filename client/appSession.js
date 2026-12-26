@@ -262,7 +262,7 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
     // A named account can obtain new proof without asking the old editor to
     // save/discard; its actual account id is verified by the config response.
     if (documentAccount !== null && config().principal?.kind === "account") return true;
-    const current = capture(), owner = attempt, operation = owner.operation("live", current);
+    const current = captureCredential(), owner = attempt, operation = owner.operation("live", current);
     try { return (await owner.dispatch(operation, "login")).value === "proceed" && current(); }
     finally { await owner.release(operation); }
   }
@@ -325,7 +325,9 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
   function logout() {
     if (unavailable()) return Promise.resolve(false);
     if (transitionPending?.current()) return transitionPending.pending;
-    const current = capture(), owner = attempt, operation = owner.operation("retained", current);
+    // Asked of the signed-in user, who may take a while to answer. A session
+    // refresh in the meantime changes nothing about it; another sign-in does.
+    const current = captureCredential(), owner = attempt, operation = owner.operation("retained", current);
     const transition = { current };
     transitionPending = transition;
     transition.pending = Promise.resolve().then(async () => {

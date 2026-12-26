@@ -8,6 +8,10 @@ export const PROCEED = Object.freeze({ status: "proceed" });
 /** The user chose to keep editing. */
 export const KEPT = Object.freeze({ status: "kept" });
 
+/** The decision of a handoff that has not asked yet: only wait for what runs,
+ * and stop at a write that is still running or unknown. */
+export const SETTLE = "settle";
+
 /** unconfirmed: a write's result is unknown. busy: a write or check still runs
  * after the wait. failed: Save was chosen and did not work. changed: the
  * account, access or vault changed meanwhile. */
@@ -41,8 +45,6 @@ export async function runDeparture(steps, reason) {
 }
 
 const TITLES = {
-  logout: "You can't be logged out yet",
-  "changing your credentials": "Your credentials can't be changed yet",
   "closing Settings": "Settings can't close yet",
   "changing pages": "This page can't be left yet",
   "creating a vault": "A vault can't be created yet",
@@ -50,14 +52,26 @@ const TITLES = {
   reloading: "This page can't be reloaded yet",
   "collapsing plugin permissions": "These permissions can't be closed yet",
 };
+/** What else asks Settings before it goes on: title, button and its verb. */
+const HANDOFFS = {
+  logout: ["You can't be logged out yet", "Log out anyway", "log out"],
+  "changing your credentials": ["Your credentials can't be changed yet", "Change anyway", "change them"],
+  "changing your access": ["Your access can't be changed yet", "Change anyway", "change it"],
+  "switching vaults": [TITLES["switching vaults"], "Switch anyway", "switch"],
+  login: ["You can't sign in yet", "Sign in anyway", "sign in"],
+  "finishing setup": ["Setup can't be finished yet", "Continue anyway", "continue"],
+};
 const ACTIONS = { check: "Check again", page: "Go to page" };
-const LEAVE_MEANING = " If you close anyway, it may or may not have been saved, and that page will still offer to check.";
+function leaveMeaning(verb) {
+  const when = verb === "log out" ? " when you sign in again in this tab" : "";
+  return ` If you ${verb} anyway, it may or may not have been saved, and that page will still offer to check${when}.`;
+}
 const EDITS = {
   kept: label => ` Your edits to ${label} are kept.`,
   lost: label => ` Your edits to ${label} could not be kept.`,
 };
 
-function noticeMessage({ reason, page, saved, edits, note }, elsewhere, canLeaveUnconfirmed) {
+function noticeMessage({ reason, page, saved, edits, note }, elsewhere, leaveVerb) {
   const label = page?.label;
   if (reason === "changed") {
     return `Your account, access or vault changed in the meantime.${label && EDITS[edits]?.(label) || ""}`;
@@ -66,18 +80,20 @@ function noticeMessage({ reason, page, saved, edits, note }, elsewhere, canLeave
   if (reason === "failed") {
     return `Your change to ${label} was not saved. ${elsewhere ? `Go to ${label} to see why.` : "See the message on this page."}`;
   }
-  return saved ? `Your change to ${label} was saved, but the result could not be read yet.${canLeaveUnconfirmed ? " That page will still offer to check." : ""}`
-    : `It is not known whether your change to ${label} was saved.${canLeaveUnconfirmed ? LEAVE_MEANING : note ? ` ${note}` : ""}`;
+  return saved ? `Your change to ${label} was saved, but the result could not be read yet.${leaveVerb ? " That page will still offer to check." : ""}`
+    : `It is not known whether your change to ${label} was saved.${leaveVerb ? leaveMeaning(leaveVerb) : note ? ` ${note}` : ""}`;
 }
 
 /** What the notice says and offers for one blocked outcome. */
-export function departureNotice(outcome, reason, currentPageId, canLeaveUnconfirmed = false) {
+export function departureNotice(outcome, reason, currentPageId, canLeaveUnconfirmed = false, handoff = false) {
+  const [title, leaveLabel, verb] = handoff ? HANDOFFS[reason] ?? ["This has to wait", "Continue anyway", "continue"]
+    : [TITLES[reason] ?? "This can't be left yet", "Close anyway", "close"];
   const elsewhere = !!outcome.page && outcome.page.id !== currentPageId;
   const action = ["unconfirmed", "busy"].includes(outcome.reason) ? "check"
     : outcome.reason === "failed" && elsewhere ? "page" : null;
-  return { title: TITLES[reason] ?? "This can't be left yet", message: noticeMessage(outcome, elsewhere, canLeaveUnconfirmed),
+  return { title, message: noticeMessage(outcome, elsewhere, canLeaveUnconfirmed && verb),
     action, actionLabel: ACTIONS[action] ?? "",
-    leaveLabel: canLeaveUnconfirmed ? "Close anyway" : "" };
+    leaveLabel: canLeaveUnconfirmed ? leaveLabel : "" };
 }
 
 /** Owns the notice about the latest blocked departure. */
@@ -124,6 +140,7 @@ export function createSettingsDepartures({ currentPageId, showPage }) {
     // A check may still send the write again, so it finishes first.
     if (!own?.leaveUnconfirmed || checking.value) return false;
     own.leaveUnconfirmed(own.outcome.page);
+    own.departure.leftUnconfirmed?.();
     return await leave(own.departure, () => shown.value === own);
   }
   function goToPage() {
@@ -134,7 +151,7 @@ export function createSettingsDepartures({ currentPageId, showPage }) {
   const notice = computed(() => {
     if (!shown.value) return null;
     const { outcome, departure, leaveUnconfirmed } = shown.value;
-    const view = departureNotice(outcome, departure.reason, currentPageId(), !!leaveUnconfirmed);
+    const view = departureNotice(outcome, departure.reason, currentPageId(), !!leaveUnconfirmed, departure.handoff);
     return checking.value ? { ...view, checking: true, actionLabel: "Checking..." } : { ...view, checking: false };
   });
   const act = () => notice.value?.action === "page" ? goToPage() : checkAgain();

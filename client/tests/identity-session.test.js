@@ -576,6 +576,19 @@ it("a renewed credential logs out independently while the previous guest read is
     expect([f.current.value, f.tokens.getStoredToken(), f.events.filter(event => event === "login")]).toEqual([guest, null, ["login", "login"]]);
   });
 });
+it.each([
+  ["logout", "alice", f => f.session.logout()], ["sign-in", null, f => f.session.beforeSignIn()],
+])("a %s waiting for an answer survives a session refresh, but not another credential", async (_action, account, start) => {
+  for (const replaced of [false, true]) {
+    const answer = Promise.withResolvers(), resolve = vi.fn(() => answer.promise), f = app({ account, resolve });
+    const waiting = start(f); await waitUntil(() => resolve.mock.calls.length ? done() : pending(0), { label: "the question was asked" });
+    if (replaced) f.tokens.storeToken("other.jwt");
+    else f.session.adopt({ ...f.current.value, authorityRevision: "9:9" });
+    answer.resolve("proceed");
+    expect(await waiting).toBe(!replaced);
+    if (replaced) expect(f.tokens.getStoredToken()).toBe("other.jwt");
+  }
+});
 it("a rejected Logout participant releases the original reservation without clearing its token", async () => {
   const error = Error("save barrier failed"), resolve = vi.fn().mockRejectedValueOnce(error).mockResolvedValueOnce("proceed");
   const f = app({ resolve }); f.events.length = 0;

@@ -23,7 +23,7 @@ import { createDriverSettings } from './driverSettingsController.js';
 import { createOperationOwner } from "./operationOwner.js";
 import { bindContext } from "./sessionContext.js";
 import { createOwnerControllers } from "./ownerControllers.js";
-import { blocked, canLeave, createSettingsDepartures, KEPT, PROCEED, runDeparture } from "./settingsDeparture.js";
+import { blocked, canLeave, createSettingsDepartures, KEPT, PROCEED, SETTLE } from "./settingsDeparture.js";
 
 const brandingPage = Object.freeze({ id: "core:branding", label: "Branding" });
 
@@ -134,10 +134,12 @@ export function createSettingsSession({
   const syncs = createOwnerControllers({ ownerKey, create: isCurrent => createDrivers({ writable, getSession:sessionOf(isCurrent), confirm:askDeparture,
     confirmRemove:label => askRisk(`Remove ${label}?`, `Files in this vault and on ${label} stay as they are.`, 'Remove', 'danger') }) });
   const driverSnapshot = computed(() => syncs.current.state);
+  let handoffReason = "session handoff";
   const participant = {
     hasUnsavedChanges: () => !!identityControllers?.hasWork() || syncs.current.hasWork() || inventories.current.hasWork() || pageState.hasWork() || permissions.hasWork() || core.hasWork(),
-    settlePending: async action => (!identityControllers || await settleIdentity(action)) && await syncs.current.settle() && await inventories.current.settle() && await pageState.settle() && await permissions.settle() && await core.settle(),
+    settlePending: action => handOff(action, SETTLE),
     requestDecision: reason => {
+      handoffReason = reason;
       const pages = pageState.pageIds().map(id => pageState.snapshot(id)).filter(page => (page.dirty || page.pending) && !(page.left && page.uncertain));
       const permissionPages = permissions.departureIds().map(id => ({ page: { label: `Permissions for ${pluginName(id)}` }, canSave: !!permissions.snapshot(id).draft }));
       const corePages = core.hasWork() ? [{ page: { label: 'Branding' }, canSave: writable() }] : [];
@@ -145,8 +147,8 @@ export function createSettingsSession({
       const all = [...pages, ...permissionPages, ...corePages, ...inventoryPages, ...(syncs.current.hasWork() ? syncs.current.departurePages() : []), ...(identityControllers?.departurePages() ?? [])];
       return askDeparture({ reason, pages: all, canSave: all.every(page => page.canSave) });
     },
-    save: () => resolveHandoff("save"),
-    discard: () => resolveHandoff("discard"),
+    save: () => handOff(handoffReason, "save"),
+    discard: () => handOff(handoffReason, "discard"),
   };
   // Each controller's departure, with the check its page offers. A decision
   // the user already made for all of them is passed on instead of asked again.
@@ -163,18 +165,16 @@ export function createSettingsSession({
       departureStep(reason => resolveCoreDeparture(reason, ...decision), () => core.reviewBrand(), () => core.leaveUnconfirmed()),
     ];
   }
-  /** An unknown Access write holds every handoff until a check is answered; the
-   * handoff waits for that, and goes on if the check resolves it. */
-  async function settleIdentity(reason) {
-    const settled = await identityControllers.settle();
-    if (!identityControllers.blocker()) return settled;
-    return await departures.settle({ reason, steps: () => [departureStep(async () => {
-      await identityControllers.settle();
-      return identityControllers.blocker() ?? PROCEED;
-    }, () => identityControllers.check())] });
-  }
   const everyStep = (...decision) => departureSteps(() => pageState.pageIds(), () => permissions.departureIds(), ...decision);
-  const resolveHandoff = async decision => canLeave((await runDeparture(everyStep(decision), "session handoff")).outcome);
+  /** Logout and every other handoff: the caller waits until the notice, if one
+   * is needed, has been answered, and is never refused without it. Leaving a
+   * page unconfirmed sends nothing, so it ends an earlier Save for all pages:
+   * the others are asked about again. */
+  function handOff(reason, decision) {
+    let choice = decision;
+    return departures.settle({ reason, handoff: true, steps: () => everyStep(choice),
+      leftUnconfirmed() { if (choice === "save") choice = undefined; } });
+  }
   const disposeParticipant = registerParticipant("settings", participant);
   // Current registry order plus captured recovery definitions, normalized once
   // for both navigation consumers. Retained descriptors replace the same ID in
@@ -306,7 +306,7 @@ export function createSettingsSession({
   const stopSync = watch(() => isVisible() && currentPage.value?.kind === 'sync' ? syncs.current : null, sync => sync?.activate(), { flush: "sync" });
   const currentPageSteps = () => departureSteps(() => [currentPageId.value],
     () => currentPage.value?.kind === 'plugins' && expandedPluginId.value ? [expandedPluginId.value] : []);
-  const departures = createSettingsDepartures({ currentPageId: () => currentPageId.value, showPage: showBlockedPage });
+  const departures = createSettingsDepartures({ currentPageId: () => isVisible() ? currentPageId.value : null, showPage: showBlockedPage });
   // The question about unsaved changes takes the notice's place.
   const departureNotice = computed(() => departureVisible.value ? null : departures.notice.value);
   function installPage(id) {
@@ -420,6 +420,7 @@ export function createSettingsSession({
     if (busy !== undefined) return blocked("busy", page(busy));
     const unread = ids.find(id => { const { unknown, readBack, left } = permissions.snapshot(id); return unknown && !readBack && !left; });
     if (unread !== undefined) return blocked("unconfirmed", page(unread));
+    if (confirmedDecision === SETTLE) return PROCEED;
     const changed = ids.filter(id => permissions.departureIds().includes(id));
     if (!changed.length) return PROCEED;
     const pages = changed.map(id => ({ page: page(id), canSave: !!permissions.snapshot(id).draft }));
@@ -466,7 +467,7 @@ export function createSettingsSession({
     await core.settle();
     const waiting = unsettled();
     if (waiting) return waiting;
-    if (!core.hasWork()) return PROCEED;
+    if (confirmedDecision === SETTLE || !core.hasWork()) return PROCEED;
     const decision = confirmedDecision ?? await askDeparture({ reason, pages: [{ page: { label: 'Branding' }, canSave: writable() }], canSave: writable() });
     if (!["save", "retry", "discard"].includes(decision)) return KEPT;
     if (!current()) return unsettled();

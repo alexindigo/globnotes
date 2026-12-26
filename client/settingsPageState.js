@@ -4,7 +4,7 @@ import { settingsFieldGroups } from "./declarativeSettings.js";
 import { pinExplanation } from "./configurationProvenance.js";
 import { createOperationOwner } from "./operationOwner.js";
 import { bindContext, createSessionContext, retiredContext } from "./sessionContext.js";
-import { blocked, departurePage, KEPT, PROCEED } from "./settingsDeparture.js";
+import { blocked, departurePage, KEPT, PROCEED, SETTLE } from "./settingsDeparture.js";
 
 const copy = value => JSON.parse(JSON.stringify(value));
 export function validateSettingsInput(field, raw) {
@@ -453,7 +453,13 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
     if (!dirty(record) && !record.uncertain) return true;
     return commit(id);
   }
+  async function settleDeparture() {
+    const { running, uncertain } = await waitForWork();
+    if (running) return blocked("busy", departurePage(running.page));
+    return uncertain ? blocked("unconfirmed", departurePage(uncertain.page)) : PROCEED;
+  }
   async function resolveDeparture(ids, reason, confirmedDecision) {
+    if (confirmedDecision === SETTLE) return await settleDeparture();
     const current = capture(), selected = ids.map(id => records.get(recordKey(id))).filter(record => record && !left(record));
     const unresolved = record => dirty(record) || !!record.uncertain;
     // The record a new context replaced still names what the user was editing.
@@ -517,7 +523,9 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
       if (registry.find(id) && canRead(registry.find(id))) { reopen.delete(id); void load(id); }
     }
   }
-  async function settle() {
+  /** Wait for what runs, and name what is left. This includes pages that a new
+   * session replaced in the meantime. */
+  async function waitForWork() {
     const selected = currentRecords();
     await Promise.all(checks.values());
     const originals = [...wires.values()];
@@ -525,7 +533,12 @@ export function createSettingsPageState({ registry, confirm, getSession = () => 
     await Promise.all(originals.map(async ({ original }) => {
       try { await bounded(() => original.catch(() => null)); } catch { /* Observation is not cancellation. */ }
     }));
-    return !wires.size && [...selected, ...originals.map(({ record }) => record), ...currentRecords()].every(record => !record.uncertain || record.left);
+    return { running: [...wires.values()][0]?.record,
+      uncertain: [...selected, ...originals.map(({ record }) => record), ...currentRecords()].find(record => record.uncertain && !left(record)) };
+  }
+  async function settle() {
+    const { running, uncertain } = await waitForWork();
+    return !running && !uncertain;
   }
   /** Leave an unconfirmed page as it is. Sends nothing and claims nothing. */
   function leaveUnconfirmed(id) { const record = records.get(recordKey(id)); if (record?.uncertain) record.left = true; }
