@@ -308,9 +308,11 @@ try {
   const settingsOpen = `document.querySelector("#settings-modal-title") !== null`;
   await page.evaluate(`localStorage.setItem("globnotes-keybindings", "custom");
     localStorage.setItem("globnotes-keybindings-custom", ${JSON.stringify(JSON.stringify({ "app:open-settings": { mac: "Alt+L", other: "Alt+L" } }))});`);
-  await Deno.writeTextFile(`${vault}/option.md`, "word");
   for (const [mode, text] of [["source", ".cm-content"], ["edit", ".ProseMirror p"]]) {
-    await page.goto(`${server.baseUrl}/option#${mode}`);
+    // A note for each mode, so that the page loads anew: on the same note the
+    // editor's own update of the fragment can come after the navigation.
+    await Deno.writeTextFile(`${vault}/option-${mode}.md`, "word");
+    await page.goto(`${server.baseUrl}/option-${mode}#${mode}`);
     await page.poll(`document.querySelector("${text}")?.textContent === "word"`);
     await page.click(text);
     await page.key("End", { windowsVirtualKeyCode: 35 });
@@ -346,7 +348,7 @@ try {
     await page.poll(`document.querySelector('${button}').textContent.trim() === "${shown}"`);
   }
   check("Mac: Settings records Option+L and Ctrl+ArrowUp", true);
-  await page.goto(`${server.baseUrl}/option#source`);
+  await page.goto(`${server.baseUrl}/option-source#source`);
   await page.poll(`document.querySelector(".cm-content")?.textContent === "word"`);
   await page.click(".cm-content");
   await page.key("End", { windowsVirtualKeyCode: 35 });
