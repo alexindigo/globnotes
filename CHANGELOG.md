@@ -33,8 +33,9 @@ start with a single space. This has been so since v1.3.0.
 - Start a plugin again by itself when it was too slow to start or was lost, with
   growing delays, and log every failed start. Until now it stayed off without a
   log line; while the backup plugin was off, saves were not backed up. Plugins
-  that run in the background are restarted only when their manifest says that is
-  safe (`runtime.restartSafe`), as the backup plugin's does. For others,
+  that run in the background are restarted only if their code never ran, or if
+  their manifest says that repeating their startup work is safe
+  (`runtime.restartSafe`), as the backup plugin's does. For others,
   **Settings > Plugins** shows the reason and what to do.
 - Check an unconfirmed plugin setting with one press of **Check again**.
 
