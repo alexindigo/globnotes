@@ -1,5 +1,43 @@
 # Changelog
 
+## v3.1.3 (2026-12-26)
+
+Fixes rich editor actions that changed or lost formatting in saved notes, brings
+back the look of lists, quotes and tables, and lets plugins recover from a slow
+start.
+
+**Check notes you edited in the rich editor:** making or changing a heading
+there with a button or shortcut saved it as plain text. No text was lost, but the
+heading mark was, and its level cannot be restored automatically. Affected lines
+start with a single space. This has been so since v1.3.0.
+
+### Fixes
+
+- Save headings made in the rich editor, and make its link button work.
+- Show bullets, numbers, indents, checkboxes, quote bars and table lines again,
+  in the reading view and the rich editor.
+- Open notes with a numbered list that does not start at 1. They gave a server
+  error in the reading view.
+- Keep the ticks of a numbered checklist that follows another numbered list, and
+  keep separate lines when several become a code block.
+- Add a code block with `Ctrl+Shift+K` (`Cmd+Shift+K`) in the Typora keymap's
+  source editor. It deleted the line. Other shortcuts with Shift and a letter
+  work there now too.
+- Make the list, quote, heading and code block buttons do what they say on
+  headings, lists and several paragraphs, and turn off those that cannot work.
+- Highlight italic, strikethrough, inline code and lists in the toolbar, remove a
+  link with only the cursor in it, and apply a link with Enter.
+- Run custom shortcuts recorded with the Windows or Super key, with `+`, with
+  arrow keys, or with Option on a Mac, and never let one take away a character
+  you are typing.
+- Start a plugin again by itself when it was too slow to start or was lost, with
+  growing delays, and log every failed start. Until now it stayed off without a
+  log line; while the backup plugin was off, saves were not backed up. Plugins
+  that run in the background are restarted only when their manifest says that is
+  safe (`runtime.restartSafe`), as the backup plugin's does. For others,
+  **Settings > Plugins** shows the reason and what to do.
+- Check an unconfirmed plugin setting with one press of **Check again**.
+
 ## v3.1.2 (2026-12-26)
 
 Fixes typing on macOS, where some letters could not be entered into form
