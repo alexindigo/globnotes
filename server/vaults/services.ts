@@ -42,7 +42,10 @@ import {
   type ForeignVaultRoots,
   type PluginLifecycle,
 } from "../plugins/lifecycle.ts";
-import { PluginManager } from "../plugins/manager.ts";
+import {
+  PluginManager,
+  type PluginManagerOptions,
+} from "../plugins/manager.ts";
 import { type PluginReads, servicePluginRpc } from "../plugins/rpc.ts";
 import { Fts5Indexer, type IndexerAdapters } from "../search/fts5.ts";
 import type { VaultRegistry } from "./registry.ts";
@@ -55,6 +58,7 @@ export function prepareVaultServices(config: GlobalConfig, options: {
   catalog?: PluginCatalogReader;
   pathPrefix?: () => string;
   index?: Partial<IndexerAdapters>;
+  scheduler?: PluginManagerOptions["scheduler"];
 } = {}) {
   const settings = serviceSettings(config.resolved.instance);
   const vaultPath = config.notesPath, statePath = config.statePath;
@@ -92,6 +96,8 @@ export function prepareVaultServices(config: GlobalConfig, options: {
       foreignVaultRoots,
       admitted: () => phase === "active",
       catalog: options.catalog,
+      vaultName: config.resolved.vault.name,
+      scheduler: options.scheduler,
       renderWritable: () => phase === "active" && !!lifecycle?.writable(),
       persistence: { commit },
       settings: pluginSettings(
@@ -385,6 +391,8 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
   pathPrefix?(vault: string): string;
   readonly index?: Partial<IndexerAdapters>;
   readonly pluginSources?: ReadonlyMap<string, PluginSourceProducer>;
+  /** Test clock for plugin starts, liveness and retries. */
+  readonly scheduler?: PluginManagerOptions["scheduler"];
   onAccessChanged?(): void;
 }) {
   const {
@@ -482,6 +490,7 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
           protectedRoots: () => registry.protectedRoots(id),
           catalog: pluginCatalog.reader,
           index,
+          scheduler: options.scheduler,
           pathPrefix: pathPrefix && (() => pathPrefix(record.name)),
         });
         const retirement = createOperationLease("live", [() => undefined], [

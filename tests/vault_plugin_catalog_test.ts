@@ -23,7 +23,7 @@ import {
 } from "./helpers/identity.ts";
 import { observeDurability } from "./helpers/durability.ts";
 import type { FixtureScope } from "./helpers/fixture_scope.ts";
-import { pluginReady } from "./helpers/plugin_ready.ts";
+import { pluginReady, renderPluginsReady } from "./helpers/plugin_ready.ts";
 import { vaultServicesFixture } from "./helpers/vault_services.ts";
 import { done, failed, pending, waitUntil } from "./helpers/wait.ts";
 
@@ -214,7 +214,7 @@ async function managedReplacementFixture(root: string, scope: FixtureScope) {
   const bundles = [alpha, beta];
   await Promise.all(bundles.map(async (bundle) => {
     await pluginReady(bundle.plugins.runtime!, probe);
-    await bundle.plugins.ensureStarted();
+    await renderPluginsReady(bundle.plugins, [probe]);
   }));
   stage = replacement;
   return { ...fixture, bundles, catalog, admin, replacement };
@@ -509,7 +509,11 @@ Deno.test("an unreadable manual override reports a plugin diagnostic without blo
       assertStrictEquals(installed.current(overridden), entry);
       await Promise.all([VAULT_A, VAULT_B].map((id) => services.activate(id)));
       const managers = [alpha.plugins, beta.plugins];
-      await Promise.all(managers.map((manager) => manager.ensureStarted()));
+      await Promise.all(
+        managers.map((manager) =>
+          renderPluginsReady(manager, ["globnotes-callout"])
+        ),
+      );
       assertEquals(
         managers.map((manager) => [
           manager.hosts.has(overridden),
@@ -615,7 +619,7 @@ Deno.test("one catalog replaces affected vault generations without transferring 
         settings.sourceKey,
       );
       await pluginReady(runtime[i], probe);
-      await bundle.plugins.ensureStarted();
+      await renderPluginsReady(bundle.plugins, [probe, "globnotes-mark"]);
     }
     const render = a.plugins.hosts.get(probe)!;
     assertEquals(await render.call("parseNode", [paths]), {
@@ -701,7 +705,7 @@ Deno.test("one catalog replaces affected vault generations without transferring 
     );
     await Promise.all(bundles.map(async (bundle, i) => {
       await pluginReady(runtime[i], probe);
-      await bundle.plugins.ensureStarted();
+      await renderPluginsReady(bundle.plugins, [probe, "globnotes-mark"]);
       assertNotEquals(runtime[i].status(probe)?.generation, oldService[i]);
       const retained = bundle.plugins.hosts.get("globnotes-mark");
       assertStrictEquals(retained, unaffected[i]);
@@ -768,7 +772,7 @@ Deno.test("all ten bundled plugins are available on the prepared shared-catalog 
     await services.activate(VAULT_A);
     const manager = bundle.plugins;
     assertEquals(manager.enabledManifests().map(({ id }) => id), bundled);
-    await manager.ensureStarted();
+    await renderPluginsReady(manager, renderers);
     assertEquals([...manager.hosts.keys()].sort(), renderers);
     for (const id of renderers) {
       const returned = await manager.hosts.get(id)!.call("getSelectors", []);

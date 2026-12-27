@@ -67,6 +67,7 @@ export function createServerViewer({
   const unsubscribers = [
     subscribe(TOPICS.PLUGIN_TOGGLE, renderNote),
     subscribe(TOPICS.PLUGIN_AUTO_ENABLE, renderNote),
+    subscribe(TOPICS.PLUGIN_RENDER_RETURN, renderNote),
     subscribe(TOPICS.THEME_CHANGE, renderNote),
   ];
 

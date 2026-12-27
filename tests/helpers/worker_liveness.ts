@@ -44,13 +44,23 @@ export class WorkerDeliveryGate {
     ready?: MessageEvent<WorkerMessage>;
     heartbeatEvent?: MessageEvent<WorkerMessage>;
     terminated: number;
+    /** The plugin directory this Worker may read. */
+    dir?: string;
   }[] = [];
   readonly ready = Promise.withResolvers<void>();
   readonly heartbeat = Promise.withResolvers<void>();
   holdHeartbeat = true;
   holdReady = false;
   holdInbound?: (message: WorkerMessage, deliver: () => void) => boolean;
-  holdOutbound?: (message: HostMessage, deliver: () => void) => boolean;
+  holdOutbound?: (
+    message: HostMessage,
+    deliver: () => void,
+    worker: {
+      readonly worker: Worker;
+      readonly dir?: string;
+      readonly terminated: number;
+    },
+  ) => boolean;
   constructor() {
     globalThis.Worker = new Proxy(this.native, {
       construct: (target, args, newTarget) => {
@@ -63,6 +73,7 @@ export class WorkerDeliveryGate {
           ready: undefined as MessageEvent<WorkerMessage> | undefined,
           heartbeatEvent: undefined as MessageEvent<WorkerMessage> | undefined,
           terminated: 0,
+          dir: args[1]?.deno?.permissions?.read?.[0] as string | undefined,
           deliver(event: MessageEvent<WorkerMessage>) {
             handler?.call(worker, event);
           },
@@ -75,7 +86,7 @@ export class WorkerDeliveryGate {
         const postMessage = worker.postMessage.bind(worker);
         worker.postMessage = (message: HostMessage) => {
           const deliver = () => postMessage(message);
-          if (!this.holdOutbound?.(message, deliver)) deliver();
+          if (!this.holdOutbound?.(message, deliver, item)) deliver();
         };
         Object.defineProperty(worker, "onmessage", {
           configurable: true,

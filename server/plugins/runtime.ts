@@ -28,7 +28,19 @@ import {
   readGrantCovers,
 } from "./lifecycle.ts";
 import { PluginHost, type RpcAuthority, type WorkLane } from "./host.ts";
-import { processClock } from "../observed_time.ts";
+import * as path from "@std/path";
+import { logger } from "../logger.ts";
+import {
+  type MonotonicScheduler,
+  ObservedClock,
+  processClock,
+} from "../observed_time.ts";
+import {
+  type StartFailure,
+  startFailure,
+  type StartFailureView,
+  StartRetries,
+} from "./start_policy.ts";
 import type { ServiceJobs } from "./service_jobs.ts";
 import type { PluginManifest } from "./manifest.ts";
 import type {
@@ -96,8 +108,14 @@ export interface RuntimeAdapters {
   settingsEnvironment?: PluginSettingsEnvironment;
   ownerEpoch?(id: string): number;
   ownerEnabled?(id: string): boolean;
+  /** A service runs again after a failure, with these permissions. */
+  restarted?(id: string, fingerprint: string): void;
   hub?: VaultHub;
   metadata?: import("../metadata/projection.ts").MetadataProjection;
+  /** Names this vault in the log. */
+  vaultName?: string;
+  /** Test clock for Worker liveness, start limits and retry delays. */
+  scheduler?: MonotonicScheduler;
 }
 interface RuntimeEntry {
   source: RuntimeSource;
@@ -112,6 +130,9 @@ interface RuntimeEntry {
   changes?: LogFollower;
   metadata?: MetadataWatches;
   jobs?: ServiceJobs;
+  /** A later attempt after a failed one. Nothing waits for it. */
+  retrying?: boolean;
+  failure?: StartFailureView;
 }
 export interface GuardLease {
   pluginId: string;
@@ -144,6 +165,7 @@ export class PluginRuntime implements Versioning {
   // An entry can lose its generation before the admitted startup I/O settles.
   private readonly activations = new Set<Promise<void>>();
   private readonly retirements = new Set<Promise<void>>();
+  private readonly retries: StartRetries;
   readonly limits: PluginLimits;
 
   /** Bumped on every registration/status change; endpoint matchers and
@@ -162,6 +184,11 @@ export class PluginRuntime implements Versioning {
     limits: Partial<PluginLimits> = {},
   ) {
     this.limits = { ...PLUGIN_LIMITS, ...limits };
+    this.retries = new StartRetries(
+      "service",
+      adapters.vaultName ?? path.basename(adapters.vaultPath),
+      adapters.scheduler ? new ObservedClock(adapters.scheduler) : processClock,
+    );
   }
   private changed(domain: PluginInvalidationDomain = "catalog") {
     this.noteSettlement();
@@ -279,6 +306,7 @@ export class PluginRuntime implements Versioning {
           continue;
         }
         if (entry.host) await this.unload(entry);
+        this.retries.forget(source.id); // A new first attempt.
         this.activate(entry, source.manifest);
       }
       this.changed();
@@ -286,12 +314,65 @@ export class PluginRuntime implements Versioning {
     this.reconciliation = next;
     return next;
   }
+  /** One line per failed attempt; a retry only for this exact activation. */
+  private startFailed(
+    entry: RuntimeEntry,
+    manifest: PluginManifest,
+    failure: StartFailure,
+  ): void {
+    const { activation } = entry,
+      epoch = this.adapters.ownerEpoch?.(manifest.id);
+    entry.retrying = false;
+    entry.failure = this.retries.failed(
+      manifest.id,
+      failure,
+      () => this.retryStart(entry, activation, epoch),
+      manifest.runtime.restartSafe,
+    );
+  }
+  /** What reconcile() does for one failed entry, in the same queue. */
+  private retryStart(
+    entry: RuntimeEntry,
+    failed: object | undefined,
+    epoch: number | undefined,
+  ): Promise<unknown> {
+    let starting: Promise<void> | null = null;
+    const { id } = entry.source;
+    const current = (activation: object | undefined) =>
+      !this.closed && this.entries.get(id) === entry &&
+      entry.activation === activation && entry.source.enabled &&
+      this.adapters.ownerEpoch?.(id) === epoch && this.adapters.operational();
+    const next = this.reconciliation.catch(() => undefined).then(async () => {
+      if (!current(failed) || entry.status !== "failed") return;
+      const source = this.inventory().find((source) => source.id === id);
+      // Reading the inventory can observe changed code and retire this owner.
+      if (!source?.enabled || !source.manifest || !current(failed)) return;
+      if (entry.host) {
+        const disposed = this.detachOwner(entry), { activation } = entry;
+        await disposed;
+        if (!current(activation)) return;
+      }
+      entry.source = source;
+      this.activate(entry, source.manifest, undefined, true);
+      starting = entry.starting;
+      this.changed();
+    });
+    this.reconciliation = next;
+    next.catch((error) =>
+      logger.error(`plugin '${id}' retry was not admitted: ${error}`)
+    );
+    return next.then(() => starting);
+  }
   private activate(
     entry: RuntimeEntry,
     manifest: PluginManifest,
     recovery?: NetworkPolicy,
+    retrying = false,
   ) {
     if (this.closed) return;
+    entry.retrying = retrying;
+    if (!retrying) entry.failure = undefined;
+    let lost = false;
     entry.status = "starting";
     const activation = {};
     entry.activation = activation;
@@ -485,6 +566,7 @@ export class PluginRuntime implements Versioning {
         1,
         {
           role: "service",
+          liveness: this.adapters.scheduler,
           writable: this.adapters.writable(),
           limits: this.limits,
           snapshot: {
@@ -512,18 +594,16 @@ export class PluginRuntime implements Versioning {
             this.changed();
           },
           settlementChanged: () => this.changed(),
-          failed: () => {
+          failed: (detail, failure) => {
             if (entry.host !== host || !currentActivation()) return;
             entry.changes?.stop();
             entry.changes = undefined;
             entry.metadata?.stop();
             entry.metadata = undefined;
+            lost = true; // An unfinished start still ends in the catch below.
             entry.status = "failed";
-            this.diagnostic(
-              entry,
-              "plugin_runtime_failed",
-              "worker failed; in-flight side effects may be unknown",
-            );
+            this.startFailed(entry, manifest, failure);
+            this.diagnostic(entry, "plugin_runtime_failed", detail);
           },
         },
       );
@@ -570,6 +650,11 @@ export class PluginRuntime implements Versioning {
       host.admitServiceJobs();
       entry.status = "ready";
       entry.recoveryAdmission = undefined;
+      entry.retrying = false;
+      entry.failure = undefined;
+      if (this.retries.running(manifest.id) && policy) {
+        this.adapters.restarted?.(manifest.id, policy.fingerprint);
+      }
       if (this.adapters.metadata) {
         entry.metadata = new MetadataWatches({
           projection: this.adapters.metadata,
@@ -623,6 +708,13 @@ export class PluginRuntime implements Versioning {
       entry.sourceToken = undefined;
       entry.recoveryAdmission = undefined;
       entry.status = "failed";
+      if (!lost) {
+        this.startFailed(
+          entry,
+          manifest,
+          startFailure(error, "activation failed"),
+        );
+      }
       this.diagnostic(
         entry,
         error instanceof PluginContractError
@@ -746,6 +838,15 @@ export class PluginRuntime implements Versioning {
   retireOwner(id: string, enabled?: boolean, immediate = false): Promise<void> {
     const entry = this.entries.get(id);
     if (!entry) return Promise.resolve();
+    this.retries.forget(id);
+    entry.failure = undefined;
+    return this.detachOwner(entry, enabled, immediate);
+  }
+  private detachOwner(
+    entry: RuntimeEntry,
+    enabled?: boolean,
+    immediate = false,
+  ): Promise<void> {
     entry.changes?.stop();
     entry.changes = undefined;
     entry.metadata?.stop();
@@ -799,6 +900,7 @@ export class PluginRuntime implements Versioning {
         entry.jobs?.snapshot.some((job) => job.state === "failed") === true,
       deliveryFailures: entry.deliveryFailures,
       diagnostics: structuredClone(entry.diagnostics),
+      ...(entry.failure ? { failure: { ...entry.failure } } : {}),
       ...(entry.source.manifest?.changes
         ? {
           changes: entry.changes?.status ?? {
@@ -957,7 +1059,8 @@ export class PluginRuntime implements Versioning {
     hook: HookName,
     deadline: number,
   ) {
-    if (entry.starting && entry.status === "starting") {
+    // A save waits for a first start, never for a later attempt.
+    if (entry.starting && entry.status === "starting" && !entry.retrying) {
       let cancel: (() => void) | undefined;
       try {
         await Promise.race([
@@ -1307,7 +1410,9 @@ export class PluginRuntime implements Versioning {
   }
   /** Access transitions revoke old generations synchronously before config changes. */
   suspend(): void {
+    this.retries.close();
     for (const entry of this.entries.values()) {
+      entry.failure = undefined;
       entry.changes?.stop();
       entry.changes = undefined;
       entry.metadata?.stop();
@@ -1347,7 +1452,7 @@ export interface DriverWorkerAdapters {
   current(): boolean;
   secret(key: string): string | null | Promise<string | null>;
   hint(): void;
-  failed?(detail: string): void;
+  failed?(detail: string, failure?: StartFailure): void;
   effective?: PermissionDeclaration;
   source?: Source;
   /** Tests may shorten observed-time deadlines, never change production bounds. */
@@ -1411,12 +1516,13 @@ export class DriverWorker {
         effective: adapters.effective,
         source: adapters.source,
         limits: adapters.hostLimits,
-        failed: (detail) => {
+        failed: (detail, failure) => {
           this.retired = true;
           adapters.failed?.(
             detail === "driver_contract_violation"
               ? detail
               : "driver Worker failed; in-flight outcome unknown",
+            failure,
           );
         },
       },

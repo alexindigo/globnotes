@@ -3,6 +3,7 @@ import { readManifest } from "../../server/plugins/manifest.ts";
 import { pluginFixture } from "./plugin_fixture.ts";
 import {
   pluginOperationsFixture,
+  type PluginOperationsOptions,
   type RpcFault,
 } from "./plugin_operations_fixture.ts";
 
@@ -22,6 +23,7 @@ export async function backupFixture(options: {
   fixture?: Awaited<ReturnType<typeof pluginFixture>>;
   fault?: BackupFault;
   variant?: (name: string, text: string) => string;
+  scheduler?: PluginOperationsOptions["scheduler"];
 } = {}) {
   const id = "globnotes-backup",
     source = new URL("../../plugins/globnotes-backup/", import.meta.url);
@@ -48,6 +50,7 @@ export async function backupFixture(options: {
     environment: options.environment,
     fixture: options.fixture,
     fault: options.fault,
+    scheduler: options.scheduler,
   });
   const { data, dir, runtime } = b;
   return {

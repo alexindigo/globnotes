@@ -3,7 +3,7 @@
   "name": "Versioned note backups",
   "version": "2.0.0",
   "license": "LGPL-3.0-only",
-  "runtime": { "server": "service.js" },
+  "runtime": { "server": "service.js", "restartSafe": true },
   "versioning": { "extensions": [".md"] },
   "settings": [{
     "id": "backup",

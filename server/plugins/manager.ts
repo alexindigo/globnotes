@@ -9,6 +9,11 @@ import { pluginSettings } from "../config/consumers.ts";
 import { config, loadVaultConfig } from "../config/loader.ts";
 import { logger } from "../logger.ts";
 import {
+  type MonotonicScheduler,
+  ObservedClock,
+  processClock,
+} from "../observed_time.ts";
+import {
   PluginHost,
   type RenderRecoveryAdmission,
   type RpcAuthority,
@@ -51,6 +56,12 @@ import {
 import { permissionFingerprint } from "./network_permissions.ts";
 import { PluginSettingsEnvironment } from "./settings_environment.ts";
 import type { ViewerAuthority } from "../auth/authority.ts";
+import {
+  StartFailure,
+  startFailure,
+  type StartFailureView,
+  StartRetries,
+} from "./start_policy.ts";
 
 interface RenderOwner {
   id: string;
@@ -63,6 +74,9 @@ interface RenderOwner {
   cancel: ReturnType<typeof Promise.withResolvers<void>>;
   diagnostic?: PluginDiagnostic;
   recoveryAdmission?: NetworkPolicy;
+  /** A later attempt after a failed one. Nothing waits for it. */
+  retrying: boolean;
+  failure?: StartFailureView;
 }
 export interface RenderOwnerLease {
   pluginId: string;
@@ -101,6 +115,10 @@ export interface PluginManagerOptions {
    * while setup is pending or the vault is read-only. */
   renderWritable?: () => boolean;
   admitted?: () => boolean;
+  /** Names this vault in the log. */
+  vaultName?: string;
+  /** Test clock for Worker liveness, start limits and retry delays. */
+  scheduler?: MonotonicScheduler;
 }
 export class PluginManager {
   readonly hosts = new Map<string, PluginHost>();
@@ -108,6 +126,8 @@ export class PluginManager {
   readonly network: PluginNetworkRequests;
   readonly settingsEnvironment: PluginSettingsEnvironment;
   readonly installed: PluginCatalogReader["installed"];
+  /** Names this vault in the log. */
+  readonly vaultName: string;
   private readonly vaultPath: string;
   private readonly statePath: string;
   private readonly workerCount: number;
@@ -125,6 +145,10 @@ export class PluginManager {
   private readonly renderOwners = new Map<string, RenderOwner>();
   private readonly ownerEpochs = new Map<string, number>();
   private readonly seenEnabled = new Map<string, boolean>();
+  private readonly renderRetries: StartRetries;
+  /** Changes when a render plugin comes back after a failure, so that open
+   * notes rendered without it can be rendered again. */
+  private readonly renderReturns = new Map<string, string>();
   private networkCommit: PersistenceAdapters["commit"];
   private inventoryChanged: (domain: PluginInvalidationDomain) => void =
     () => {};
@@ -142,6 +166,7 @@ export class PluginManager {
     const settings = options.settings ??
       pluginSettings(config(), loadVaultConfig("globnotes", null, {}));
     this.vaultPath = vaultPath;
+    this.vaultName = options.vaultName ?? path.basename(vaultPath);
     this.statePath = statePath ?? path.join(vaultPath, ".globnotes");
     this.rpc = rpc;
     this.renderRpc = renderPluginRpc({
@@ -152,6 +177,11 @@ export class PluginManager {
     });
     this.workerCount = workerCount ?? settings.renderWorkers;
     this.options = options;
+    this.renderRetries = new StartRetries(
+      "render",
+      this.vaultName,
+      options.scheduler ? new ObservedClock(options.scheduler) : processClock,
+    );
     this.settingsEnvironment = options.settingsEnvironment ??
       new PluginSettingsEnvironment(
         settings.addressed.raw,
@@ -324,6 +354,7 @@ export class PluginManager {
     return retirement;
   }
   private retireRender(id: string): void {
+    this.renderRetries.forget(id);
     const owner = this.renderOwners.get(id);
     if (!owner || owner.state === "retired") return;
     owner.state = "retired";
@@ -402,6 +433,9 @@ export class PluginManager {
             }
             const runtime = this.serviceRuntime?.status(id);
             const render = this.renderOwners.get(id);
+            const failure = enabled
+              ? runtime?.failure ?? render?.failure
+              : undefined;
             const status: PluginStatus = !enabled
               ? "disabled"
               : diagnostic
@@ -424,6 +458,7 @@ export class PluginManager {
                     !manifest?.entry)
                 ? runtime.status
                 : status,
+              ...failure ? { failure } : {},
               client: manifest?.hasClient ?? false,
               ...this.browserSource(manifest ? fingerprint : undefined),
               runsInBrowser: !!manifest?.hasClient ||
@@ -437,6 +472,7 @@ export class PluginManager {
                 client: !!manifest?.runtime.client,
               },
               rendering: !!manifest?.entry,
+              ...this.renderReturn(id),
               changes: manifest?.changes ?? null,
               changesStatus: runtime?.changes ?? null,
               endpoints: manifest?.hasEndpoints ?? false,
@@ -510,6 +546,7 @@ export class PluginManager {
         client: manifest.hasClient,
         runtime: { client: !!manifest.runtime.client },
         rendering: !!manifest.entry,
+        ...this.renderReturn(manifest.id),
         ...this.browserSource(fingerprint),
         commands:
           this.serviceRuntime?.commands().filter((command) =>
@@ -533,6 +570,11 @@ export class PluginManager {
     return this.options.catalog && fingerprint
       ? { sourceGeneration: fingerprint }
       : {};
+  }
+
+  private renderReturn(id: string): { renderReturn?: string } {
+    const token = this.renderReturns.get(id);
+    return token ? { renderReturn: token } : {};
   }
 
   /** Existing enabled-only API shape is retained for legacy editor loaders. */
@@ -623,6 +665,9 @@ export class PluginManager {
         settingsEnvironment: this.settingsEnvironment,
         ownerEpoch: (id) => this.epoch(id),
         ownerEnabled: (id) => this.enabled(id),
+        restarted: (id, fingerprint) => this.restarted(id, fingerprint),
+        vaultName: this.vaultName,
+        scheduler: this.options.scheduler,
         vaultPath: this.vaultPath,
         statePath: this.statePath,
       },
@@ -708,13 +753,18 @@ export class PluginManager {
     id: string,
     desired?: NetworkPolicy,
     ceiling?: PermissionDeclaration,
+    retried?: RenderOwner,
   ): Promise<RenderStartOutcome> {
     if (!this.admitted()) return Promise.resolve({ state: "retired" });
     const existing = this.renderOwners.get(id);
     if (
       existing && existing.epoch === this.epoch(id) &&
       existing.state !== "retired"
-    ) return existing.starting ?? Promise.resolve(this.renderOutcome(existing));
+    ) {
+      return existing.starting && !existing.retrying
+        ? existing.starting
+        : Promise.resolve(this.renderOutcome(existing));
+    }
     const owner: RenderOwner = {
       id,
       epoch: this.epoch(id),
@@ -722,7 +772,11 @@ export class PluginManager {
       host: null,
       cancel: Promise.withResolvers<void>(),
       ...(desired && ceiling ? { recoveryAdmission: desired } : {}),
+      retrying: !!retried,
+      diagnostic: retried?.diagnostic,
+      failure: retried?.failure,
     };
+    let lost: StartFailure | undefined;
     this.renderOwners.set(id, owner);
     this.seenEnabled.set(id, true);
     const starting = (async (): Promise<RenderStartOutcome> => {
@@ -790,6 +844,7 @@ export class PluginManager {
         this.workerCount,
         {
           mediatedRender: !!this.options.catalog,
+          liveness: this.options.scheduler,
           writable: this.options.renderWritable?.() ?? true,
           effective: policy.effective,
           source: policy.source,
@@ -800,15 +855,17 @@ export class PluginManager {
               this.inventoryChanged("settings");
             }
           },
-          failed: (detail) => {
+          failed: (_detail, failure) => {
             if (!this.current(owner) || owner.host !== host) return;
-            owner.state = "failed";
-            owner.diagnostic = {
-              code: "plugin_render_recovery_failed",
-              detail,
-            };
-            this.hosts.delete(id);
-            this.inventoryChanged("settings");
+            // An unfinished start has one failure path: the catch below.
+            if (owner.state === "starting") lost = failure;
+            else {
+              this.renderFailed(
+                owner,
+                "plugin_render_recovery_failed",
+                failure,
+              );
+            }
           },
         },
       );
@@ -817,16 +874,12 @@ export class PluginManager {
         await host.start();
         if (!this.current(owner)) {
           host.stop();
-          return owner.state === "failed"
-            ? this.renderOutcome(owner)
-            : { state: "retired" };
+          return { state: "retired" };
         }
         const readyPolicy = await this.network.policy(id);
         if (!this.current(owner)) {
           host.stop();
-          return owner.state === "failed"
-            ? this.renderOutcome(owner)
-            : { state: "retired" };
+          return { state: "retired" };
         }
         if (
           policy.source.codeFingerprint !==
@@ -846,36 +899,34 @@ export class PluginManager {
           );
         }
         if (!host.available) {
-          throw new Error(
+          // A qualified Worker was lost and its replacement is not ready yet.
+          throw new StartFailure(
             "demanded render Worker unavailable before ready publication",
+            "crashed",
           );
         }
         owner.state = "ready";
         owner.recoveryAdmission = undefined;
+        owner.retrying = false;
+        owner.diagnostic = owner.failure = undefined;
         this.hosts.set(id, host);
         logger.info(`plugin '${id}' loaded (${this.workerCount} workers)`);
+        if (this.renderRetries.running(id)) {
+          this.renderReturns.set(id, createUuid());
+          this.restarted(id, policy.fingerprint);
+          this.inventoryChanged("catalog");
+        }
         return this.renderOutcome(owner);
       } catch (error) {
         host.stop();
         throw error;
       }
     })().catch((error): RenderStartOutcome => {
-      if (!this.current(owner)) {
-        return this.renderOwners.get(id) === owner && owner.state === "failed"
-          ? this.renderOutcome(owner)
-          : { state: "retired" };
-      }
-      owner.host?.stop();
-      owner.host = null;
-      owner.state = "failed";
-      owner.diagnostic = {
-        code: "plugin_render_activation_failed",
-        detail: error instanceof Error
-          ? error.message
-          : "render activation failed",
-      };
-      logger.error(
-        `plugin '${id}' failed to start: ${owner.diagnostic.detail}`,
+      if (!this.current(owner)) return { state: "retired" };
+      this.renderFailed(
+        owner,
+        "plugin_render_activation_failed",
+        lost ?? startFailure(error, "render activation failed"),
       );
       return this.renderOutcome(owner);
     });
@@ -894,6 +945,46 @@ export class PluginManager {
     );
     return owner.starting;
   }
+  /** A failed permission reload is over only when no half is still failed. */
+  private restarted(id: string, fingerprint: string): void {
+    const render = this.renderOwners.get(id);
+    if (render?.failure || this.serviceRuntime?.status(id)?.failure) return;
+    this.network.restarted(id, fingerprint);
+  }
+  /** Every failed start and lost pool ends here: stop it, say so, maybe retry. */
+  private renderFailed(
+    owner: RenderOwner,
+    code: string,
+    failure: StartFailure,
+  ): void {
+    owner.host?.stop();
+    owner.host = null;
+    owner.state = "failed";
+    owner.diagnostic = { code, detail: failure.message };
+    this.hosts.delete(owner.id);
+    owner.failure = this.renderRetries.failed(
+      owner.id,
+      failure,
+      () => this.retryRender(owner),
+    );
+    this.inventoryChanged("settings");
+  }
+  /** Only the failed owner of the current epoch may be replaced by a retry. */
+  private async retryRender(owner: RenderOwner): Promise<void> {
+    const { id } = owner;
+    try {
+      const failed = () =>
+        this.admitted() && this.renderOwners.get(id) === owner &&
+        owner.state === "failed" && owner.epoch === this.epoch(id);
+      // Resolving enablement can observe a changed source and retire this owner.
+      if (!failed() || !this.enabled(id) || !failed()) return;
+    } catch (error) {
+      logger.error(`plugin '${id}' retry was not admitted: ${error}`);
+      return;
+    }
+    owner.state = "retired";
+    await this.startRender(id, undefined, undefined, owner);
+  }
   private renderLease(owner: RenderOwner): RenderOwnerLease {
     return {
       pluginId: owner.id,
@@ -907,7 +998,11 @@ export class PluginManager {
     if (
       this.current(owner) && owner.state === "ready" && owner.host?.available
     ) return { state: "ready", lease: this.renderLease(owner) };
-    if (this.renderOwners.get(owner.id) === owner && owner.state === "failed") {
+    if (
+      this.renderOwners.get(owner.id) === owner &&
+      (owner.state === "failed" ||
+        owner.retrying && owner.state === "starting")
+    ) {
       return {
         state: "failed",
         diagnostic: owner.diagnostic ??

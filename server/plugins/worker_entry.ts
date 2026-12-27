@@ -141,6 +141,7 @@ export interface PluginCtx {
 }
 
 let generation = "";
+let initialized = false;
 let role: "render" | "service" | "driver" = "render";
 let driverCtx: DriverCtx | undefined;
 let plugin: PluginModule | null = null;
@@ -732,8 +733,17 @@ function immutable(value: unknown): unknown {
 }
 self.onmessage = async (event: MessageEvent<HostMessage>) => {
   const message = event.data;
-  if (message.type === "init") {
+  if (message.type === "prepare") {
     if (generation) return;
+    generation = message.generation;
+    send({ type: "prepared", generation });
+    return;
+  }
+  if (message.type === "init") {
+    if (initialized || (generation && generation !== message.generation)) {
+      return;
+    }
+    initialized = true;
     generation = message.generation;
     setBackgroundContext(message.context);
     role = message.role;
@@ -795,6 +805,8 @@ self.onmessage = async (event: MessageEvent<HostMessage>) => {
         ),
       });
     } catch (error) {
+      // A cleanup that never ends must not look like a slow start.
+      if (role !== "driver") send({ type: "failing", generation });
       await cleanup();
       send({
         type: "initError",

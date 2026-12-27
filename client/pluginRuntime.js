@@ -12,6 +12,7 @@ import { computed, readonly, ref, shallowRef } from "vue";
 import { createUuid } from "../shared/uuid.ts";
 
 import { applicationPluginModuleUrl, getPluginHostCatalog, openPluginHostEvents, pluginStylesUrl } from "./api.js";
+import { publish as publishToBus, TOPICS } from "./bus/index.js";
 import { removeCommandOwner } from "./commands.js";
 import { createPluginSdk } from "./pluginSdk.js";
 import { getStoredToken } from "./tokenStorage.js";
@@ -22,6 +23,14 @@ const pathPrefix = readPathPrefix();
 
 export function createIdentityPluginRuntime({ sessionKey, ...adapters }) {
   return createPluginRuntime({ ...adapters, getSession: sessionKey });
+}
+
+/** Ids of enabled render plugins whose comeback token is new, and every token
+ * seen so far: turning a plugin off and on does not make its token new. A plugin
+ * that never failed has no token. */
+export function returnedRenderPlugins(seen, plugins) {
+  const current = new Map(plugins.filter(plugin => plugin.enabled && plugin.renderReturn).map(plugin => [plugin.id, plugin.renderReturn]));
+  return { seen: new Map([...seen, ...current]), ids: [...current].filter(([id, token]) => seen.get(id) !== token).map(([id]) => id) };
 }
 
 /** Internal injectable owner; the application uses the singleton below. */
@@ -42,6 +51,7 @@ export function createPluginRuntime({
     return () => link.remove();
   },
   report = (...args) => console.error(...args),
+  publish = publishToBus,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
   lifetime = createConnectionLifetime({ setTimer, clearTimer }),
@@ -51,6 +61,9 @@ export function createPluginRuntime({
   let started = false, requested = false, documentActive = lifetime.state().active;
   let epoch = 0, readTicket = 0, publicationSerial = 0, policyFloor = 0;
   let latestRead = null;
+  // Null until the first catalogue; it outlives a suspended document, whose
+  // open note may have been rendered before the plugin came back.
+  let renderReturns = null;
   let sessionKey = "default", activeCredential;
   let closeEvents = null, reconnectTimer = null, eventController = null, releaseStyles;
 
@@ -151,6 +164,10 @@ export function createPluginRuntime({
     const revision = fresh.policy?.revision ?? 0;
     if (revision < Math.max(policyFloor, catalog.value?.policy?.revision ?? 0)) return { status: "superseded" };
     catalog.value = structuredClone(fresh);
+    const returned = returnedRenderPlugins(renderReturns ?? new Map(), fresh.plugins);
+    const observed = renderReturns !== null;
+    renderReturns = returned.seen;
+    if (observed && returned.ids.length) publish(TOPICS.PLUGIN_RENDER_RETURN, { ids: returned.ids });
     const published = { ...capture(), serial: ++publicationSerial };
     const accepted = catalog.value;
     await reconcile(accepted, published);
@@ -232,6 +249,7 @@ export function createPluginRuntime({
   }
   async function start(nextSession = sessionKey) {
     requested = true;
+    if (nextSession !== sessionKey) renderReturns = null;
     if (nextSession !== sessionKey || (started && activeCredential !== getSession())) halt();
     sessionKey = nextSession;
     if (!documentActive) return { status: "inactive" };

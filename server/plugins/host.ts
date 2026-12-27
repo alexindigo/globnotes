@@ -50,6 +50,11 @@ import {
 } from "./execution_context.ts";
 import { compileEndpointTable } from "./endpoint_table.ts";
 import {
+  StartFailure,
+  startFailure,
+  type StartFailureKind,
+} from "./start_policy.ts";
+import {
   jobDeclaration,
   registrationDependencies,
   ServiceJobs,
@@ -171,7 +176,7 @@ export interface HostOptions {
   registrationChanged?(): void;
   /** Work admission/settlement changed; no Worker API. */
   settlementChanged?(): void;
-  failed?(detail: string): void;
+  failed?(detail: string, failure: StartFailure): void;
   effective?: PermissionDeclaration;
   source?: Source;
   renderRecovery?(
@@ -262,6 +267,13 @@ interface Slot {
   exports: Set<string>;
   startIdentity: object;
   initialization: "pending" | "running" | "complete";
+  /** The Worker was told to run plugin code. A service that was not is proven
+   * to have had no effect; one that was told and stayed silent is not. */
+  activated: boolean;
+  /** The plugin's own startup failed; its cleanup may still be running. */
+  failing: boolean;
+  /** Tells the Worker to run plugin code, once. */
+  activate(): void;
   heartbeatEstablished: boolean;
   lastHeartbeatReceipt: number | null;
   activationDeadline: number;
@@ -658,7 +670,12 @@ export class PluginHost {
   /** The original absolute budget also fences messages when timer delivery is late. */
   private activationExpired(slot: Slot, now = this.liveness.now()): boolean {
     if (!slot.ready && now >= slot.activationDeadline) {
-      this.fail(slot, "plugin activation deadline exceeded");
+      this.fail(
+        slot,
+        "plugin activation deadline exceeded",
+        "plugin_work_failed",
+        "start-limit",
+      );
       return true;
     }
     return false;
@@ -737,6 +754,31 @@ export class PluginHost {
         exports: new Set(),
         startIdentity: identity,
         initialization: "pending",
+        activated: false,
+        failing: false,
+        activate: () => {
+          if (slot.activated) return;
+          slot.activated = true;
+          worker.postMessage(
+            {
+              type: "init",
+              generation: slot.generation,
+              role: this.role,
+              pluginUrl,
+              endpointsUrl,
+              hooks: this.manifest.hooks,
+              snapshot: this.options.snapshot ?? {},
+              context: slot.background.reference,
+              permissionsSource: slot.source,
+              ...(this.role === "driver"
+                ? {
+                  instance: this.options.instance,
+                  driverCapabilities: this.manifest.driver!.capabilities,
+                }
+                : {}),
+            } satisfies HostMessage,
+          );
+        },
         heartbeatEstablished: false,
         lastHeartbeatReceipt: null,
         lastWorkerLateMs: null,
@@ -802,6 +844,22 @@ export class PluginHost {
           slot.lastHeartbeatReceipt = received;
           slot.heartbeatEstablished = true;
           this.tryQualifySlot(slot, identity);
+          return;
+        }
+        if (data.type === "prepared") {
+          if (
+            !this.livenessCurrent(slot, identity) ||
+            this.activationExpired(slot)
+          ) return;
+          try {
+            slot.activate();
+          } catch {
+            this.fail(slot, "plugin initialization envelope failed");
+          }
+          return;
+        }
+        if (data.type === "failing") {
+          slot.failing = true;
           return;
         }
         if (data.type === "initError") {
@@ -1356,28 +1414,22 @@ export class PluginHost {
       };
       worker.onerror = (error) => {
         error.preventDefault();
-        this.fail(slot, "plugin worker crashed; in-flight outcome unknown");
+        this.fail(
+          slot,
+          "plugin worker crashed; in-flight outcome unknown",
+          "plugin_work_failed",
+          "crashed",
+        );
       };
       try {
-        worker.postMessage(
-          {
-            type: "init",
-            generation: slot.generation,
-            role: this.role,
-            pluginUrl,
-            endpointsUrl,
-            hooks: this.manifest.hooks,
-            snapshot: this.options.snapshot ?? {},
-            context: slot.background.reference,
-            permissionsSource: slot.source,
-            ...(this.role === "driver"
-              ? {
-                instance: this.options.instance,
-                driverCapabilities: this.manifest.driver!.capabilities,
-              }
-              : {}),
-          } satisfies HostMessage,
-        );
+        if (this.role === "service") {
+          worker.postMessage(
+            {
+              type: "prepare",
+              generation: slot.generation,
+            } satisfies HostMessage,
+          );
+        } else slot.activate();
       } catch (error) {
         this.retireSlot(slot, "plugin initialization envelope failed");
         throw error;
@@ -1745,6 +1797,7 @@ export class PluginHost {
               active,
               "plugin call deadline exceeded; in-flight outcome unknown",
               "plugin_work_deadline",
+              "call-limit",
             );
           }
         }),
@@ -1961,6 +2014,7 @@ export class PluginHost {
     detail: string,
     code: NonNullable<WorkLaneSummary["lastFailure"]>["code"] =
       "plugin_work_cancelled",
+    failure: Error = new Error(detail),
   ): void {
     if (slot.retired) return;
     slot.retired = true;
@@ -1984,7 +2038,7 @@ export class PluginHost {
     }
     slot.receipts.clear();
     slot.worker.terminate();
-    slot.rejectReady(new Error(detail));
+    slot.rejectReady(failure);
     if (slot.active) {
       slot.active.timer();
       slot.active.reject(new WorkTerminatedError(detail, code));
@@ -2019,7 +2073,7 @@ export class PluginHost {
       job.reject(new WorkTerminatedError(detail, code));
     }
   }
-  private reportFailure(detail: string): void {
+  private reportFailure(failure: StartFailure): void {
     try {
       this.options.registrationChanged?.();
     } catch (error) {
@@ -2028,17 +2082,17 @@ export class PluginHost {
       );
     }
     try {
-      this.options.failed?.(detail);
+      this.options.failed?.(failure.message, failure);
     } catch (error) {
       logger.error(
         `plugin '${this.manifest.id}' failure diagnostic failed: ${error}`,
       );
     }
   }
-  private failRenderPool(detail: string): void {
-    this.failedDetail = detail;
+  private failRenderPool(failure: StartFailure): void {
+    this.failedDetail = failure.message;
     this.stop();
-    this.reportFailure(detail);
+    this.reportFailure(failure);
   }
   private async recoverRender(
     previous: Slot,
@@ -2081,9 +2135,7 @@ export class PluginHost {
         this.retireSlot(candidate, "render recovery failed");
       }
       if (current()) {
-        this.failRenderPool(
-          error instanceof Error ? error.message : "render recovery failed",
-        );
+        this.failRenderPool(startFailure(error, "render recovery failed"));
       }
     } finally {
       this.renderRecoveries.delete(ticket);
@@ -2101,26 +2153,32 @@ export class PluginHost {
     detail: string,
     code: NonNullable<WorkLaneSummary["lastFailure"]>["code"] =
       "plugin_work_failed",
+    kind: StartFailureKind = "plugin-error",
   ) {
     if (!this.valid(slot)) return;
+    const failure = new StartFailure(
+      detail,
+      slot.failing ? "plugin-error" : kind,
+      slot.activated,
+    );
     const recoverable = this.role === "render" && slot.ready;
     const identity = this.startIdentity;
     if (this.role === "render") this.slots.splice(this.slots.indexOf(slot), 1);
-    this.retireSlot(slot, detail, code);
+    this.retireSlot(slot, detail, code, failure);
     if (this.role !== "render") {
       this.failedDetail = detail;
       this.watchdog?.();
       this.watchdog = null;
       this.registry.clear();
       this.rejectQueued(detail, code);
-      this.reportFailure(detail);
+      this.reportFailure(failure);
       this.noteSettlement();
     } else {
       this.rejectQueued(
         "worker generation replaced; queued work was not replayed",
       );
       if (!recoverable) {
-        this.failRenderPool(detail);
+        this.failRenderPool(failure);
         return;
       }
       const ticket = {};
@@ -2128,7 +2186,12 @@ export class PluginHost {
       // Old authority and work are already dead before the first recovery await.
       this.recoverRender(slot, identity, ticket).catch((error) => {
         if (this.startIdentity === identity && !this.stopped) {
-          this.failRenderPool(`render recovery callback failed: ${error}`);
+          this.failRenderPool(
+            new StartFailure(
+              `render recovery callback failed: ${error}`,
+              "refused",
+            ),
+          );
         }
       });
     }
@@ -2180,7 +2243,12 @@ export class PluginHost {
               } ms ago`
           })`,
         );
-        this.fail(slot, "worker heartbeat timeout; in-flight outcome unknown");
+        this.fail(
+          slot,
+          "worker heartbeat timeout; in-flight outcome unknown",
+          "plugin_work_failed",
+          "silent",
+        );
       }
     }
   }

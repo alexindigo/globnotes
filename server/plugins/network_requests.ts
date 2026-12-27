@@ -620,6 +620,15 @@ export class PluginNetworkRequests {
       this.adapters.changed();
     }
   }
+  /** A later attempt runs with the permissions of a reload that had failed. */
+  restarted(id: string, fingerprint: string): void {
+    const reload = this.reloads.get(id);
+    if (
+      reload?.state !== "failed" || reload.fingerprint !== fingerprint ||
+      this.replacements.has(id)
+    ) return;
+    this.reloads.set(id, { id: reload.id, state: "ready", fingerprint });
+  }
   private schedule(view: PermissionView, authority?: RpcAuthority) {
     const fingerprint = permissionFingerprint(
       view.effectiveNetwork,
