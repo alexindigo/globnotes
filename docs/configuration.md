@@ -77,9 +77,33 @@ not vault TOML leaves.
 shipped value is `["official"]`. Override it with `[plugins]` in the operator
 TOML or with `GLOBNOTES__PLUGINS_ALLOWEDSOURCES` (comma-separated; an empty
 value allows no sources). `GLOBNOTES__PLUGINS_ALLOWED_SOURCES` is not an alias.
-Vault settings cannot change it. A configured ID
-does not register a producer, pick a URL, or grant runtime permissions.
-Configuration changes use the normal restart semantics.
+Vault settings cannot change it. An allowed ID does not register a producer,
+pick a URL, or grant runtime permissions. Configuration changes use the normal
+restart semantics.
+
+Give a source its address, a git repository, in the operator TOML:
+
+```toml
+[plugins]
+allowedsources = ["official", "homelab"]
+
+[plugins.sources.homelab]
+url = "http://git.home/me/plugins.git"
+```
+
+The environment form is `GLOBNOTES__PLUGINS_SOURCES_<ID>_URL`, here
+`GLOBNOTES__PLUGINS_SOURCES_HOMELAB_URL`. As in vault names, every underscore in
+the ID doubles: `my_lab` becomes `MY__LAB`. An ID with `-` can only be set in
+the file. IDs match `[a-z0-9][a-z0-9_-]*`.
+
+An address starts with `http://` or `https://` and has no user, password, query
+or fragment. Any other address, an unknown key or an invalid ID is a
+configuration error. Over `http://`, nothing proves who sent the content: anyone
+who can change the traffic between globnotes and the source can replace it.
+
+An address does not allow a source: one that is missing from `allowedsources` is
+not used. An allowed source without an address is reported in the log once at
+startup. `official` has no address yet and is not reported.
 
 The server discovers bundled code and manual overrides in the shared catalog.
 There is no downloader, installation endpoint, or button. No source is

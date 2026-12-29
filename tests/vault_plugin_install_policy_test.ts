@@ -22,6 +22,7 @@ import {
   StoredConfigConflict,
   StoredConfigDurabilityError,
 } from "../server/config/file_store.ts";
+import { allowedSourcesWithoutAddress } from "../server/config/consumers.ts";
 import { loadInstanceConfig } from "../server/config/loader.ts";
 import { createOperationLease } from "../server/operation_lease.ts";
 import {
@@ -35,6 +36,7 @@ import {
   importFixtureAccount,
   preparationContext,
 } from "./helpers/account_preparation.ts";
+import { bootServer } from "./helpers/boot.ts";
 import {
   directoryNames,
   directoryTreeFiles,
@@ -431,6 +433,52 @@ Deno.test("source allowlist uses strict instance layers and preserves explicit e
       "plugins.allowedsources",
     );
   }
+});
+
+Deno.test("startup report names each allowed source without an address, except official", () => {
+  const lab = { url: "http://git.home/plugins" };
+  for (
+    const [allowedsources, sources, expected] of [
+      [["official"], {}, []],
+      [[], {}, []],
+      [["official", "lab"], { lab }, []],
+      [["constructor", "official", "lab", "home-lab"], { lab }, [
+        "constructor",
+        "home-lab",
+      ]],
+      // An address does not allow a source, so it is not reported either.
+      [["official"], { lab }, []],
+    ] as [string[], Record<string, { url: string }>, string[]][]
+  ) {
+    assertEquals(
+      allowedSourcesWithoutAddress({ allowedsources, sources }),
+      expected,
+    );
+  }
+});
+
+Deno.test("server startup reports an allowed source without an address once and keeps running", async () => {
+  const server = await bootServer({
+    GLOBNOTES__PLUGINS_ALLOWEDSOURCES: "official,lab,my_lab",
+    GLOBNOTES__PLUGINS_SOURCES_LAB_URL: "http://git.home/plugins",
+  });
+  let output = "";
+  try {
+    const response = await fetch(`${server.baseUrl}/_/api/health`);
+    await response.body?.cancel();
+    assertEquals(response.status, 200);
+  } finally {
+    await server.close();
+    const { stdout, stderr } = server.logs();
+    output = stdout + stderr;
+  }
+  assertEquals(
+    output.split("\n").filter((line) => line.includes("has no address"))
+      .map((line) => line.replace(/^.*?\[/, "[")),
+    [
+      "[WARNING]: Plugin source 'my_lab' is allowed but has no address. Set plugins.sources.my_lab.url.",
+    ],
+  );
 });
 
 Deno.test("install admits only this instance's live Admin and rechecks policy and ACL after preparation", () =>

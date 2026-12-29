@@ -2,6 +2,7 @@
 import { join, resolve } from "@std/path";
 import { isVaultName } from "../../shared/vault_urls.ts";
 export { isVaultName } from "../../shared/vault_urls.ts";
+import { isPluginSourceId } from "./schema.ts";
 
 /** No filesystem inspection, creation, discovery or relocation. */
 export function instanceMetadataPath(base: string, metadata: string): string {
@@ -28,9 +29,28 @@ export function escapeVaultName(name: string): string {
   if (!isVaultName(name)) {
     throw new Error(`Invalid or reserved vault name: ${name}`);
   }
-  return name.toUpperCase().replaceAll("_", "__");
+  return escapeName(name);
 }
 export function decodeVaultName(encoded: string): string | null {
-  const name = encoded.replaceAll("__", "_").toLowerCase();
+  const name = decodeName(encoded);
   return isVaultName(name) && escapeVaultName(name) === encoded ? name : null;
+}
+export function escapePluginSourceId(id: string): string {
+  if (!isPluginSourceId(id) || id.includes("-")) {
+    throw new Error(`Plugin source ID has no environment spelling: ${id}`);
+  }
+  return escapeName(id);
+}
+export function decodePluginSourceId(encoded: string): string | null {
+  const id = decodeName(encoded);
+  return isPluginSourceId(id) && !id.includes("-") &&
+      escapePluginSourceId(id) === encoded
+    ? id
+    : null;
+}
+function escapeName(name: string): string {
+  return name.toUpperCase().replaceAll("_", "__");
+}
+function decodeName(encoded: string): string {
+  return encoded.replaceAll("__", "_").toLowerCase();
 }

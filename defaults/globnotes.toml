@@ -40,6 +40,10 @@ scaninterval = 60
 renderworkers = 2
 # Source IDs permitted for shared code installation (no fetching); GLOBNOTES__PLUGINS_ALLOWEDSOURCES.
 allowedsources = ["official"]
+# Addresses of other sources are operator settings, one section per source ID:
+#   [plugins.sources.homelab]
+#   url = "http://git.home/me/plugins.git"
+# Or GLOBNOTES__PLUGINS_SOURCES_<ID>_URL, with every _ in the ID doubled. An ID with - needs the file.
 
 [sessions]
 # Login lifetime in days; GLOBNOTES__SESSIONS_EXPIRYDAYS.

@@ -47,6 +47,18 @@ export function pluginSettings(
   });
 }
 
+/** The official source has no address yet, and is shipped as allowed. */
+export function allowedSourcesWithoutAddress(
+  { allowedsources, sources }: Pick<
+    InstanceConfig["plugins"],
+    "allowedsources" | "sources"
+  >,
+): string[] {
+  return allowedsources.filter((id) =>
+    id !== "official" && !Object.hasOwn(sources, id)
+  );
+}
+
 /** Unit conversion belongs here, never in each consumer or its hot path. */
 export function serviceSettings(instance: InstanceConfig) {
   return freeze({
