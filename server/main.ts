@@ -11,6 +11,7 @@ import { IdentityBootstrap } from "./auth/bootstrap.ts";
 import { handoffHttpResponse } from "./auth/http_policy.ts";
 import { openRegistryIdentity } from "./auth/instance.ts";
 import { serveIndex } from "./catchall.ts";
+import { allowedSourcesWithoutAddress } from "./config/consumers.ts";
 import { config } from "./config/loader.ts";
 import { snapshotEnvironment } from "./environment.ts";
 import { renderIndexHtml } from "./helpers.ts";
@@ -43,6 +44,11 @@ async function start() {
   );
   initializeLogger(instance.log.level);
   logger.info(`globnotes ${formatVersion(release)}`);
+  for (const id of allowedSourcesWithoutAddress(instance.plugins)) {
+    logger.warning(
+      `Plugin source '${id}' is allowed but has no address. Set plugins.sources.${id}.url.`,
+    );
+  }
   const custody = createOwnershipScope();
   try {
     const { value: identity } = await custody.acquire(

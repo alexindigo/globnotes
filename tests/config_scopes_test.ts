@@ -308,3 +308,152 @@ Deno.test("config scopes: instance and vault failures are collected in one repor
     ) assertStringIncludes(error.message, key);
     assertFalse(error.message.includes("secret"));
   }));
+
+function sourcesFrom(root: string, toml: string, env = {}) {
+  const file = `${root}/instance.toml`;
+  Deno.writeTextFileSync(file, toml);
+  return loadInstanceConfig({ overlayPath: file, env });
+}
+
+Deno.test("plugin sources: none are configured by default", () => {
+  const result = loadInstanceConfig({ overlayPath: null, env: {} });
+  assertEquals(result.config.plugins.sources, {});
+  assert(Object.isFrozen(result.config.plugins.sources));
+});
+
+Deno.test("plugin sources: file and environment addresses merge by ID and the environment wins", () =>
+  fixture((root) => {
+    const result = sourcesFrom(
+      root,
+      '[plugins.sources.homelab]\nurl="http://git.home/me/plugins.git"\n' +
+        '[plugins.sources.home-lab]\nurl="https://git.home:8443/plugins"\n' +
+        '[plugins.sources.my_lab]\nurl="http://old.home/plugins"\n',
+      {
+        GLOBNOTES__PLUGINS_SOURCES_MY__LAB_URL: "http://new.home/plugins",
+        GLOBNOTES__PLUGINS_SOURCES_CONSTRUCTOR_URL: "http://[::1]:3000/p.git",
+      },
+    );
+    assertEquals(result.config.plugins.sources, {
+      homelab: { url: "http://git.home/me/plugins.git" },
+      "home-lab": { url: "https://git.home:8443/plugins" },
+      my_lab: { url: "http://new.home/plugins" },
+      constructor: { url: "http://[::1]:3000/p.git" },
+    });
+    assertEquals(result.config.plugins.allowedsources, ["official"]);
+    assertEquals(result.provenance["plugins.sources.homelab.url"], {
+      layer: "toml",
+      source: `${root}/instance.toml`,
+      pinned: true,
+    });
+    assertEquals(result.provenance["plugins.sources.my_lab.url"], {
+      layer: "env",
+      source: "GLOBNOTES__PLUGINS_SOURCES_MY__LAB_URL",
+      pinned: true,
+    });
+    assertEquals(result.config.vaults.entries, {});
+  }));
+
+Deno.test("plugin sources: an invalid address is refused from the file and the environment without printing it", () =>
+  fixture((root) => {
+    for (
+      const url of [
+        "",
+        " ",
+        "git.home/plugins",
+        "/srv/plugins",
+        "file:///srv/plugins",
+        "ssh://git.home/plugins",
+        "git@git.home:me/plugins",
+        "http:git.home/plugins",
+        "http:///plugins",
+        "http://git.home:99999/plugins",
+        "http://SECRET@git.home/plugins",
+        "http://user:SECRET@git.home/plugins",
+        "http://@git.home/plugins",
+        "http://git.home/plugins?token=SECRET",
+        "http://git.home/plugins?",
+        "http://git.home/plugins#SECRET",
+        "http://git.home/plugins#",
+        " http://git.home/plugins",
+        "http://git.home/plug ins",
+        "http://git.home/plugins\\SECRET",
+      ]
+    ) {
+      const problem =
+        "plugins.sources.lab.url (GLOBNOTES__PLUGINS_SOURCES_LAB_URL): expected valid string";
+      const inFile = assertThrows(
+        () =>
+          sourcesFrom(
+            root,
+            `[plugins.sources.lab]\nurl=${JSON.stringify(url)}\n`,
+          ),
+        ConfigError,
+        problem,
+      );
+      const inEnvironment = assertThrows(
+        () =>
+          loadInstanceConfig({
+            overlayPath: null,
+            env: { GLOBNOTES__PLUGINS_SOURCES_LAB_URL: url },
+          }),
+        ConfigError,
+        problem,
+      );
+      for (const error of [inFile, inEnvironment]) {
+        assertEquals(error.problems.length, 1, url);
+        assertFalse(error.message.includes("SECRET"));
+      }
+    }
+  }));
+
+Deno.test("plugin sources: unknown keys, invalid IDs and wrong shapes are configuration errors", () =>
+  fixture((root) => {
+    const url = 'url="http://git.home/plugins"\n';
+    for (
+      const [toml, problem] of [
+        [
+          `[plugins.sources.lab]\n${url}branch="main"\n`,
+          "plugins.sources.lab.branch",
+        ],
+        [`[plugins.sources.Lab]\n${url}`, "invalid plugin source ID"],
+        [`[plugins.sources._lab]\n${url}`, "invalid plugin source ID"],
+        [`[plugins.sources."a.b"]\n${url}`, "invalid plugin source ID"],
+        [
+          '[plugins.sources]\nlab="http://git.home/plugins"\n',
+          "plugins.sources.lab",
+        ],
+        ["[plugins]\nsources=3\n", "plugins.sources"],
+        ["[plugins.sources.lab]\nurl=3\n", "plugins.sources.lab.url"],
+      ]
+    ) {
+      assertThrows(() => sourcesFrom(root, toml), ConfigError, problem);
+    }
+    for (
+      const [variable, problem] of [
+        ["GLOBNOTES__PLUGINS_SOURCES_LAB_BRANCH", "unknown key"],
+        ["GLOBNOTES__PLUGINS_SOURCES_LAB", "unknown key"],
+        ["GLOBNOTES__PLUGINS_SOURCES", "unknown key"],
+        ["GLOBNOTES__PLUGINS_SOURCES__URL", "unknown key"],
+        ["GLOBNOTES__PLUGINS_SOURCES_MY_LAB_URL", "invalid plugin source ID"],
+        ["GLOBNOTES__PLUGINS_SOURCES_HOME-LAB_URL", "invalid plugin source ID"],
+        ["GLOBNOTES__PLUGINS_SOURCES_lab_URL", "invalid plugin source ID"],
+      ]
+    ) {
+      const error = assertThrows(
+        () =>
+          sourcesFrom(root, `[plugins.sources.home-lab]\n${url}`, {
+            [variable]: "http://git.home/plugins",
+          }),
+        ConfigError,
+        problem,
+      );
+      assertEquals(error.problems.length, 1, variable);
+      assertStringIncludes(error.message, variable);
+    }
+  }));
+
+Deno.test("plugin sources: a section without an address is not an address and not an error", () =>
+  fixture((root) => {
+    const result = sourcesFrom(root, "[plugins.sources.lab]\n");
+    assertEquals(result.config.plugins.sources, {});
+  }));

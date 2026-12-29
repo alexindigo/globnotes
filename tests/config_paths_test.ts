@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { assertEquals, assertThrows } from "@std/assert";
 import {
+  decodePluginSourceId,
   decodeVaultName,
+  escapePluginSourceId,
   escapeVaultName,
   instanceMetadataPath,
   isVaultName,
@@ -71,4 +73,14 @@ Deno.test("config paths: escaped underscores round trip; only the instance slug 
     vaultMetadataPath("/notes", "/state", "metadata"),
     "/state/metadata",
   );
+});
+
+Deno.test("config paths: plugin source IDs have one environment spelling, and none with a hyphen", () => {
+  for (const id of ["official", "my_lab", "a__b", "a_", "0", "url"]) {
+    assertEquals(decodePluginSourceId(escapePluginSourceId(id)), id);
+  }
+  assertEquals(escapePluginSourceId("my_lab"), "MY__LAB");
+  for (const encoded of ["", "_", "__LAB", "MY_LAB", "lab", "HOME-LAB"]) {
+    assertEquals(decodePluginSourceId(encoded), null, encoded);
+  }
 });

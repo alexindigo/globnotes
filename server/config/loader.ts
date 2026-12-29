@@ -8,7 +8,9 @@ import {
   DECLARATION_SCHEMA,
   INSTANCE_SCHEMA,
   type InstanceConfig,
+  isPluginSourceId,
   type Leaf,
+  PLUGIN_SOURCE_SCHEMA,
   type Schema,
   type Tree,
   type Value,
@@ -16,7 +18,9 @@ import {
   type VaultConfig,
 } from "./schema.ts";
 import {
+  decodePluginSourceId,
   decodeVaultName,
+  escapePluginSourceId,
   escapeVaultName,
   isVaultName,
   vaultConfigPath,
@@ -77,6 +81,10 @@ export function envName(key: string): string {
     return `GLOBNOTES_${escapeVaultName(declaration[1])}_${
       declaration[2].toUpperCase()
     }`;
+  }
+  const source = /^plugins\.sources\.([a-z0-9][a-z0-9_]*)\.url$/.exec(key);
+  if (source) {
+    return `GLOBNOTES__PLUGINS_SOURCES_${escapePluginSourceId(source[1])}_URL`;
   }
   return `GLOBNOTES__${key.replaceAll(".", "_").toUpperCase()}`;
 }
@@ -300,10 +308,8 @@ export function loadInstanceConfig(
   sources: Sources,
 ): InstanceLoadResult {
   const problems: string[] = [];
-  const { instanceEnv, declarationNames, vaultEnv } = splitEnvironment(
-    sources.env,
-    problems,
-  );
+  const { instanceEnv, declarationNames, sourceIds, vaultEnv } =
+    splitEnvironment(sources.env, problems);
   const explicit = Object.hasOwn(sources.env, "GLOBNOTES_CONFIG");
   if (explicit && sources.env.GLOBNOTES_CONFIG.trim() === "") {
     problems.push("config: GLOBNOTES_CONFIG: expected nonempty file path");
@@ -319,7 +325,8 @@ export function loadInstanceConfig(
     explicit,
     problems,
     envName,
-    (overlay) => declarationSchema(overlay, declarationNames, problems),
+    (overlay) =>
+      declarationSchema(overlay, declarationNames, sourceIds, problems),
   );
   if (!isTree(result.config.vaults)) result.config.vaults = {};
   const vaultSection = result.config.vaults as Tree;
@@ -328,6 +335,9 @@ export function loadInstanceConfig(
   for (const name of declarationNames) {
     if (!Object.hasOwn(entries, name)) entries[name] = {};
   }
+  if (!isTree(result.config.plugins)) result.config.plugins = {};
+  const pluginSection = result.config.plugins as Tree;
+  if (!isTree(pluginSection.sources)) pluginSection.sources = {};
   const template = vaultSection.entrydefaults;
   for (const [name, entry] of Object.entries(entries)) {
     if (!isTree(entry)) continue;
@@ -351,7 +361,12 @@ export function loadInstanceConfig(
   }
   applyEnvironment(
     result,
-    declarationSchema({ vaults: { entries } }, declarationNames, problems),
+    declarationSchema(
+      { vaults: { entries }, plugins: { sources: pluginSection.sources } },
+      declarationNames,
+      sourceIds,
+      problems,
+    ),
     instanceEnv,
     problems,
   );
@@ -495,6 +510,7 @@ export function resetConfigForTests(): void {
 function declarationSchema(
   overlay: Tree,
   envNames: Set<string>,
+  envSourceIds: ReadonlySet<string>,
   problems: string[],
 ): Schema {
   const entries = get(overlay, "vaults.entries");
@@ -516,7 +532,37 @@ function declarationSchema(
   }
   const vaults = { ...INSTANCE_SCHEMA.vaults as Schema };
   delete vaults.entrydefaults;
-  return { ...INSTANCE_SCHEMA, vaults: { ...vaults, entries: schema } };
+  return {
+    ...INSTANCE_SCHEMA,
+    vaults: { ...vaults, entries: schema },
+    plugins: {
+      ...INSTANCE_SCHEMA.plugins as Schema,
+      sources: pluginSourcesSchema(overlay, envSourceIds, problems),
+    },
+  };
+}
+
+function pluginSourcesSchema(
+  overlay: Tree,
+  envIds: ReadonlySet<string>,
+  problems: string[],
+): Schema {
+  const sources = get(overlay, "plugins.sources");
+  const schema: Schema = {};
+  for (
+    const id of new Set([
+      ...envIds,
+      ...isTree(sources) ? Object.keys(sources) : [],
+    ])
+  ) {
+    if (isPluginSourceId(id)) schema[id] = PLUGIN_SOURCE_SCHEMA;
+    else {
+      problems.push(
+        `config: plugins.sources.${id}: invalid plugin source ID`,
+      );
+    }
+  }
+  return schema;
 }
 
 export function splitEnvironment(
@@ -525,8 +571,20 @@ export function splitEnvironment(
 ) {
   const instanceEnv: Record<string, string> = {};
   const declarationNames = new Set<string>();
+  const sourceIds = new Set<string>();
   const vaultEnv: Record<string, Record<string, string>> = Object.create(null);
   for (const [variable, raw] of Object.entries(env)) {
+    const source = /^GLOBNOTES__PLUGINS_SOURCES_(.+)_URL$/.exec(variable);
+    if (source) {
+      const id = decodePluginSourceId(source[1]);
+      if (id === null) {
+        problems.push(
+          `config: environment: ${variable}: invalid plugin source ID (write _ as __; an ID with - can only be set in the file)`,
+        );
+        continue;
+      }
+      sourceIds.add(id);
+    }
     const rest = variable.slice("GLOBNOTES_".length);
     if (
       !variable.startsWith("GLOBNOTES_") ||
@@ -557,7 +615,7 @@ export function splitEnvironment(
       instanceEnv[variable] = raw;
     } else (vaultEnv[name] ??= {})[variable] = raw;
   }
-  return { instanceEnv, declarationNames, vaultEnv };
+  return { instanceEnv, declarationNames, sourceIds, vaultEnv };
 }
 /** Select a previously validated scope without leaking declarations or instance leaves. */
 export function vaultEnvironment(

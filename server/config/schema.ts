@@ -16,6 +16,11 @@ const positiveInteger: Leaf = { type: "integer", valid: (v) => Number(v) > 0 };
 const nonnegative: Leaf = { type: "number", valid: (v) => Number(v) >= 0 };
 export const isPluginSourceId = (value: unknown): value is string =>
   typeof value === "string" && /^[a-z0-9][a-z0-9_-]*$/.test(value);
+/** Checked as written: URL parsing would repair or drop the parts refused here. */
+export const isPluginSourceAddress = (value: unknown): value is string =>
+  typeof value === "string" &&
+  /^https?:\/\/[^\s/?#@\\]+(?:\/[^\s?#\\]*)?$/i.test(value) &&
+  URL.canParse(value);
 
 /** Types and constraints only. Every baseline value belongs to shipped TOML. */
 export const INSTANCE_SCHEMA: Schema = {
@@ -65,6 +70,7 @@ export const INSTANCE_SCHEMA: Schema = {
         return ids.every(isPluginSourceId) && new Set(ids).size === ids.length;
       },
     },
+    sources: {},
   },
   sessions: { expirydays: positiveInteger },
   accounts: {
@@ -97,13 +103,20 @@ export interface InstanceConfig {
   metadata: { path: string };
   index: { batchsize: number; batchdelay: number; scancachettl: number };
   hub: { scaninterval: number };
-  plugins: { renderworkers: number; allowedsources: string[] };
+  plugins: {
+    renderworkers: number;
+    allowedsources: string[];
+    sources: Record<string, PluginSourceDeclaration>;
+  };
   sessions: { expirydays: number };
   accounts: { first: { login: string; password: string } };
   log: { level: string };
   mcp: { enabled: boolean; ratelimit: number };
 }
 
+export interface PluginSourceDeclaration {
+  url: string;
+}
 export interface VaultDeclaration {
   path: string;
   admin: string;
@@ -122,6 +135,9 @@ export interface VaultConfig {
 export const DECLARATION_SCHEMA: Schema = {
   path: { type: "string", valid: (v) => String(v).trim().length > 0 },
   admin: { type: "string" },
+};
+export const PLUGIN_SOURCE_SCHEMA: Schema = {
+  url: { type: "string", valid: isPluginSourceAddress },
 };
 export const VAULT_SCHEMA: Schema = {
   brand: {
