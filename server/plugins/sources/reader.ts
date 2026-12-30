@@ -1,0 +1,346 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+/**
+ * Reads plugin sources, which are public git repositories. Everything stays in
+ * memory. What a source sends is untrusted: gitter checks and limits it, and
+ * this module decides which source, which commit and how long.
+ */
+import {
+  type FileEntry,
+  GitterError,
+  openRepository,
+  type Repository,
+  type RepositoryFile,
+} from "@alexindigo/gitter";
+import type { InstanceConfig } from "../../config/schema.ts";
+import { type ObservedClock, processClock } from "../../observed_time.ts";
+import { readAppVersion } from "../../version.ts";
+import { AsyncLock } from "../lifecycle.ts";
+import type { PluginManifest } from "../manifest.ts";
+import { fromGitter, PluginSourceError } from "./errors.ts";
+import {
+  parseRegistry,
+  REGISTRY_FILE,
+  type RegistryPlugin,
+} from "./registry.ts";
+import {
+  MANIFEST_FILE,
+  readSourceManifest,
+  type ReviewFacts,
+  reviewManifest,
+} from "./review.ts";
+
+const STEP_SECONDS = 60;
+const PLUGIN_MEBIBYTES = 16;
+
+export interface SourceRegistry {
+  /** Pass it to the other two steps to read the same version. */
+  readonly commit: string;
+  readonly plugins: readonly RegistryPlugin[];
+}
+export interface PluginReview {
+  readonly commit: string;
+  readonly plugin: RegistryPlugin;
+  /** Paths start at the plugin's folder. */
+  readonly files: readonly FileEntry[];
+  readonly manifest: PluginManifest;
+  readonly shows: ReviewFacts;
+}
+export interface PluginFiles {
+  readonly commit: string;
+  readonly plugin: RegistryPlugin;
+  readonly files: readonly RepositoryFile[];
+}
+
+/**
+ * Three steps, one at a time. Each fails with a `PluginSourceError`, or with
+ * the signal's own reason when the caller cancels.
+ */
+export interface PluginSourceReader {
+  /** The source's current commit and the plugins it lists. */
+  readRegistry(source: string, signal: AbortSignal): Promise<SourceRegistry>;
+  /** What an Admin reviews. `commit` comes from `readRegistry`. */
+  readPluginReview(
+    source: string,
+    commit: string,
+    id: string,
+    signal: AbortSignal,
+  ): Promise<PluginReview>;
+  /** Every file of the plugin, or an error. */
+  readPluginFiles(
+    source: string,
+    commit: string,
+    id: string,
+    signal: AbortSignal,
+  ): Promise<PluginFiles>;
+}
+
+/**
+ * The commits this process resolved itself, per source. A server also hands
+ * out commits nobody published: GitHub serves those of any fork under the
+ * original address.
+ */
+class ResolvedCommits {
+  readonly #commits = new Map<string, Set<string>>();
+  add(source: string, commit: string): void {
+    const commits = this.#commits.get(source) ?? new Set();
+    this.#commits.set(source, commits.add(commit));
+  }
+  has(source: string, commit: string): boolean {
+    return this.#commits.get(source)?.has(commit) ?? false;
+  }
+}
+
+/** Waits for the work, or until the caller gives up. */
+async function unlessAborted<T>(
+  work: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  const aborted = Promise.withResolvers<never>();
+  const abort = () => aborted.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    if (signal.aborted) abort();
+    return await Promise.race([work, aborted.promise]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+/** Runs one read. `file` is what it reads, from the root of the source;
+ * opening a source reads none. */
+async function reading<T>(
+  source: string,
+  file: string | undefined,
+  read: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof GitterError) throw fromGitter(error, source, file);
+    throw error;
+  }
+}
+
+/** Runs one check of a file's content. */
+function checking<T>(source: string, file: string, check: () => T): T {
+  try {
+    return check();
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    throw new PluginSourceError("invalid", source, message, file, { cause });
+  }
+}
+
+const decode = (data: Uint8Array) => new TextDecoder().decode(data);
+
+function assertPluginSize(
+  source: string,
+  id: string,
+  files: readonly RepositoryFile[],
+): void {
+  const bytes = files.reduce((sum, { data }) => sum + data.length, 0);
+  if (bytes > PLUGIN_MEBIBYTES * 1024 * 1024) {
+    throw new PluginSourceError(
+      "refused",
+      source,
+      `The plugin's files are larger than ${PLUGIN_MEBIBYTES} MiB together.`,
+      id,
+    );
+  }
+}
+
+/** One reader serves the whole server: it owns the turn and the commits. */
+export function createPluginSourceReader(
+  { allowedsources, sources }: Pick<
+    InstanceConfig["plugins"],
+    "allowedsources" | "sources"
+  >,
+  {
+    appVersion = readAppVersion().version,
+    clock = processClock,
+  }: { appVersion?: string; clock?: ObservedClock } = {},
+): PluginSourceReader {
+  const turns = new AsyncLock();
+  const commits = new ResolvedCommits();
+
+  function addressOf(source: string): string {
+    if (!allowedsources.includes(source)) {
+      throw new PluginSourceError(
+        "not-allowed",
+        source,
+        "This plugin source is not allowed.",
+      );
+    }
+    if (!Object.hasOwn(sources, source)) {
+      throw new PluginSourceError(
+        "no-address",
+        source,
+        "This plugin source has no address.",
+      );
+    }
+    return sources[source].url;
+  }
+
+  /** The time limit starts with the step's turn, not while it waits. */
+  async function step<T>(
+    source: string,
+    caller: AbortSignal,
+    work: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    const turn = turns.run(async () => {
+      caller.throwIfAborted();
+      const limit = new AbortController();
+      const cancel = clock.deadline(STEP_SECONDS * 1000, () =>
+        limit.abort(
+          new PluginSourceError(
+            "unreachable",
+            source,
+            `The source did not answer within ${STEP_SECONDS} seconds.`,
+          ),
+        ));
+      try {
+        return await work(AbortSignal.any([caller, limit.signal]));
+      } finally {
+        cancel();
+      }
+    });
+    return await unlessAborted(turn, caller);
+  }
+
+  async function registryOf(
+    source: string,
+    repository: Repository,
+    signal: AbortSignal,
+  ): Promise<readonly RegistryPlugin[]> {
+    const data = await reading(
+      source,
+      REGISTRY_FILE,
+      () => repository.readFile(REGISTRY_FILE, signal),
+    );
+    return checking(
+      source,
+      REGISTRY_FILE,
+      () => parseRegistry(decode(data), appVersion),
+    );
+  }
+
+  /** A step that reads one listed plugin at a commit resolved earlier. */
+  async function pluginStep<T>(
+    source: string,
+    commit: string,
+    id: string,
+    caller: AbortSignal,
+    work: (
+      repository: Repository,
+      plugin: RegistryPlugin,
+      signal: AbortSignal,
+    ) => Promise<T>,
+  ): Promise<T> {
+    const address = addressOf(source);
+    if (!commits.has(source, commit)) {
+      throw new PluginSourceError(
+        "unknown-commit",
+        source,
+        "This commit was not read from the source. Browse it again.",
+      );
+    }
+    return await step(source, caller, async (signal) => {
+      const repository = await reading(
+        source,
+        undefined,
+        () => openRepository(address, { commit, signal }),
+      );
+      const plugins = await registryOf(source, repository, signal);
+      const plugin = plugins.find((plugin) => plugin.id === id);
+      if (!plugin) {
+        throw new PluginSourceError(
+          "invalid",
+          source,
+          `The registry does not list ${JSON.stringify(id)}.`,
+          REGISTRY_FILE,
+        );
+      }
+      if (plugin.needsNewerApp) {
+        throw new PluginSourceError(
+          "needs-newer-app",
+          source,
+          `${plugin.name} needs globnotes ${plugin.minAppVersion} or newer.`,
+        );
+      }
+      return await work(repository, plugin, signal);
+    });
+  }
+
+  function manifestOf(
+    source: string,
+    plugin: RegistryPlugin,
+    files: readonly FileEntry[],
+    data: Uint8Array | undefined,
+  ): PluginManifest {
+    return checking(source, `${plugin.id}/${MANIFEST_FILE}`, () => {
+      if (!data) throw new Error(`"${MANIFEST_FILE}" does not exist.`);
+      const paths = files.map(({ path }) => path);
+      return readSourceManifest(plugin, paths, decode(data));
+    });
+  }
+
+  return {
+    async readRegistry(source, caller) {
+      const address = addressOf(source);
+      return await step(source, caller, async (signal) => {
+        const repository = await reading(
+          source,
+          undefined,
+          () => openRepository(address, { signal }),
+        );
+        const { commit } = repository;
+        commits.add(source, commit);
+        return {
+          commit,
+          plugins: await registryOf(source, repository, signal),
+        };
+      });
+    },
+    readPluginReview: (source, commit, id, caller) =>
+      pluginStep(
+        source,
+        commit,
+        id,
+        caller,
+        async (repository, plugin, signal) => {
+          const files = await reading(
+            source,
+            id,
+            () => repository.listFolder(id, signal),
+          );
+          const path = `${id}/${MANIFEST_FILE}`;
+          const data = await reading(
+            source,
+            path,
+            () => repository.readFile(path, signal),
+          );
+          const manifest = manifestOf(source, plugin, files, data);
+          const shows = reviewManifest(manifest);
+          return { commit, plugin, files, manifest, shows };
+        },
+      ),
+    readPluginFiles: (source, commit, id, caller) =>
+      pluginStep(
+        source,
+        commit,
+        id,
+        caller,
+        async (repository, plugin, signal) => {
+          const files = await reading(
+            source,
+            id,
+            () => repository.readFolder(id, signal),
+          );
+          assertPluginSize(source, id, files);
+          const manifest = files.find(({ path }) => path === MANIFEST_FILE);
+          manifestOf(source, plugin, files, manifest?.data);
+          return { commit, plugin, files };
+        },
+      ),
+  };
+}
