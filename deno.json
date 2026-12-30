@@ -11,6 +11,7 @@
     "test:client": "vitest run"
   },
   "imports": {
+    "@alexindigo/gitter": "jsr:@alexindigo/gitter@^0.1.0",
     "@modelcontextprotocol/client": "npm:@modelcontextprotocol/client@2.4.0",
     "@modelcontextprotocol/server": "npm:@modelcontextprotocol/server@2.4.0",
     "@pathfinder/pathfinder": "jsr:@pathfinder/pathfinder@^0.1.1",

@@ -1,6 +1,7 @@
 {
   "version": "5",
   "specifiers": {
+    "jsr:@alexindigo/gitter@0.1": "0.1.0",
     "jsr:@pathfinder/pathfinder@*": "0.1.1",
     "jsr:@pathfinder/pathfinder@~0.1.1": "0.1.1",
     "jsr:@std/assert@^1.0.16": "1.0.19",
@@ -78,6 +79,9 @@
     "npm:zod@4.6.7": "4.6.7"
   },
   "jsr": {
+    "@alexindigo/gitter@0.1.0": {
+      "integrity": "cc7313f098f121b2b850f6f90e82eee156e03640e66a034f8c6c03d7196bb2da"
+    },
     "@pathfinder/pathfinder@0.1.1": {
       "integrity": "122980c8ebf05cfbb46a0bb23e963ad683df13c2b59fbad480765d44b13298ba",
       "dependencies": [
@@ -4642,6 +4646,7 @@
   },
   "workspace": {
     "dependencies": [
+      "jsr:@alexindigo/gitter@0.1",
       "jsr:@pathfinder/pathfinder@~0.1.1",
       "jsr:@std/assert@^1.0.16",
       "jsr:@std/encoding@^1.0.11",
