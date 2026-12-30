@@ -113,6 +113,10 @@ Deno.test("plugin source versions: compared as numbers, of any length", () => {
       // VERSION may have two parts (docs/releasing.md).
       ["3.2", "3.2.0", 0],
       ["3.2.1", "3.2", 1],
+      // It may also have leading zeros; a registry may not.
+      ["03.2.0", "4.0.0", -1],
+      ["3.02", "3.2.0", 0],
+      ["3.2.00", "3.2.0", 0],
     ] as const
   ) {
     assertEquals(
@@ -835,11 +839,14 @@ for (const partial of [true, false]) {
 fixtureTest(
   "plugin source reading: minAppVersion is compared with this globnotes by default",
   async (scope) => {
-    const { version } = readAppVersion();
+    const [major, minor, patch = 0] = readAppVersion().version.split(".")
+      .map(Number);
+    const current = `${major}.${minor}.${patch}`;
+    const later = `${major}.${minor}.${patch + 1}`;
     const { server } = await lab(scope, {
       "registry.json": registry(
-        { ...drawing, minAppVersion: version },
-        { ...drawing, id: "later", minAppVersion: `${version}1` },
+        { ...drawing, minAppVersion: current },
+        { ...drawing, id: "later", minAppVersion: later },
       ),
     });
     const reader = createPluginSourceReader({

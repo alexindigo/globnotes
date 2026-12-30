@@ -26,12 +26,18 @@ function pluginVersion(value: unknown, label: string): string {
   return value;
 }
 
-/** Negative when `left` is older. A missing third part counts as 0. Numbers
+/** The three numbers without leading zeros. A missing third one is 0. They
  * stay text, because a source may send any number of digits. */
+function versionNumbers(version: string): string[] {
+  return [...version.split("."), "0"].slice(0, 3)
+    .map((number) => number.replace(/^0+(?=[0-9])/, ""));
+}
+
+/** Negative when `left` is older. */
 export function compareVersions(left: string, right: string): number {
-  const others = right.split(".");
-  for (const [at, one] of [...left.split("."), "0"].slice(0, 3).entries()) {
-    const other = others[at] ?? "0";
+  const others = versionNumbers(right);
+  for (const [at, one] of versionNumbers(left).entries()) {
+    const other = others[at];
     if (one.length !== other.length) return one.length - other.length;
     if (one !== other) return one < other ? -1 : 1;
   }
