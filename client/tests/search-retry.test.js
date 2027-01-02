@@ -95,6 +95,27 @@ it("doesn't deny results while the folders below are unknown", async () => {
   expect([s.seen(), vi.getTimerCount()]).toEqual([[NONE, [], []], 0]);
 });
 
+it("fails, and doesn't deny results, when the folders below are refused and nothing else is found", async () => {
+  const s = setup({ nested: false }), final = refused(403); await s.start();
+  await s.end("word", []); await s.end("word below", final);
+  expect([s.seen(), vi.getTimerCount(), s.reportError.mock.calls]).toEqual([["failed", [], []], 0, [[final, undefined]]]);
+});
+
+it("shows results without a message when only the folders below are refused", async () => {
+  const s = setup({ nested: false }); await s.start();
+  await s.end("word", ["Here"]); await s.end("word below", refused(403));
+  expect([s.seen(), vi.getTimerCount(), s.reportError.mock.calls]).toEqual([["loaded", ["Here"], []], 0, []]);
+});
+
+it.each([[["Gone"], "retrying"], [[], NONE]])("a refresh that finds nothing here, with the folders below lost, after %j says %s", async (rows, state) => {
+  const s = setup({ nested: false }); await s.start();
+  await s.end("word", rows); await s.end("word below", []);
+  await s.start(); await s.end("word", []); await s.end("word below", lost());
+  expect([s.seen(), vi.getTimerCount()]).toEqual([[state, [], []], 1]);
+  await repeat(); await s.end("word below", ["Folder/Below"]);
+  expect([s.seen(), vi.getTimerCount()]).toEqual([["loaded", [], ["Folder"]], 0]);
+});
+
 it("keeps the folders below when only their refresh is lost", async () => {
   const s = setup({ nested: false }); await s.start();
   await s.end("word", []); await s.end("word below", ["Folder/Below"]);

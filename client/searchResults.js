@@ -93,16 +93,22 @@ export function createSearchResults({
     },
     channels: {
       results: guarded(value => {
+        // "No Results" on screen for this search was an answer, and stays like one.
+        const denied = sameSearch(answered, value.search) && load.value.status !== "loaded";
         resultOwner = value.scope; subdirMatches.value = value.subdirs; results.value = sortResults(value.data);
         shown = value.search;
         const found = results.value.length || currentSubdirs.value.length;
-        // Nothing here, but the folders below are still unknown.
-        if (!found && !value.complete) return tryingAgain(value.search);
+        if (!found && value.missing) {
+          // Nothing here, but the folders below are unknown.
+          if (!value.again) searchFailed(value.missing);
+          else if (!denied) { answered = null; load.value = { status: "retrying" }; }
+          return;
+        }
         answered = value.search;
         load.value = found ? { status: "loaded" } : { status: "failed", message: "No Results", icon: tabSearch };
       }),
       lost: guarded(value => tryingAgain(value.search)),
-      failed: guarded(value => { answered = null; load.value = { status: "failed" }; reportError(value.error, toast); }),
+      failed: guarded(value => searchFailed(value.error)),
       rewritten: guarded(value => publish(TOPICS.NOTE_REFS_REWRITTEN, { oldPath: value.file.oldPath, newPath: value.file.newPath })),
       row: guarded(value => { rewriteFiles.value = rewriteFiles.value.filter(file => file.oldPath !== value.file.oldPath); }),
     },
@@ -187,7 +193,7 @@ export function createSearchResults({
       if (!again) retry.reset();
       // Without the second read, folders that are shown for this search stay.
       const subdirs = value.subdirs ?? (sameSearch(shown, search) ? subdirMatches.value : []);
-      deliver("results", { data: value.rows, subdirs, complete: !again });
+      deliver("results", { data: value.rows, subdirs, missing: value.missing, again });
     } catch (error) {
       if (isCurrent(search)) deliver(retry.failed(error) ? "lost" : "failed", { error });
     } finally { await operations.release(operation); }
@@ -198,6 +204,12 @@ export function createSearchResults({
     if (sameSearch(answered, search)) return;
     if (!sameSearch(shown, search)) clearRows();
     load.value = { status: "retrying" };
+  }
+
+  function searchFailed(error) {
+    answered = null;
+    load.value = { status: "failed" };
+    reportError(error, toast);
   }
 
   function clearRows() {

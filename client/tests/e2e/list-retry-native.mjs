@@ -162,7 +162,7 @@ const sidebar = {
 const pages = {
   async "Home says that its notes are missing, then shows them"(f) {
     const { page } = f;
-    await visit(f, "/alpha/Same", "alphacanary"); await page.quiet();
+    await visit(f, "/alpha/Same", "alphacanary"); await page.recordToasts(); await page.quiet();
     await loseOne(page, search, () => page.push("/alpha/"));
     await says(page, PAGE, [NOTES]);
     await page.release();
@@ -172,7 +172,7 @@ const pages = {
 
   async "search says that it can't be reached, then shows the results"(f) {
     const { page } = f;
-    await visit(f, "/alpha/Same", "alphacanary"); await page.quiet();
+    await visit(f, "/alpha/Same", "alphacanary"); await page.recordToasts(); await page.quiet();
     await loseOne(page, search, () => page.push("/_/search?term=secondcanary&vault=alpha"));
     await says(page, PAGE, [SEARCH]);
     await page.release();

@@ -99,11 +99,13 @@ export async function open(scope, { baseUrl }) {
       await session.goto(baseUrl + prefix + path);
       if (text) await page.shows(text);
     },
-    async load(path, text) {
-      await page.visit(path, text);
+    async recordToasts() {
       // Every message as it arrives. Vue measures a toast that moves up with an empty copy of it.
       await session.evaluate(`window.__toasts = []; new MutationObserver(records => { for (const { addedNodes } of records) for (const node of addedNodes)
         for (const toast of node.matches?.("[role=alert]") ? [node] : node.querySelectorAll?.("[role=alert]") ?? []) if (toast.textContent.trim()) window.__toasts.push(toast.textContent.trim()); }).observe(document.body, { childList: true, subtree: true }); true`);
+    },
+    async load(path, text) {
+      await page.visit(path, text); await page.recordToasts();
       await page.quiet();
     },
     signIn: () => signInNative(session, { baseUrl }, account, { prefix }),
