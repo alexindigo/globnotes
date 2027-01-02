@@ -159,6 +159,12 @@ its way, starts it again and expects the note in the same page, without a reload
 The browser keeps one address through a plain TCP pipe, so a stopped server is a
 lost connection, not a reply made up by a proxy.
 
+`list-retry-native` loses single replies of a healthy server and expects the lists
+of notes to say so and to come back in the same page; one scenario stops the
+server while Home and the sidebar are loading. Its `texts` leaf checks that
+each text is complete at desktop and phone width in both themes, and saves full
+working captures. It uses the server and page of `unsaved-outage-native`.
+
 `plugin-sources-native` covers plugins from a source in Settings: turning on,
 updating, two Admins, lost replies, automatic updates and the layout. Its source is a real git
 repository on a local server that records every request, so the case can prove

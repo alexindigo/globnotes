@@ -122,6 +122,17 @@ describe("SearchResults controller wiring", () => {
     expect(toast.add.mock.lastCall[0].summary).toBe("All fixed");
   });
 
+  it("says that search can't be reached, and shows the results once they are there", async () => {
+    vi.useFakeTimers();
+    try {
+      getNotes.mockRejectedValueOnce(Object.assign(Error("no reply"), { code: "ERR_NETWORK" })).mockResolvedValueOnce([{ path: "Back", title: "Back" }]);
+      const { wrapper } = await render();
+      expect([wrapper.get("[role=status]").text(), wrapper.text().includes("No Results")]).toEqual(["Search can't be reached right now. Trying again...", false]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect([wrapper.find('a[href="/Back"]').exists(), wrapper.find("[role=status]").exists(), apiErrorHandler.mock.calls]).toEqual([true, false, []]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("keeps the newest query rendered when an older request finishes last", async () => {
     let finishOld;
     getNotes.mockReturnValueOnce(new Promise(resolve => { finishOld = resolve; }))

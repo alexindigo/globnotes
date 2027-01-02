@@ -3,8 +3,11 @@ import { computed, ref, watch } from "vue";
 import { captureVaultResult, getNotes, getTree } from "./api.js";
 import { subscribe as subscribeToBus, TOPICS } from "./bus/index.js";
 import { useGlobalStore } from "./globalStore.js";
+import { createListRead } from "./listRead.js";
+import { noteIndexText, sidebarText } from "./listTexts.js";
 import { basenameOf } from "./notePath.js";
 import { refreshNoteIndex } from "./noteIndex.js";
+import { createReadRetry, isPassingReadFailure } from "./readRetry.js";
 import * as sidebarPreferences from "./sidebarPreferences.js";
 import { subscribeVaultNotes } from "./vaultNoteInvalidation.js";
 
@@ -38,49 +41,123 @@ function folderHasMatch(folder, filter) {
   return false;
 }
 
+/** Nothing is asked for, or shown, without a live session. */
+export function createIdentitySidebarTree({ session, canBrowse = () => true, ...adapters }) {
+  return createSidebarTree({
+    ...adapters,
+    canBrowse: () => canBrowse() && (!session || session.key() != null),
+    ...(session && { sessionKey: session.key }),
+  });
+}
+
 /** Lazy browse cache and full-index filtering for one mounted sidebar. */
 export function createSidebarTree({
   loadTree = getTree,
   loadNotes = getNotes,
   notePaths = () => useGlobalStore().notePaths,
+  indexStatus = () => useGlobalStore().noteIndexStatus,
   refreshIndex = refreshNoteIndex,
   canBrowse = () => true,
   sessionKey,
   preferences = sidebarPreferences,
   subscribe = subscribeToBus,
+  lifetime,
 } = {}) {
   const { expandedFolders: expanded, sidebarRecent: recentEnabled,
     sidebarVisible, sidebarPinned, setExpandedFolders, setSidebarRecent,
     setSidebarVisible, setSidebarPinned } = preferences;
+  // Answered levels only. Without its level a folder is shown closed.
   const levels = ref({});
   const levelRequests = new Map();
+  // Levels that are shown until a newer one arrives.
+  const outdated = new Set();
+  // Levels whose reply was lost. One repeat asks for all of them.
+  const lostLevels = new Set();
+  const levelRetry = createReadRetry(askForLostLevels, { lifetime });
+  const rootStatus = ref("loading");
+  // Folders the user opened before their level was there.
+  const opening = new Set();
   let disposed = false;
   const filterVisible = ref(false);
   const filterText = ref("");
   const filterCollapsed = ref(new Set());
   const recentNotes = ref([]);
-  let recentTicket = 0;
+  const recent = createListRead({ lifetime, async load(isCurrent) {
+    const results = await loadNotes("*", undefined, undefined, undefined);
+    if (!isCurrent()) return;
+    recentNotes.value = [...results]
+      .sort((a, b) => b.lastModified - a.lastModified).slice(0, 5)
+      .map(n => ({ path: n.path, name: basenameOf(n.path) }));
+  } });
   const activePath = ref(null);
   const tree = computed(() => buildTree(notePaths() || []));
 
+  const isFresh = path => !!levels.value[path] && !outdated.has(path);
+  const isOpen = path => expanded.value.has(path) && !!levels.value[path];
+
   async function loadLevel(path) {
-    if (disposed || !canBrowse() || levels.value[path]) return;
+    if (disposed || !canBrowse() || isFresh(path)) return;
     // Each path has its own latest request. Invalidation retires every ticket,
     // including requests started by folder toggles and active-note ancestors.
     const ticket = {};
     const current = captureVaultResult();
     levelRequests.set(path, ticket);
+    if (lostLevels.delete(path) && !lostLevels.size) levelRetry.begin();
     const isCurrent = () => current() && canBrowse() && levelRequests.get(path) === ticket;
     try {
       const data = await loadTree(path);
-      if (!isCurrent()) return;
-      levels.value = { ...levels.value, [path]: data };
-    } catch (_) {
-      if (!isCurrent()) return;
-      levels.value = { ...levels.value, [path]: { folders: [], notes: [] } };
+      if (isCurrent()) levelLoaded(path, data);
+    } catch (error) {
+      if (isCurrent()) levelFailed(path, error);
     } finally {
       if (isCurrent()) levelRequests.delete(path);
     }
+  }
+
+  function levelLoaded(path, data) {
+    levels.value = { ...levels.value, [path]: data };
+    outdated.delete(path);
+    if (!lostLevels.size) levelRetry.reset();
+    if (opening.has(path)) openFolder(path);
+  }
+
+  /** What is shown stays. Nothing stands in for a level that isn't there. */
+  function levelFailed(path, error) {
+    const again = isPassingReadFailure(error);
+    if (again) {
+      if (!lostLevels.size) levelRetry.failed(error);
+      lostLevels.add(path);
+    } else opening.delete(path);
+    if (path === "") rootStatus.value = again ? "retrying" : "failed";
+  }
+
+  function askForLostLevels() {
+    const paths = [...lostLevels];
+    lostLevels.clear();
+    for (const path of paths) {
+      if (path === "" || expanded.value.has(path) || opening.has(path)) void loadLevel(path);
+    }
+  }
+
+  function openFolder(path) {
+    opening.delete(path);
+    expanded.value.add(path);
+    setExpandedFolders(expanded.value);
+  }
+
+  /** An outdated level is not worth keeping for a folder that is closed. */
+  function dropOutdated(isDropped) {
+    const dropped = [...outdated].filter(isDropped);
+    if (!dropped.length) return;
+    for (const path of dropped) outdated.delete(path);
+    levels.value = Object.fromEntries(Object.entries(levels.value).filter(([path]) => !dropped.includes(path)));
+  }
+
+  function closeFolder(path) {
+    opening.delete(path);
+    expanded.value.delete(path);
+    dropOutdated(one => one === path);
+    setExpandedFolders(expanded.value);
   }
 
   async function toggleFolder(path) {
@@ -91,18 +168,16 @@ export function createSidebarTree({
       filterCollapsed.value = new Set(filterCollapsed.value);
       return;
     }
-    if (expanded.value.has(path)) expanded.value.delete(path);
-    else {
-      const current = captureVaultResult();
-      await loadLevel(path);
-      if (disposed || !canBrowse() || !current()) return;
-      expanded.value.add(path);
-    }
-    setExpandedFolders(expanded.value);
+    if (isOpen(path) || opening.has(path)) return closeFolder(path);
+    opening.add(path);
+    if (isFresh(path)) openFolder(path);
+    else await loadLevel(path);
   }
 
   function collapseAll() {
     if (disposed || !canBrowse()) return;
+    opening.clear();
+    dropOutdated(path => path !== "");
     setExpandedFolders([]);
   }
 
@@ -144,7 +219,7 @@ export function createSidebarTree({
       if (!level) return;
       const folders = [...level.folders].sort((a, b) => a.name.localeCompare(b.name));
       for (const folder of folders) {
-        const isExpanded = expanded.value.has(folder.path);
+        const isExpanded = isOpen(folder.path);
         rows.push({ key: "f:" + folder.path, type: "folder", folder, depth, expanded: isExpanded });
         if (isExpanded) lazy(folder.path, depth + 1);
       }
@@ -160,19 +235,17 @@ export function createSidebarTree({
     return rows;
   });
 
+  /** What stands in for the rows while there are none. The filter searches
+   * the note index, so only an answered index can have no match. */
+  function filesText() {
+    if (filterText.value.trim()) return visibleRows.value.length ? null : noteIndexText(indexStatus());
+    return levels.value[""] ? null : sidebarText(rootStatus.value);
+  }
+
   async function loadRecentNotes() {
     if (disposed || !canBrowse()) return;
-    const own = ++recentTicket;
     const current = captureVaultResult();
-    try {
-      const results = await loadNotes("*", undefined, undefined, undefined);
-      if (disposed || !canBrowse() || own !== recentTicket || !current()) return;
-      recentNotes.value = [...results]
-        .sort((a, b) => b.lastModified - a.lastModified).slice(0, 5)
-        .map(n => ({ path: n.path, name: basenameOf(n.path) }));
-    } catch {
-      if (!disposed && own === recentTicket && current()) recentNotes.value = [];
-    }
+    await recent.start(() => current() && canBrowse() && recentEnabled.value);
   }
 
   function toggleRecent() {
@@ -183,23 +256,42 @@ export function createSidebarTree({
 
   function hydrateLevels() {
     loadLevel("");
-    for (const path of expanded.value) loadLevel(path);
+    for (const path of new Set([...expanded.value, ...opening])) loadLevel(path);
   }
 
   function invalidateTree() {
     if (disposed || !canBrowse()) return;
-    levelRequests.clear();
-    levels.value = {};
+    stopLevelReads();
+    // Closed folders are read anew when they are opened; what is shown stays
+    // until its new level is there.
+    const shown = Object.keys(levels.value).filter(path => path === "" || expanded.value.has(path));
+    levels.value = Object.fromEntries(shown.map(path => [path, levels.value[path]]));
+    outdated.clear();
+    for (const path of shown) outdated.add(path);
     hydrateLevels();
     if (recentEnabled.value) loadRecentNotes();
   }
 
+  function stopLevelReads() {
+    levelRequests.clear();
+    lostLevels.clear();
+    levelRetry.reset();
+  }
+
+  /** Nothing of one session or vault stays for the next. */
+  function clearLists() {
+    stopLevelReads();
+    levels.value = {};
+    outdated.clear();
+    opening.clear();
+    rootStatus.value = "loading";
+    recent.clear();
+    recentNotes.value = [];
+  }
+
   function browsingChanged(available) {
     if (available) return;
-    levelRequests.clear();
-    levels.value = {};
-    recentTicket++;
-    recentNotes.value = [];
+    clearLists();
     filterVisible.value = false;
     setFilterText("");
   }
@@ -211,11 +303,10 @@ export function createSidebarTree({
     subscribeVaultNotes(invalidateTree, { subscribe }),
   ];
 
-  const stopIdentity = sessionKey && watch(sessionKey, () => {
-    browsingChanged(false);
-    activePath.value = null;
+  const stopSession = sessionKey && watch(sessionKey, () => {
+    clearLists();
     visibilityChanged(sidebarVisible.value);
-  });
+  }, { flush: "sync" });
 
   function visibilityChanged(visible) {
     if (disposed) return;
@@ -244,8 +335,10 @@ export function createSidebarTree({
   function dispose() {
     if (disposed) return;
     disposed = true;
-    stopIdentity?.();
-    levelRequests.clear();
+    stopSession?.();
+    stopLevelReads();
+    levelRetry.dispose();
+    recent.dispose();
     for (const unsubscribe of unsubscribers) unsubscribe();
   }
 
@@ -257,6 +350,8 @@ export function createSidebarTree({
       canCollapse: browse && expanded.value.size > 0, filterVisible: browse && filterVisible.value,
       filterText: browse ? filterText.value : "", recentNotes: browse ? recentNotes.value : [],
       activePath: browse ? activePath.value : null, visibleRows: browse ? visibleRows.value : [],
+      filesText: browse ? filesText() : null,
+      recentText: browse && !recentNotes.value.length ? sidebarText(recent.status.value) : null,
     };
   }
 

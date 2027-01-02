@@ -5,6 +5,8 @@ export const useGlobalStore = defineStore("global", () => {
   const config = ref({});
   const notePaths = ref([]);
   const noteMeta = ref([]);
+  // Whether those two are an answer: listRead.js's status, kept by noteIndex.js.
+  const noteIndexStatus = ref("loading");
   // Most-recently-opened note paths this session (fed by note:open on the
   // bus); the quick switcher shows it when the query is empty.
   const recentlyOpened = ref([]);
@@ -16,6 +18,7 @@ export const useGlobalStore = defineStore("global", () => {
     config,
     notePaths,
     noteMeta,
+    noteIndexStatus,
     recentlyOpened,
     setupWizardRequested,
   };

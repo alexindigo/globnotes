@@ -63,6 +63,26 @@ function typeQuery(value) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+it("says what the index allows while no row matches, and shows the rows once they are there", async () => {
+  const pinia = createPinia(); setActivePinia(pinia);
+  const store = useGlobalStore(), element = document.createElement("div"); document.body.append(element);
+  const app = createApp(SwitcherPanel); app.use(pinia); app.use(router); app.use(PrimeVue); app.use(ToastService);
+  app.mount(element);
+  const text = async () => { await nextTick(); return element.querySelector(".switcher-results [role=status]")?.textContent ?? null; };
+  try {
+    typeQuery("mom");
+    expect(await text()).toBe("Loading the list of notes...");
+    store.noteIndexStatus = "retrying";
+    expect(await text()).toBe("The list of notes can't be loaded right now. Trying again...");
+    store.noteIndexStatus = "failed";
+    expect(await text()).toBe("The list of notes could not be loaded.");
+    store.noteIndexStatus = "ready";
+    expect(await text()).toBe("No matching notes.");
+    store.noteMeta = [{ path: "mom", title: "mom", aliases: [] }];
+    expect([await text(), readPanel().rows.map(row => row.title)]).toEqual([null, ["mom"]]);
+  } finally { app.unmount(); element.remove(); }
+});
+
 describe("switcher panel row uniformity", () => {
   it(
     "uniform two-line rows across match kinds, footer aligned, cap at 9",
