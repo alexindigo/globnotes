@@ -16,6 +16,8 @@ function entityTooLargeError(entity) {
 
 export function noteSaveError(error, failure) {
   if (error?.code === "rename_rebase_conflict") return { title: "Review renamed text", message: error.message };
+  // The one unknown outcome where the person has to look at the note itself.
+  if (error?.response?.data?.partial?.damaged) return noteOperationError(error);
   if (failure?.certainty === "unknown" || failure?.certainty === "known-committed") {
     return {
       title: "Save paused",

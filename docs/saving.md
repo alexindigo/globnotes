@@ -147,6 +147,16 @@ filename intent remain retained. Further Save clicks capture additional held
 snapshots and report that they are held. Except for the known authentication
 rejection described below, they do not retry, resume or skip the failed work.
 
+### When the server can't write
+
+If the server's disk is full or refuses the write, the note keeps its previous
+text and the message says so: **The server's disk is full. Nothing was changed.**
+or **The server could not write the file. Nothing was changed.** A new note or
+upload leaves no file behind, so its name stays free. The editor and
+its draft keep your text, and the queue pauses as after any known refusal. Only
+if the previous text can't be put back either does the message say that the note
+may be damaged; check it before you save again.
+
 ### Sign-in while editing
 
 A refused session while unsaved work exists opens the login form in a modal

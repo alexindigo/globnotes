@@ -117,6 +117,12 @@ describe("Sync workflow ownership", () => {
     expect(f.controller.state.statusText).toBe('');expect(f.controller.state.message).toContain('choose explicitly');
     expect(await f.controller.save("home")).toBe(true);expect(f.update.mock.calls[1][1].revision).toBe(3);
   });
+  it("a decision the server could not write is known, and says why", async () => {
+    const detail="The server's disk is full. Nothing was changed.";
+    const f=await loaded();f.controller.edit("home","baseUrl","http://mine");f.update.mockRejectedValueOnce({response:{status:507,data:{code:"write_failed",detail}}});
+    expect(await f.controller.save("home")).toBe(false);await flushPromises();
+    expect([f.controller.state.unknown,f.controller.state.message]).toEqual([false,detail]);
+  });
   it("does not replace a dirty schema with a changed declaration or make review permission to submit it", async () => {
     const f=await loaded();f.controller.edit("home","baseUrl","http://mine");f.view.instances[0].declaration.settings=[];await f.controller.refresh();
     expect(row(f).fields[0].field.key).toBe("baseUrl");expect(row(f).schemaChanged).toBe(true);await f.controller.review();expect(row(f).canSave).toBe(false);expect(row(f).editable).toBe(false);

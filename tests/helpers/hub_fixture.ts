@@ -3,7 +3,9 @@ import { testMetadata, testServices } from "./environment.ts";
 import { publicScenario } from "./fixture_scenarios.ts";
 import { fixtureLifecycle, GlobalConfig } from "./config.ts";
 import { FileServing } from "../../server/files/file_serving.ts";
+import { HubGate } from "../../server/hub/gate.ts";
 import { VaultHub } from "../../server/hub/hub.ts";
+import type { DisplacementOffer } from "../../server/hub/versioning.ts";
 import type { ChangeEntry } from "../../server/hub/types.ts";
 import {
   FileSystemNotes,
@@ -24,6 +26,10 @@ export async function hubOperationsFixture(
     alias?: "sibling" | "ancestor";
     changeLimit?: number;
     serviceWritable?: () => boolean;
+    /** A vault folder on another file system, owned by the caller. */
+    vaultPath?: string;
+    /** Receives what the gate offers to versioning plugins. */
+    offers?: DisplacementOffer[];
     /** Direct HTTP handler tests bind the same identity owner as a server. */
     httpEverybody?: "view" | "edit";
   } = {},
@@ -33,8 +39,10 @@ export async function hubOperationsFixture(
     const root = (await scope.acquire(() =>
       Deno.makeTempDirSync(), (root) =>
       Deno.removeSync(root, { recursive: true }))).value;
-    const realVault = `${root}/vault`;
-    Deno.mkdirSync(realVault);
+    const realVault = options.vaultPath ?? `${root}/vault`;
+    if (options.vaultPath === undefined) {
+      Deno.mkdirSync(realVault);
+    }
     let vault = realVault;
     if (options.alias) {
       vault = options.alias === "sibling"
@@ -91,10 +99,21 @@ export async function hubOperationsFixture(
       guard: () => [],
       assertGuardAuthority: () => {},
     } as unknown as PluginRuntime;
+    const { offers } = options;
     const operations = new NoteOperations({
       notes,
       files,
       hub,
+      gate: new HubGate({
+        hub,
+        versioning: () =>
+          offers
+            ? {
+              interested: () => true,
+              enqueue: (batch) => void offers.push(...batch),
+            }
+            : null,
+      }),
       indexer: null,
       lifecycle,
       runtime: () => runtime,

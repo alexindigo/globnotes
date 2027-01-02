@@ -218,7 +218,7 @@ describe("per-note save FIFO", () => {
     expect(queue.state().failure.certainty).toBe("unknown"); expect(queue.discard()).toBe(false);
     expect(classifyNoteSaveFailure({ response: { status: 409 } }, "sending")).toBe("unknown");
   });
-  it.each(["plugin_cancelled", "plugin_guard_failed", "operation_conflict"])("recognizes inspected pre-commit rejection %s", code => {
+  it.each(["plugin_cancelled", "plugin_guard_failed", "operation_conflict", "write_failed"])("recognizes inspected rejection without a write %s", code => {
     expect(classifyNoteSaveFailure({ response: { data: { code } } }, "sending")).toBe("known-no-write");
   });
   it("records committed identity before an acknowledgement integration failure", async () => {

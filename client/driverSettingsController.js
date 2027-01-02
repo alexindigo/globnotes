@@ -218,9 +218,10 @@ export function createDriverSettings({ read = () => getDrivers(), create = paylo
     } catch (error) {
       if (disposed || operation.value !== target) return false;
       const status = error.response?.status, code = error.response?.data?.code;
-      const known = error.unsent || status && status < 500 && code !== "operation_partial";
+      const notWritten = code === "write_failed";
+      const known = error.unsent || notWritten || status && status < 500 && code !== "operation_partial";
       data.unknown = !known; data.needsReview = true; data.feedback = ""; failureVersion++;
-      data.message = known ? "Sync settings changed or the request was refused. Review current state; your edits are retained." : "The sync request outcome is unknown. Review current state before another explicit choice.";
+      data.message = notWritten ? error.response.data.detail : known ? "Sync settings changed or the request was refused. Review current state; your edits are retained." : "The sync request outcome is unknown. Review current state before another explicit choice.";
       return false;
     }
   }

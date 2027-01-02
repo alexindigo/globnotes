@@ -20,7 +20,7 @@ import {
   NoteChangedError,
   type NoteExpectation,
 } from "./expectation.ts";
-import { readExternalFileBytes } from "../hub/effects.ts";
+import { readExternalFileBytes, VaultWriteError } from "../hub/effects.ts";
 import { FileSystemNotes, type StorageEffect } from "./file_system.ts";
 import {
   type Base,
@@ -42,7 +42,13 @@ import type {
   OperationAction,
   OperationFact,
 } from "../plugins/contracts.ts";
-import { baseRequired, baseStale, OperationError } from "../plugins/errors.ts";
+import {
+  baseRequired,
+  baseStale,
+  OperationError,
+  writeFailed,
+} from "../plugins/errors.ts";
+import { logger } from "../logger.ts";
 import { processClock } from "../observed_time.ts";
 import { AsyncLock } from "../plugins/lifecycle.ts";
 import type { PluginLifecycle } from "../plugins/lifecycle.ts";
@@ -102,6 +108,12 @@ export interface OperationAdapters {
 }
 
 const MARKDOWN_EXT = ".md";
+
+/** The file a failed write left damaged, and what the person is told. */
+const damagedFile = (effects: readonly StorageEffect[]): string | undefined =>
+  effects.find((effect) => effect.damaged)?.path;
+const damagedDetail = (name: string): string =>
+  `The server could not write '${name}' and could not undo the failed write. The note may be damaged: check it before you save again.`;
 
 export class NoteOperations {
   /** Managed-note-operation serialization boundary: host operations are
@@ -892,6 +904,12 @@ export class NoteOperations {
         );
       }
       if (applied.failed) {
+        const { cause } = applied.failed;
+        if (cause instanceof VaultWriteError) logger.error(cause.message);
+        if (cause instanceof VaultWriteError && !actualEffects.length) {
+          throw writeFailed(cause, operationId);
+        }
+        const damaged = damagedFile(actualEffects);
         const failedNote = toNotePath(applied.failed.path);
         this.adapters.lifecycle.observe(
           this.#fact(operationId, "operation-error", ctx, {
@@ -904,12 +922,15 @@ export class NoteOperations {
         throw new OperationError(
           500,
           "operation_partial",
-          `Reference rewrite stopped at '${failedNote}'; earlier files were updated and the index was reconciled for them.`,
+          `Reference rewrite stopped at '${failedNote}'; earlier files were updated and the index was reconciled for them.${
+            damaged ? ` ${damagedDetail(failedNote)}` : ""
+          }`,
           {
             operationId,
             partial: {
               completedPaths: applied.written.map(toNotePath),
               failedPath: failedNote,
+              ...(damaged ? { damaged: true } : {}),
             },
           },
         );
@@ -1651,7 +1672,11 @@ export class NoteOperations {
       verify?.();
       return result;
     } catch (error) {
-      if (!effects.length) throw error;
+      if (!effects.length) {
+        if (!(error instanceof VaultWriteError)) throw error;
+        logger.error(error.message);
+        throw writeFailed(error, operationId);
+      }
       // A reconciliation failure must not erase the actual journal or turn an
       // admitted partial write into an unstructured/no-effect failure.
       let reconciliationFailed = false;
@@ -1722,14 +1747,19 @@ export class NoteOperations {
         }),
       );
       this.#syncEffects(operationId, ctx, effects);
+      const damaged = damagedFile(effects);
+      if (error instanceof VaultWriteError) logger.error(error.message);
       throw new OperationError(
         500,
         "operation_partial",
-        "Storage effects were applied, but the operation could not be fully reconciled; inspect the actual effects before retrying.",
+        damaged
+          ? damagedDetail(this.#vaultRelative(damaged) ?? damaged)
+          : "Storage effects were applied, but the operation could not be fully reconciled; inspect the actual effects before retrying.",
         {
           operationId,
           partial: {
             completedPaths,
+            ...(damaged ? { damaged: true } : {}),
             ...(failure
               ? {
                 failedPath:

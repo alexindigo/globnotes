@@ -11,7 +11,7 @@ export function classifyNoteSaveFailure(error, phase) {
   if (phase === "sending" && error?.clientScopeRetired === true) return "known-unsent";
   if (phase === "preparing") return error?.cancelled ? "cancelled-unsent" : "known-unsent";
   const code = error?.response?.data?.code;
-  if (["plugin_cancelled", "plugin_guard_failed", "operation_conflict", "credentials_refused", "operation_not_permitted", "setup_required", "mutation_authority_required"].includes(code)) return "known-no-write";
+  if (["plugin_cancelled", "plugin_guard_failed", "operation_conflict", "write_failed", "credentials_refused", "operation_not_permitted", "setup_required", "mutation_authority_required"].includes(code)) return "known-no-write";
   return "unknown";
 }
 

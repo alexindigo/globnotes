@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+import type { VaultWriteError } from "../hub/effects.ts";
+
 /** Structured operation failures. Pathfinder's HttpError serializes {detail}
  * only, so guarded outcomes cross as a real JSON Response instead. */
 
@@ -17,12 +19,20 @@ export type OperationErrorCode =
   | "plugin_guard_failed"
   | "operation_conflict"
   | "operation_partial"
+  | "write_failed"
   | "plugin_generation_revoked"
   | "plugin_permission_denied"
   | "base_required"
   | "conflict_stale"
   | "base_stale";
 // Host-only requester failures precede all filesystem effects.
+
+export interface PartialEffects {
+  completedPaths: string[];
+  failedPath?: string;
+  /** A failed write whose previous content could not be put back. */
+  damaged?: true;
+}
 
 export class OperationError extends Error {
   readonly status: number;
@@ -32,10 +42,7 @@ export class OperationError extends Error {
   readonly action?: string;
   readonly operationId?: string;
   /** Safe partial-effect metadata for operation_partial outcomes. */
-  readonly partial?: {
-    completedPaths: string[];
-    failedPath?: string;
-  };
+  readonly partial?: PartialEffects;
   /** base_stale: the version on disk now (null when the file is gone). */
   readonly currentVersion?: string | null;
 
@@ -47,11 +54,13 @@ export class OperationError extends Error {
       pluginId?: string;
       action?: string;
       operationId?: string;
-      partial?: { completedPaths: string[]; failedPath?: string };
+      partial?: PartialEffects;
       currentVersion?: string | null;
+      /** For the server log and host-side mapping; never sent to a client. */
+      cause?: unknown;
     } = {},
   ) {
-    super(detail);
+    super(detail, { cause: correlation.cause });
     this.name = "OperationError";
     this.status = status;
     this.code = code;
@@ -74,6 +83,20 @@ export function baseRequired(operationId?: string): OperationError {
     "base_required",
     "This write must state its base: the version (or, for a note, the text) it read. Nothing was written.",
     { operationId },
+  );
+}
+/** A write failed and the vault is as it was before. */
+export function writeFailed(
+  error: VaultWriteError,
+  operationId?: string,
+): OperationError {
+  return new OperationError(
+    error.full ? 507 : 500,
+    "write_failed",
+    error.full
+      ? "The server's disk is full. Nothing was changed."
+      : "The server could not write the file. Nothing was changed.",
+    { operationId, cause: error.cause },
   );
 }
 /** The writer's base no longer matches the file; nothing was written. */

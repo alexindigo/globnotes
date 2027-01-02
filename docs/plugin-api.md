@@ -1338,7 +1338,8 @@ for activity feedback, pending-work protection and the retained paused state.
 
 - Guarded operations are pre-commit conflict detection, **not** filesystem
   CAS or multi-file transactions; partial storage failures publish verified
-  completed facts plus `operation_partial`, never fabricated success.
+  completed facts plus `operation_partial`, never fabricated success. A storage
+  failure that changed nothing publishes no fact and uses `write_failed`.
 - A stale access-policy epoch rejects with 409 `operation_conflict` after
   current authorization succeeds — clients must not auto-retry.
 - Private means withheld from public/browser APIs and isolated by the

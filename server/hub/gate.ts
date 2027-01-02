@@ -231,8 +231,10 @@ export class HubGate {
       try {
         const info = Deno.lstatSync(displaced.file);
         if (!info.isFile) continue; // Changed kind meanwhile: not file bytes.
-        const size = info.size;
-        bytes = size > OFFER_BYTES ? null : Deno.readFileSync(displaced.file);
+        const size = displaced.bytes?.length ?? info.size;
+        bytes = size > OFFER_BYTES
+          ? null
+          : displaced.bytes ?? Deno.readFileSync(displaced.file);
         offers.push({
           operationId,
           kind: displaced.kind,

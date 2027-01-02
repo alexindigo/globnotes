@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { createHash } from "node:crypto";
 import * as path from "@std/path";
-import { isStagingName, pathKey, within } from "./paths.ts";
+import { isStagingFileName, isStagingName, pathKey, within } from "./paths.ts";
 import {
   hasReservedTrackedSegment,
   type ReservedRoots,
@@ -515,7 +515,11 @@ export class VaultFs {
     });
   }
 
-  #listDir(relative: string, namespace: VaultNamespace): VaultDirEntry[] {
+  #listDir(
+    relative: string,
+    namespace: VaultNamespace,
+    onStaging?: (absolute: string) => void,
+  ): VaultDirEntry[] {
     const { canonical, reserved } = this.root;
     let absolute = canonical;
     if (relative) {
@@ -548,15 +552,39 @@ export class VaultFs {
           absolute: path.join(absolute, entry.name),
           kind: entry.isSymlink ? "symlink" : entryKind(entry),
         }))
-        .filter((entry) =>
-          (namespace === "tracked" || entry.kind !== "symlink") &&
-          this.acceptsTrackedPath(entry.relative, namespace)
-        );
+        .filter((entry) => {
+          if (entry.kind === "file" && isStagingFileName(entry.name)) {
+            onStaging?.(entry.absolute);
+          }
+          return (namespace === "tracked" || entry.kind !== "symlink") &&
+            this.acceptsTrackedPath(entry.relative, namespace);
+        });
     } catch (cause) {
       throw new VaultStorageIoError("Could not list vault directory", {
         cause,
       });
     }
+  }
+
+  /** The staging files in this vault. They are not vault content: no other
+   * read reports them. Links and reserved folders are not entered. */
+  stagingFiles(): string[] {
+    const found: string[] = [];
+    const visit = (relative: string) => {
+      let entries: VaultDirEntry[];
+      try {
+        entries = this.#listDir(relative, "tracked", (file) => {
+          found.push(file);
+        });
+      } catch {
+        return; // A folder that can't be read is the scan's to report.
+      }
+      for (const { kind, relative } of entries) {
+        if (kind === "directory") visit(relative);
+      }
+    };
+    visit("");
+    return found;
   }
 
   walk(

@@ -6,6 +6,12 @@ import * as path from "@std/path";
 export const STAGING_PREFIX = ".globnotes-staging-";
 export const isStagingName = (name: string): boolean =>
   path.basename(name).startsWith(STAGING_PREFIX);
+/** Exactly a name the server gives a staging file. Only such a file may be
+ * removed as a leftover; the whole prefix is reserved. */
+export const isStagingFileName = (name: string): boolean =>
+  /^\.globnotes-staging-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(
+    name,
+  );
 
 export const pathKey = (value: string): string => value.normalize("NFC");
 export function anonymousPath(secret: string, value: string): string {

@@ -270,6 +270,15 @@ export function prepareVaultServices(config: GlobalConfig, options: {
       const activate = function activate() {
         if (phase === "active") return;
         if (phase !== "open") throw new Error("Vault stores are not open");
+        // Nothing reads or writes this vault yet.
+        const remaining = effects.discardLeftovers(fs.stagingFiles());
+        if (remaining.length) {
+          logger.warning(
+            `Could not remove ${remaining.length} leftover temporary files, such as '${
+              remaining[0]
+            }'`,
+          );
+        }
         policy.onFact((fact, viewer) =>
           plugins.runtime?.post(
             `on-${fact.action}` as never,
