@@ -13,6 +13,7 @@ import { defaultEditorMode, setDefaultEditorMode } from "./editorPreferences.js"
 import { basenameOf, encodeRewriteFiles, joinNotePath, newNoteTarget, notePath, pathBreadcrumbs } from "./notePath.js";
 import { displayTitle, followedBasename } from "./noteTitle.js";
 import { createIdentityNoteDraftStore, createNoteDraftStore } from "./noteDrafts.js";
+import { createDraftSchedule } from "./draftSchedule.js";
 import { readPathPrefix } from "./pathPrefix.js";
 import { createNotePreview } from "./notePreview.js";
 import { createNoteUrlSync } from "./noteUrlSync.js";
@@ -171,7 +172,8 @@ export function createNoteController({
   let applyingAcknowledgement = false, mounted = false, draftWriteFailed = false;
   let releaseChanges = null, externalRead, pendingVaultEntry = null, pendingVaultReset = false;
   let vaultRefreshPending = false;
-  let contentChangedTimeout = null, titleFollowTimer = null;
+  let titleFollowTimer = null;
+  const draftSchedule = createDraftSchedule(contentChangedHandler);
   let pendingNavTarget = null, admittedDeparture = null, pendingSessionDecision = null, pendingDecisionPromise = null;
   const resourceIdentity = computed(() => noteResourceIdentity(getContext().path, getContext().query));
   const captureSessionLifetime = () => {
@@ -296,7 +298,7 @@ export function createNoteController({
     if (applyingAcknowledgement || editorReadOnly.value) return;
     contentRevision.value++;
     saveOwner.observeBuffer();
-    refreshDirtyState(); startContentChangedTimeout(); schedulePreviewRefresh(); scheduleTitleFollow(); publishTitle();
+    refreshDirtyState(); draftSchedule.changed(); schedulePreviewRefresh(); scheduleTitleFollow(); publishTitle();
   }
   function schedulePreviewRefresh() {
     preview.schedule({ isActive: () => editorMode.value === "preview", getBuffer: () => editorInitialValue.value });
@@ -314,6 +316,7 @@ export function createNoteController({
     noteOwner.value = ownerScope();
     if (urlSync.consumeAcknowledgedResource(getContext().path, saveOwner.queueState()?.sessionId)) return;
     cancelDraftRecovery();
+    keepUnsavedText();
     newPath.value = undefined;
     clearEditTimers();
     saveOwner.reset();
@@ -638,15 +641,10 @@ export function createNoteController({
     if (!applyRename() || !await saveOwner.saveForNavigation()) return false;
     return true;
   }
-  function startContentChangedTimeout() { clearContentChangedTimeout(); contentChangedTimeout = setTimeout(contentChangedHandler, 1000); }
-  function clearContentChangedTimeout() {
-    if (contentChangedTimeout != null) clearTimeout(contentChangedTimeout);
-    contentChangedTimeout = null;
-  }
   // Every edit-session boundary retires the same owned delayed work. Preview
   // cancellation also fences an already-started render without blocking re-entry.
   function clearEditTimers() {
-    clearContentChangedTimeout();
+    draftSchedule.cancel();
     if (titleFollowTimer != null) clearTimeout(titleFollowTimer);
     titleFollowTimer = null;
     urlSync.clearCaretSyncTimer();
@@ -659,6 +657,15 @@ export function createNoteController({
       draftWriteFailed = false;
       saveOwner.persistDraft();
     } else { unsavedChanges.value = false; setUnload(false); (drafts.clearClean ?? clearDraft)(); }
+  }
+  /** The editor goes away: its unsaved text stays behind as a draft. Text the
+   * user discarded is no longer in the buffer, and a saved one has no need. */
+  function keepUnsavedText() {
+    if (!isDirty()) return;
+    const acknowledged = saveOwner.queueState()?.acknowledged;
+    // A new note nobody typed in has no saved text to differ from.
+    const untouched = acknowledged ? acknowledged.content : contentRevision.value ? undefined : "";
+    if (currentBuffer() !== untouched) saveOwner.persistDraft();
   }
   function clearDraft() { drafts.clear(); }
   function openConflictOriginal() {
@@ -780,6 +787,8 @@ export function createNoteController({
   }
   function captureEditorForRemount() { if (editMode.value && editorMode.value === "wysiwyg" && editor) editorInitialValue.value = currentBuffer(); }
   function dispose() {
+    // First of all: what follows retires the authority to write it.
+    keepUnsavedText();
     cancelDraftRecovery();
     lifetime.dispose();
     stopIdentity(); stopReload(); stopPreviewPath(); stopRecovery();
@@ -798,6 +807,8 @@ export function createNoteController({
   const stopIdentity = watch(sessionKey, () => {
     cancelDraftRecovery();
     lifetime.advanceProjection(); externalRead = null; clearEditTimers();
+    // The renewed session still owes the text typed just before it a draft.
+    if (isDirty()) draftSchedule.changed();
     saveOwner.revokeRenamePrompt();
     pendingVaultEntry = null; pendingVaultReset = false;
     if (ownerCurrent && !ownerCurrent() && !isDirty() && !queueState.value.unresolved && rebindReader()) editMode.value = false;

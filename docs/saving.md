@@ -168,6 +168,13 @@ freezes and shows a sticky **Reload** notice. Select **Reload** to continue as
 that account. The outgoing account keeps its draft and no pending save is sent
 as the new account.
 
+Unsaved text is written to a draft after a pause in typing of one second, and
+while typing goes on without one, no later than five seconds after the first
+change that is not in the draft yet. An editor that goes away with unsaved text
+writes it at once. Discard, or a save with nothing newer, leaves no draft. Each
+draft is stored together with its base for merging. While the browser has no live
+session that may edit the note, typing waits for one before it reaches the draft.
+
 Note drafts are kept in this browser by account, vault and note. Globnotes offers
 the newest surviving draft across remembered and tab-only storage. Saving or
 discarding a draft retires older copies of that draft, not newer work. Closing
@@ -194,6 +201,8 @@ attempt. If newer work remains, choose Save, Discard or Cancel.
 
 **Exit edit** is separate from Save. **Save & close** and the Save Changes dialog's
 Save save the text, await settlement and then exit edit or commit navigation.
+If the page you leave for can't be opened after a Discard, the editor stays open
+with the saved text ([vaults](vaults.md#when-a-page-cant-be-opened)).
 Before navigation, logout or exit, pending title/folder input is applied as a
 rename; an invalid name blocks with its validation error. Discard restores only
 text to the acknowledged content; an already-applied rename remains applied.
