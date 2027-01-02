@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { reactive, ref } from "vue";
+import { permissionScopeKey } from "./pluginScopes.js";
 
 const copy = value => JSON.parse(JSON.stringify(value));
-export const permissionScopeKey = scope => scope.type === "all" ? "all" : `host:${scope.authority}`;
 export const permissionAttentionId=(pluginId,requestId)=>`plugin-access:${JSON.stringify([pluginId,requestId])}`;
 export const hasServerContribution = plugin => !!(plugin?.rendering || plugin?.runtime?.server || plugin?.endpoints || plugin?.driver);
 export function permissionControls(view) {

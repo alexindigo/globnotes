@@ -8,7 +8,8 @@ import {
 } from "./api.js";
 import { createCoreSettingsAdapters } from "./coreSettingsAdapters.js";
 import { createPluginInventoryController } from "./pluginInventoryController.js";
-import { createPluginPermissionController, permissionScopeKey, permissionAttentionId } from "./pluginPermissionController.js";
+import { createPluginPermissionController, permissionAttentionId } from "./pluginPermissionController.js";
+import { permissionScopeKey } from "./pluginScopes.js";
 import {
   pluginCatalog, refreshPluginRuntimeCatalog, capturePluginCatalogOwnership,
   acknowledgePluginPolicy,
