@@ -23,8 +23,8 @@ function steps(session) {
   return sent;
 }
 const state = async (admin, vault, id) => { const { enabled, source } = await admin.find(vault, id); return [enabled, source.version, source.code]; };
-/** The requests since `from`, by repository. */
-const contacted = (git, from) => [...new Set(git.requests.slice(from).map(request => /\/(\w+)\.git/.exec(request)[1]))];
+/** The sources contacted since `from`, by name: they are read at the same time, in no order. */
+const contacted = (git, from) => [...new Set(git.requests.slice(from).map(request => /\/(\w+)\.git/.exec(request)[1]))].sort();
 
 // --- Install, turn on, and what other pages and vaults see -------------------
 
@@ -33,7 +33,7 @@ export async function install(f) {
   await f.push([book(), journal, DRAW_NEW, kanban]); await secondAdmin(f);
   const session = await browser(f, alex), before = git.requests.length;
   await tabTo(session, browseButton, { from: toggle(CARDS), back: true }); await press(session, "Enter"); await listed(session);
-  assertEquals([await session.evaluate("document.activeElement.textContent"), contacted(git, before)], ["Browse plugins", ["official", "homelab"]]);
+  assertEquals([await session.evaluate("document.activeElement.textContent"), contacted(git, before)], ["Browse plugins", ["homelab", "official"]]);
   const official = ["Official", "", "", ["Book highlights", "", "Install"], ["Daily journal", "Installed", ""], ["Excalidraw drawings", "This vault uses 1.2.0.", "Review update"],
     ["Kanban boards", "Needs globnotes 99.0.0 or later. This server runs 3.1.3.", ""]];
   assertEquals(await sections(session), [official, ["Homelab", "", "", ["Recipe cards", "Installed", ""], ["Household recipe collection", "", "Install"]]]);
