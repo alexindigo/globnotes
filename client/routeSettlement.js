@@ -106,15 +106,13 @@ export function createRouteSettlement(history, departure) {
     router = owner;
     const push = router.push.bind(router), replace = router.replace.bind(router);
     internal.set(router, (path, add, bindOrigin) => {
+      // A new entry is a newer navigation.
+      if (add) replaceChecking();
       const entry = transition;
       if (entry?.kind !== "pop") return (add ? push : replace)(path);
       // Do not insert a caret entry during a departure; it would invalidate
       // the witnessed forward/back delta. Save acknowledgements replace.
-      if (add) {
-        if (!entry.checking) return;
-        clearTransition();
-        return push(path);
-      }
+      if (add) return;
       if (!bindOrigin) return confirmed(entry, entry.origin) ? replace(path) : undefined;
       const atOrigin = () => confirmed(entry, entry.origin) && entry.phase !== "restore";
       async function publishAtOrigin() {

@@ -425,6 +425,12 @@ it("a vault chosen before Settings was closed is not opened when its check ends"
   f.visible.value = false; held.resolve(true);
   expect([await choosing, f.onSelectVault.mock.calls]).toEqual([false, []]);
 });
+it("nor if Settings was opened again meanwhile", async () => {
+  const held = Promise.withResolvers(), f = await settings({ vaultOpens: () => held.promise });
+  f.config.vaultId = "alpha"; const choosing = f.session.requestSelectVault({ id: "beta" });
+  f.visible.value = false; await nextTick(); f.visible.value = true; held.resolve(true);
+  expect([await choosing, f.visible.value, f.shown(), f.onSelectVault.mock.calls]).toEqual([false, true, null, []]);
+});
 
 it("a page starts loading in the turn that shows it, before it can render", async () => {
   const activate = vi.fn(), started = [];

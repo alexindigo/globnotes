@@ -420,16 +420,19 @@ export function createSettingsSession({
       return await closeSettings("creating a vault", { current: () => current() && isVisible() && canCreateVault(), then: onCreateVault });
     } finally { openingVaultCreation = false; }
   }
-  let selectingVault = false;
+  // A choice belongs to the Settings it was made in, not to a later opening.
+  let selectingVault = false, opening = {};
+  const stopOpening = watch(isVisible, visible => { if (!visible) opening = {}; }, { flush: "sync" });
   async function requestSelectVault(vault) {
     const currentVaultId = config()?.vaultId;
     if (selectingVault || !isVisible() || vault.id === currentVaultId) return false;
     const credential = identityControllers?.captureCredential?.() ?? (() => true);
     const current = () => credential() && config()?.vaultId === currentVaultId && isVisible();
     const targetPage = isPluginSettingsPage(currentPage.value) ? "core:plugins" : currentPageId.value;
+    const chosenIn = opening;
     selectingVault = true;
     try {
-      if (!await vaultOpens(vault)) return false;
+      if (!await vaultOpens(vault) || chosenIn !== opening) return false;
       return await closeSettings("switching vaults", { current, then: () => onSelectVault(vault, targetPage) });
     } finally { selectingVault = false; }
   }
@@ -570,7 +573,7 @@ export function createSettingsSession({
   function dispose() {
     departures.stay(); decideDeparture("cancel"); resolveRisk(false); closePathChoice(); disposeParticipant();
     syncs.dispose(); inventories.dispose(); sources.dispose(); const pagesClosing = pageState.dispose(); core.dispose(); if (ownsPermissions) permissions.dispose();
-    stopPages(); stopSync(); stopSources(); stopCatalog(); stopPathSession();
+    stopPages(); stopSync(); stopSources(); stopOpening(); stopCatalog(); stopPathSession();
     return Promise.all([pathOwner.dispose(), pagesClosing]);
   }
   return {

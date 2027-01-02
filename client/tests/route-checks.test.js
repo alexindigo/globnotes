@@ -263,6 +263,14 @@ it("a changed editor mode replaces a Back whose check hangs", async () => {
   first.answer(); await new Promise(resolve => setTimeout(resolve));
   expect([f.router.currentRoute.value.fullPath, f.where()[2], work.questions.length]).toEqual(["/b/Three#edit", 3, 0]);
 });
+it("a changed editor mode replaces a link whose check hangs", async () => {
+  const f = await fixture(), work = unsaved(f), first = hang(f), going = f.router.push("/a/One");
+  await first.entered();
+  await publishNoteRoute(f.router, "/b/Three#edit", true);
+  first.fail();
+  expect(await going).toMatchObject({ departureCancelled: true });
+  expect([f.router.currentRoute.value.fullPath, work.questions.length, f.checkFailed.mock.calls]).toEqual(["/b/Three#edit", 0, []]);
+});
 it("a caret move while the check hangs keeps the navigation and its question", async () => {
   const f = await fixture(), work = unsaved(f), first = hang(f);
   const going = f.router.push("/a/One"); await first.entered();
