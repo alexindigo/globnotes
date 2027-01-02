@@ -1256,6 +1256,17 @@ describe("note workflow ownership", () => {
     expect(f.port.setMarkdown).toHaveBeenCalledWith("Seed"); expect(f.controller.state.editMode).toBe(false);
     expect(f.adapters.publish).toHaveBeenCalledWith(TOPICS.NOTE_EDIT_END, { path: "folder/P" });
   });
+  it("a discard on the way to another page closes the editor only when that page opens", async () => {
+    const f = fixture(); await f.controller.mount(); f.enter(); f.input("Work");
+    expect(f.participant().discard({ departing: true })).toBe(true);
+    // The other page may still be refused; the address says the editor is open.
+    expect([f.controller.state.editMode, f.controller.currentBuffer(), f.controller.isDirty()]).toEqual([true, "Seed", false]);
+    const target = f.to();
+    expect(await f.controller.gateNavigation(target)).toBe(true);
+    expect(f.controller.state.editMode).toBe(true);
+    f.commitRoute(target);
+    expect(f.controller.state.editMode).toBe(false);
+  });
   it("delete rechecks work that appeared after confirmation opened", async () => {
     const f = fixture(); await f.controller.mount(); f.enter(); await f.controller.deleteHandler();
     expect(f.controller.state.isDeleteModalVisible).toBe(true); f.input("New work");

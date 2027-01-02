@@ -136,7 +136,7 @@ const routes = [
  * home/picker slot using the accepted logical route in route.meta. */
 export function createClientRouter({ prefix = pathPrefix, history = createWebHistory(prefix + "/"),
   session = () => null, vaults = () => null, publishFact = (...args) => publish(...args), setTitle = () => setDocTitleBase(),
-  routeTable = routes } = {}) {
+  checkFailed = () => {}, routeTable = routes } = {}) {
   const visited = new Map();
   const departure = createRouteSettlement(history, (to, from, position) => {
     const owner = vaults();
@@ -168,15 +168,22 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
       if (identity?.state.reloadRequired || identity && !identity.state.ready && !await identity.load()) return false;
       const href = prefix + to.fullPath;
       const options = { departureSettled: true };
+      // A page that can't be checked is refused and the open one stays. Only
+      // the navigation the user still waits for is worth a message.
+      const refuse = error => { if (preparingRoute === to) checkFailed(error); return false; };
       let admitted = await owner.prepare(href, options);
       if (vaults() !== owner) return false;
+      if (admitted?.checkFailed) return refuse(admitted.error);
       if (!admitted || admitted.authenticationRefused) {
         if (!identity || (admitted ? !admitted.current() : owner.locate(href).kind !== "unavailable")) return false;
         const credential = identity.captureCredential();
-        const status = await identity.routeStatus({ instanceOnly: true });
+        let status;
+        try { status = await identity.routeStatus({ instanceOnly: true }); }
+        catch (error) { return refuse(error); }
         if (!status?.current() || vaults() !== owner || session() !== identity) return false;
         admitted = credential() ? null : await owner.prepare(href, options);
         if (!status.current() || vaults() !== owner || session() !== identity) return false;
+        if (admitted?.checkFailed) return refuse(admitted.error);
         if (!admitted || admitted.authenticationRefused) return identityGuard(to, from, status);
       }
       const route = admitted.route;
@@ -202,9 +209,11 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
           const credential = identity?.captureCredential();
           const candidate = await owner.prepare(prefix + redirect.path, options);
           if (preparingRoute !== to || vaults() !== owner || session() !== identity || credential && !credential()) return false;
+          if (candidate?.checkFailed) return refuse(candidate.error);
           if (candidate?.target?.id === rememberedId && candidate.current()) return redirect;
           // Preparing the candidate retired the original picker admission.
           admitted = await owner.prepare(href, options);
+          if (admitted?.checkFailed) return refuse(admitted.error);
           if (vaults() !== owner || admitted?.route?.kind !== "picker" || !admitted.current()) return false;
           const fallback = await checkIdentity();
           if (fallback !== true) return fallback;
@@ -243,12 +252,14 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
   return router;
 }
 
-let routeSession, routeVaults;
-const router = createClientRouter({ session: () => routeSession, vaults: () => routeVaults });
-export function bindIdentityRouteSession(session, vaults) {
+let routeSession, routeVaults, routeCheckFailed;
+const router = createClientRouter({ session: () => routeSession, vaults: () => routeVaults,
+  checkFailed: error => routeCheckFailed?.(error) });
+export function bindIdentityRouteSession(session, vaults, checkFailed) {
   routeSession = session;
   routeVaults = vaults;
-  return () => { if (routeSession === session) { routeSession = null; routeVaults = null; } };
+  routeCheckFailed = checkFailed;
+  return () => { if (routeSession === session) routeSession = routeVaults = routeCheckFailed = null; };
 }
 
 export default router;
