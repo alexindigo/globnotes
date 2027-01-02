@@ -137,6 +137,28 @@ describe("ServerViewer render lifetime", () => {
     expect(errors).toHaveBeenCalledOnce();
   });
 
+  it("keeps saying it tries again until the note is there", async () => {
+    vi.useFakeTimers();
+    try {
+      const lost = { code: "ERR_NETWORK" }, second = deferred();
+      getRenderedHtml.mockRejectedValueOnce(lost).mockReturnValueOnce(second.promise).mockResolvedValue("<p>Current note</p>");
+      const wrapper = mount(ServerViewer, { props: { title: "Current" } });
+      await flushPromises();
+      const message = wrapper.find("p.render-error").element;
+      const view = () => [wrapper.find("p.render-error").element === message, message.getAttribute("role"), wrapper.text(), wrapper.attributes("aria-busy")];
+      const text = "This note can't be shown right now. Trying again...";
+      expect(view()).toEqual([true, "status", text, "false"]);
+      expect(wrapper.classes()).toContain("toastui-editor-contents");
+      await vi.advanceTimersByTimeAsync(500);
+      expect(view()).toEqual([true, "status", text, "true"]);
+      second.reject(lost); await flushPromises();
+      expect(view()).toEqual([true, "status", text, "false"]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect([wrapper.text(), wrapper.find(".render-error").exists()]).toEqual(["Current note", false]);
+      expect(errors).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("releases the viewer's event subscriptions on unmount", () => {
     const wrapper = mount(ServerViewer, { props: { title: "Current" } });
     const unsubscribers = subscribe.mock.results.map((result) => result.value);

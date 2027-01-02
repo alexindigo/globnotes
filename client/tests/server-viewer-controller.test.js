@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../api.js", () => ({ getPlugins: vi.fn(), getRenderedHtml: vi.fn() }));
 vi.mock("../pluginSettings.js", () => ({ disabledPluginIds: vi.fn(), viewLineNumbers: { value: false } }));
@@ -11,6 +11,7 @@ import { getPlugins, getRenderedHtml } from "../api.js";
 import { subscribe } from "../bus/index.js";
 import { disabledPluginIds, viewLineNumbers } from "../pluginSettings.js";
 import { createServerViewer } from "../serverViewer.js";
+import { createConnectionLifetime, HIDDEN_GRACE_MS } from "../connectionLifetime.js";
 
 function deferred() {
   let resolve, reject;
@@ -275,5 +276,146 @@ describe("saved-note render owner", () => {
     expect(viewer.rendered).toHaveBeenCalledTimes(4);
     viewer.dispose();
     for (const { value: unsubscribe } of subscribe.mock.results) expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+});
+
+describe("a render whose reply was lost", () => {
+  const lost = { code: "ERR_NETWORK" }, refused = { response: { status: 404 } };
+  const viewers = [];
+  /** A surface that records every call in order, with its tries in `render`. */
+  function recorded(render, overrides = {}) {
+    const calls = [], context = { title: "Current", root: {} };
+    const note = name => (...args) => { calls.push([name, ...args]); };
+    const viewer = createServerViewer({ getContext: () => context, render, setHtml: note("html"), rendered: () => { calls.push(["rendered"]); },
+      failed: note("failed"), retrying: note("retrying"), busy: note("busy"), reportError: note("report"), ...overrides });
+    viewers.push(viewer);
+    return { ...viewer, calls, context };
+  }
+  beforeEach(() => {
+    vi.useFakeTimers(); vi.clearAllMocks();
+    getPlugins.mockReset().mockResolvedValue([]);
+    disabledPluginIds.mockReset().mockReturnValue([]);
+    getRenderedHtml.mockReset().mockResolvedValue("<p>Current</p>");
+  });
+  afterEach(() => { viewers.splice(0).forEach(viewer => viewer.dispose()); vi.useRealTimers(); });
+
+  it("shows the note after the next try, with one message and one report for the series", async () => {
+    const render = vi.fn().mockRejectedValueOnce(lost).mockRejectedValueOnce({ response: { status: 503 } }).mockResolvedValue("<p>Note</p>");
+    const viewer = recorded(render);
+    await viewer.renderNote();
+    const first = [["busy", true], ["report", "Note render failed", lost], ["retrying"], ["busy", false]];
+    expect(viewer.calls).toEqual(first);
+    await vi.advanceTimersByTimeAsync(500);
+    // The second try says nothing to the surface, so the message can't flash.
+    expect(viewer.calls).toEqual([...first, ["busy", true], ["busy", false]]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(viewer.calls).toEqual([...first, ["busy", true], ["busy", false], ["busy", true], ["html", "<p>Note</p>"], ["rendered"], ["busy", false]]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(render).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads the plugin list again when that was the lost reply", async () => {
+    getPlugins.mockRejectedValueOnce(lost).mockResolvedValue([{ id: "off" }]);
+    disabledPluginIds.mockReturnValue(["off"]);
+    const viewer = recorded(undefined);
+    await viewer.renderNote();
+    expect(getRenderedHtml).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(getPlugins).toHaveBeenCalledTimes(2);
+    expect(getRenderedHtml).toHaveBeenCalledExactlyOnceWith("Current", ["off"], false);
+    expect(viewer.calls.filter(([name]) => name === "html")).toEqual([["html", "<p>Current</p>"]]);
+  });
+
+  it("is final for a refusal, for our own error and for HTML that can't be inserted", async () => {
+    const own = TypeError("ours"), insertion = Error("insertion");
+    for (const [render, error, overrides] of [
+      [vi.fn().mockRejectedValue(refused), refused],
+      [vi.fn().mockRejectedValue(own), own],
+      [vi.fn().mockResolvedValue("x"), insertion, { setHtml() { throw insertion; } }],
+    ]) {
+      const viewer = recorded(render, overrides);
+      await viewer.renderNote();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(render).toHaveBeenCalledOnce();
+      expect(viewer.calls).toEqual([["busy", true], ["report", "Note render failed", error], ["failed", error], ["busy", false]]);
+    }
+  });
+
+  it("turns final when a later try is refused, without a second report", async () => {
+    const render = vi.fn().mockRejectedValueOnce(lost).mockRejectedValue(refused);
+    const viewer = recorded(render);
+    await viewer.renderNote();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(render).toHaveBeenCalledTimes(2);
+    expect(viewer.calls.filter(([name]) => name !== "busy")).toEqual([["report", "Note render failed", lost], ["retrying"], ["failed", refused]]);
+  });
+
+  it("another title ends the series and starts the delays over", async () => {
+    const render = vi.fn().mockRejectedValue(lost);
+    const viewer = recorded(render);
+    await viewer.renderNote();
+    await vi.advanceTimersByTimeAsync(500 + 1000);
+    viewer.context.title = "Other";
+    await viewer.renderNote();
+    render.mockClear();
+    await vi.advanceTimersByTimeAsync(499); expect(render).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1); expect(render.mock.calls.map(([title]) => title)).toEqual(["Other"]);
+  });
+
+  it.each(["title", "root"])("a try that is due for another %s asks nothing", async key => {
+    const render = vi.fn().mockRejectedValue(lost);
+    const viewer = recorded(render);
+    await viewer.renderNote();
+    viewer.context[key] = key === "title" ? "Other" : {};
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(render).toHaveBeenCalledOnce();
+  });
+
+  it.each(["success", "failure"])("a newer render replaces a held try, whose late %s changes nothing", async outcome => {
+    const held = deferred(), render = vi.fn().mockRejectedValueOnce(lost).mockReturnValueOnce(held.promise).mockResolvedValue("<p>New</p>");
+    const viewer = recorded(render);
+    await viewer.renderNote();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(render).toHaveBeenCalledTimes(2);
+    const [, themeChanged] = subscribe.mock.calls.at(-1);
+    await themeChanged();
+    const settled = viewer.calls.slice();
+    expect(settled.slice(-4)).toEqual([["busy", true], ["html", "<p>New</p>"], ["rendered"], ["busy", false]]);
+    if (outcome === "success") held.resolve("<p>Old</p>"); else held.reject(lost);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(viewer.calls).toEqual(settled);
+    expect(render).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["waiting", "held"])("dispose ends a %s series", async state => {
+    const held = deferred(), render = vi.fn().mockRejectedValueOnce(lost).mockReturnValueOnce(held.promise);
+    const viewer = recorded(render);
+    await viewer.renderNote();
+    if (state === "held") await vi.advanceTimersByTimeAsync(500);
+    viewer.dispose();
+    const ended = viewer.calls.slice(), asked = render.mock.calls.length;
+    held.resolve("<p>Old</p>");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect([viewer.calls, render.mock.calls.length, vi.getTimerCount()]).toEqual([ended, asked, 0]);
+  });
+
+  it("a hidden page sends no tries; shown again, it goes on", async () => {
+    const lifetime = createConnectionLifetime(), render = vi.fn().mockRejectedValueOnce(lost).mockResolvedValue("<p>Note</p>");
+    const viewer = recorded(render, { lifetime });
+    lifetime.setVisible(false); await vi.advanceTimersByTimeAsync(HIDDEN_GRACE_MS);
+    await viewer.renderNote();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(render).toHaveBeenCalledOnce();
+    lifetime.setVisible(true); await vi.advanceTimersByTimeAsync(500);
+    expect(viewer.calls.filter(([name]) => name === "html")).toEqual([["html", "<p>Note</p>"]]);
+  });
+
+  it("reports an enhancement that fails after a later try, without another try", async () => {
+    const error = Error("enhancement"), render = vi.fn().mockRejectedValueOnce(lost).mockResolvedValue("<p>Note</p>");
+    const viewer = recorded(render, { rendered() { throw error; } });
+    await viewer.renderNote();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(render).toHaveBeenCalledTimes(2);
+    expect(viewer.calls.at(-1)).toEqual(["report", "Note render failed", error]);
   });
 });

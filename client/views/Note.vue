@@ -327,6 +327,7 @@ watch(() => controller.state.loadStatus, status => {
   const indicator = loadingIndicator.value;
   if (status === "loading") indicator?.setLoading();
   else if (status === "loaded") indicator?.setLoaded();
+  else if (status === "retrying") indicator?.setFailed("This note can't be loaded right now. Trying again...");
   else indicator?.setFailed();
 });
 watch(() => controller.state.resourceIdentity, controller.init);

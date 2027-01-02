@@ -5,7 +5,7 @@ import { subscribe, TOPICS } from "./bus/index.js";
 import { acquireVaultChanges } from "./vaultChanges.js";
 import { readerRuntimeEligibility, identitySessionKey } from "./appSessionPolicy.js";
 import { conflictTarget } from "./conflictNavigation.js";
-import { createConflictReadRetry } from "./conflictReadRetry.js";
+import { createReadRetry } from "./readRetry.js";
 
 export const CONFLICT_INBOX = Symbol("conflict-inbox");
 
@@ -16,7 +16,7 @@ export function createConflictInbox({ read = getConflicts, subscribe: on = subsc
     revision: null, loading: false, stale: false, error: "", result: "" });
   let owners = 0, identity = null, disposed = false, flight = null, dirty = false;
   let releases = [], stopContext = null;
-  const retry = createConflictReadRetry(refresh, { lifetime });
+  const retry = createReadRetry(refresh, { lifetime, repeatUnknown: true });
   const live = () => !disposed && owners > 0 && data.available;
   function retire() {
     retry.reset();
