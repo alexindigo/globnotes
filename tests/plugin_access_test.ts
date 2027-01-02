@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 /** Which access a new version of a plugin has that the present one has not. */
 import { assertEquals } from "@std/assert";
-import { type Access, moreAccess } from "../server/plugins/access.ts";
+import {
+  type Access,
+  approvalsWith,
+  moreAccess,
+} from "../server/plugins/access.ts";
 import {
   type PluginManifest,
   readManifest,
 } from "../server/plugins/manifest.ts";
+import type { Scope } from "../server/plugins/network_contracts.ts";
 import { reviewManifest } from "../server/plugins/sources/review.ts";
 import { driverDeclaration } from "./helpers/driver_fixture.ts";
 
@@ -301,5 +306,58 @@ Deno.test("plugin review: shows a style sheet, and the events a plugin hears of 
       false,
       ["on-save", "on-sync"],
     ]);
+  }
+});
+
+Deno.test("plugin access: an Admin's ticks change only the addresses in the manifest, and an unticked one is blocked", () => {
+  const manifest = read(
+    caps({ network: ["one.test:443", "two.test"], imports: ["two.test"] }),
+  );
+  const list = (...names: string[]) => names.map(host);
+  const all = { type: "all" as const };
+  for (
+    const { now, allow, expected } of [
+      {
+        // One address of two, with both kinds.
+        now: [false, list(), list()],
+        allow: [list("two.test"), list("two.test")],
+        expected: [true, list("two.test"), list("two.test")],
+      },
+      {
+        // Asked for while running: kept.
+        now: [true, list("one.test:443", "other.test"), list("more.test")],
+        allow: [list("two.test"), list()],
+        expected: [true, list("other.test", "two.test"), list("more.test")],
+      },
+      {
+        // Every port would include the one that was not ticked.
+        now: [true, list("one.test"), list()],
+        allow: [list("two.test"), list()],
+        expected: [true, list("two.test"), list()],
+      },
+      {
+        now: [true, [all], list()],
+        allow: [list("one.test:443", "two.test"), list()],
+        expected: [true, [all, ...list("one.test:443", "two.test")], list()],
+      },
+      {
+        // Nothing ticked leaves the master switch alone.
+        now: [false, list("other.test"), list()],
+        allow: [list(), list()],
+        expected: [false, list("other.test"), list()],
+      },
+    ] as {
+      now: [boolean, Scope[], Scope[]];
+      allow: [Scope[], Scope[]];
+      expected: [boolean, Scope[], Scope[]];
+    }[]
+  ) {
+    const [allowNetwork, network, imports] = now;
+    const next = approvalsWith(
+      { allowNetwork, network, imports },
+      { network: allow[0], imports: allow[1] },
+      manifest,
+    );
+    assertEquals([next.allowNetwork, next.network, next.imports], expected);
   }
 });

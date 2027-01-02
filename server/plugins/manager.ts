@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-import type { PluginInvalidationDomain } from "./lifecycle.ts";
+import { AsyncLock, type PluginInvalidationDomain } from "./lifecycle.ts";
 
 /** One catalog of optional contributions. Rendering is a lazy compatibility adapter. */
 import * as path from "@std/path";
@@ -61,6 +61,7 @@ import {
   type NetworkPolicy,
   PluginNetworkRequests,
   type SettingsOwnerRecovery,
+  staticRequests,
 } from "./network_requests.ts";
 import {
   equalSource,
@@ -72,7 +73,17 @@ import {
 } from "./network_contracts.ts";
 import { permissionFingerprint } from "./network_permissions.ts";
 import { PluginSettingsEnvironment } from "./settings_environment.ts";
+import { AdmissionRefusal } from "../auth/admission_refusal.ts";
 import type { ViewerAuthority } from "../auth/authority.ts";
+import {
+  type Approvals,
+  approvalsWith,
+  isNone,
+  noConnections,
+  sameApprovals,
+  uncovered,
+} from "./access.ts";
+import { OperationError } from "./errors.ts";
 import {
   StartFailure,
   startFailure,
@@ -141,6 +152,46 @@ export interface PluginManagerOptions {
   /** Test clock for Worker liveness, start limits and retry delays. */
   scheduler?: MonotonicScheduler;
 }
+const APPROVAL_ATTEMPTS = 5;
+export interface AcceptRequest {
+  /** The policy as the Admin saw it. */
+  readonly policy: { revision: number; signature: string };
+  /** The addresses in the manifest that the Admin allows. */
+  readonly allow: PermissionDeclaration;
+  /** The approvals as the Admin saw them. */
+  readonly shown: Approvals;
+}
+export interface AcceptOutcome {
+  /** The vault's policy was written. Without it, a failure changed nothing. */
+  readonly changed: boolean;
+  /** What the plugin may connect to now. */
+  readonly allowed: PermissionDeclaration;
+  /** What it could connect to before, and can't any more. */
+  readonly dropped: PermissionDeclaration;
+  /** The approvals now, for the next request. */
+  readonly shown: Approvals;
+  /** Why the approvals are not what the Admin asked for. */
+  readonly failure?: { readonly code: string; readonly detail: string };
+}
+export type AcceptWithConnections = (
+  id: string,
+  fingerprint: string,
+  request: AcceptRequest,
+  /** The Admin's rights, checked at each write. */
+  guard: () => void,
+) => Promise<AcceptOutcome>;
+function acceptFailure(error: unknown): AcceptOutcome["failure"] {
+  if (error instanceof PluginContractError) {
+    return { code: error.code, detail: error.message };
+  }
+  if (error instanceof OperationError || error instanceof AdmissionRefusal) {
+    return { code: error.code, detail: String(error.detail) };
+  }
+  return {
+    code: "permission_update_failed",
+    detail: "The plugin's connections could not be saved.",
+  };
+}
 export class PluginManager {
   readonly hosts = new Map<string, PluginHost>();
   readonly policy: PluginPolicyStore;
@@ -161,6 +212,8 @@ export class PluginManager {
   private closed = false;
   private readonly options: PluginManagerOptions;
   private startPromise: Promise<void> | null = null;
+  /** One version change at a time, from storing to approving. */
+  private readonly versionTurns = new AsyncLock();
   private serviceRuntime: PluginRuntime | null = null;
   private driverOwners: DriverOwners | null = null;
   private syncBoundary: Promise<void> = Promise.resolve();
@@ -394,6 +447,149 @@ export class PluginManager {
     });
     await this.reconcileSources();
     return result;
+  }
+  /** Runs one version change of this vault, after any earlier one. Only here can
+   * a version be accepted together with its connections, so nothing gets between
+   * an Admin's storing, accepting and approving. Not for a download: it would
+   * hold up the others. Never inside the commit gate. */
+  changeVersion<T>(
+    change: (accept: AcceptWithConnections) => Promise<T>,
+  ): Promise<T> {
+    return this.versionTurns.run(() => {
+      if (!this.admitted()) throw new Error("Plugin manager is not active");
+      return change((...args) => this.acceptWithConnections(...args));
+    });
+  }
+  private async approvals(id: string) {
+    const view = await this.network.view(id);
+    const now: Approvals = {
+      allowNetwork: view.allowNetwork,
+      network: view.approvedNetwork,
+      imports: view.approvedImports,
+    };
+    const allowed: PermissionDeclaration = {
+      network: view.effectiveNetwork,
+      imports: view.effectiveImports,
+    };
+    return { view, now, allowed };
+  }
+  private async acceptWithConnections(
+    id: string,
+    fingerprint: string,
+    { policy, allow, shown }: AcceptRequest,
+    guard: () => void,
+  ): Promise<AcceptOutcome> {
+    this.acceptable(id, fingerprint);
+    const { manifest } = this.options.versions.get(id, fingerprint)!;
+    if (!isNone(uncovered(allow, staticRequests(manifest)))) {
+      throw new PluginContractError(
+        422,
+        "permission_not_requested",
+        "This version of the plugin does not ask for an address in the request.",
+      );
+    }
+    const present = this.installed.plugin(id);
+    const before = present?.manifest
+      ? (await this.approvals(id)).allowed
+      : noConnections();
+    const selection = this.policy.selection();
+    const newCode = acceptedVersion(selection, id)?.fingerprint !== fingerprint;
+    const changed = newCode || !present?.enabled;
+    if (changed) await this.accept(id, fingerprint, policy, guard);
+    else this.policy.assertUnchanged(policy);
+    let failure: AcceptOutcome["failure"];
+    let after: Pick<
+      Awaited<ReturnType<PluginManager["approvals"]>>,
+      "now" | "allowed"
+    > = {
+      now: { allowNetwork: false, ...noConnections() },
+      allowed: noConnections(),
+    };
+    try {
+      failure = await this.approve(
+        id,
+        fingerprint,
+        { allow, shown, newCode, manifest: manifest! },
+        guard,
+      );
+    } catch (error) {
+      // Nothing was written, so this is an ordinary refusal.
+      if (!changed) throw error;
+      failure = acceptFailure(error);
+      logger.warning(
+        `Plugin '${id}' was turned on in vault '${this.vaultName}', but its connections were not approved: ${error}`,
+      );
+    }
+    try {
+      after = await this.approvals(id);
+    } catch (error) {
+      // Approvals that cannot be read allow nothing.
+      if (!changed) throw error;
+      failure ??= acceptFailure(error);
+    }
+    return {
+      changed,
+      allowed: after.allowed,
+      dropped: uncovered(before, after.allowed),
+      shown: after.now,
+      ...failure ? { failure } : {},
+    };
+  }
+  /** Sets the vault's approvals for exactly this code. Returns why it did not.
+   * A plugin that says what it needs while it starts changes the file, but no
+   * approval: look again. Any other difference is another Admin's decision. */
+  private async approve(
+    id: string,
+    fingerprint: string,
+    { allow, shown, newCode, manifest }: {
+      allow: PermissionDeclaration;
+      shown: Approvals;
+      newCode: boolean;
+      manifest: PluginManifest;
+    },
+    guard: () => void,
+  ): Promise<AcceptOutcome["failure"]> {
+    const expected = newCode ? { ...shown, ...noConnections() } : shown;
+    for (let attempt = 1;; attempt++) {
+      const { view, now } = await this.approvals(id);
+      if (view.source.codeFingerprint !== fingerprint) {
+        return {
+          code: "plugin_version_changed",
+          detail: "This vault runs another version of the plugin now.",
+        };
+      }
+      if (!sameApprovals(now, expected)) {
+        return {
+          code: "plugin_connections_changed",
+          detail: "The plugin's connections were changed meanwhile.",
+        };
+      }
+      const next = approvalsWith(now, allow, manifest);
+      if (sameApprovals(now, next)) return undefined;
+      try {
+        await this.network.controls(
+          id,
+          {
+            revision: view.revision,
+            signature: view.signature,
+            requestSourceKey: view.requestSourceKey,
+            requestSourceRevision: view.requestSourceRevision,
+            allowNetwork: next.allowNetwork,
+            approvedNetwork: next.network,
+            approvedImports: next.imports,
+          },
+          undefined,
+          guard,
+        );
+        return undefined;
+      } catch (error) {
+        if (
+          attempt === APPROVAL_ATTEMPTS ||
+          !(error instanceof PluginContractError) ||
+          error.code !== "permission_revision_conflict"
+        ) throw error;
+      }
+    }
   }
   /** The stored version an Admin can turn on or update to. A source that is no
    * longer usable brings nothing new to a vault. */
@@ -1402,6 +1598,7 @@ export class PluginManager {
     this.stop();
     const work = [
       this.syncBoundary,
+      this.versionTurns.settle(),
       this.sourceReconciliation,
       ...this.renderStarts,
       ...this.retirements,

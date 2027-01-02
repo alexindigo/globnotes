@@ -770,6 +770,21 @@ export class PluginPolicyStore {
     const { policy, metadata } = await this.snapshot();
     return { policy, metadata };
   }
+  /** Refuses a caller that saw another policy. */
+  assertUnchanged(
+    expected: { revision: number; signature: string },
+    { metadata }: Pick<PolicySelection, "metadata"> = this.selection(),
+  ): void {
+    if (
+      revision(expected.revision) !== metadata.revision ||
+      expected.signature !== metadata.signature
+    ) {
+      stateError(
+        "plugin_policy_conflict",
+        "plugin policy changed; reload before committing",
+      );
+    }
+  }
   private async write(
     expected: { revision: number; signature: string },
     change: (
@@ -781,15 +796,7 @@ export class PluginPolicyStore {
   ) {
     return await serialize(this.file(), async () => {
       const before = await this.snapshot();
-      if (
-        revision(expected.revision) !== before.metadata.revision ||
-        expected.signature !== before.metadata.signature
-      ) {
-        stateError(
-          "plugin_policy_conflict",
-          "plugin policy changed; reload before committing",
-        );
-      }
+      this.assertUnchanged(expected, before);
       const next = change(before.policy, before.metadata);
       next.revision = revision(before.metadata.revision + 1);
       const target = this.file();

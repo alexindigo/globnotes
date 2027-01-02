@@ -4,7 +4,14 @@
 import type { FilesystemGrant, PluginManifest } from "./manifest.ts";
 import type { HookName } from "./contracts.ts";
 import { isBlocking } from "./guards.ts";
-import { type Kind, type Scope, scopesCover } from "./network_contracts.ts";
+import {
+  type Kind,
+  type PermissionDeclaration,
+  type Scope,
+  scopeCovers,
+  scopesCover,
+  unionScopes,
+} from "./network_contracts.ts";
 import { staticRequests } from "./network_requests.ts";
 
 export type Access =
@@ -180,3 +187,54 @@ const MANIFEST: Decisions<PluginManifest> = {
 /** Each access that `next` has and `present` has not. Everything, if the vault
  * runs no readable version. */
 export const moreAccess: Compare = inEvery(MANIFEST);
+
+const KINDS: readonly Kind[] = ["network", "imports"];
+
+/** What a vault approved for a plugin, with its master switch. */
+export interface Approvals extends PermissionDeclaration {
+  readonly allowNetwork: boolean;
+}
+export const sameApprovals = (left: Approvals, right: Approvals): boolean =>
+  left.allowNetwork === right.allowNetwork &&
+  KINDS.every((kind) => same(left[kind], right[kind]));
+
+export const noConnections = (): PermissionDeclaration => ({
+  network: [],
+  imports: [],
+});
+/** The addresses in `scopes` that `covers` does not allow. */
+export const uncovered = (
+  scopes: PermissionDeclaration,
+  covers: PermissionDeclaration,
+): PermissionDeclaration => {
+  const of = (kind: Kind) =>
+    scopes[kind].filter((scope) => !scopesCover(covers[kind], scope));
+  return { network: of("network"), imports: of("imports") };
+};
+export const isNone = ({ network, imports }: PermissionDeclaration) =>
+  !network.length && !imports.length;
+
+/** The approvals once an Admin allowed exactly `allow` of the addresses in a
+ * manifest. The others, which the plugin asked for while it was running, stay.
+ * One of them that also covers an address the Admin did not allow goes. */
+export function approvalsWith(
+  now: Approvals,
+  allow: PermissionDeclaration,
+  manifest: PluginManifest,
+): Approvals {
+  const requested = staticRequests(manifest);
+  const blocked = uncovered(requested, allow);
+  const of = (kind: Kind) =>
+    unionScopes(
+      allow[kind],
+      now[kind].filter((scope) =>
+        !requested[kind].some((one) => same(one, scope)) &&
+        !blocked[kind].some((one) => scopeCovers(scope, one))
+      ),
+    );
+  return {
+    allowNetwork: now.allowNetwork || !isNone(allow),
+    network: of("network"),
+    imports: of("imports"),
+  };
+}
