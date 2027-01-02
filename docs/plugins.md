@@ -188,7 +188,7 @@ inventory/enablement for every browser of the vault; legacy per-browser
 switches in localStorage remain old preferences only and are never promoted
 into vault policy. `autoUpdate` ("Update plugins automatically" in Settings) lets
 a vault take [updates of source plugins](plugin-api.md#automatic-updates) without
-a review.
+a review, and the server look for them once a day.
 
 Vault Admins manage these controls, plugin Settings pages and approvals. Anyone
 who can use an enabled browser or editor plugin can read its runtime settings
@@ -490,16 +490,16 @@ Everything here is in Settings -> Plugins, for Admins of the vault.
   change them in the plugin's row. Code that runs in the browser is not limited by
   this.
 - **Automatic updates.** With **Update plugins automatically** on (it is off until you
-  turn it on), the vault changes by itself to newer versions of its plugins as soon as
-  they are on this server, for example because another vault installed one. Nobody
-  looks at the new code first. A version that wants more access than the present one
-  waits for your review, and a plugin that is off stays off. The switch contacts no
-  source. More in [Automatic updates](plugin-api.md#automatic-updates).
+  turn it on), the server looks for newer versions of this vault's plugins once a day,
+  and the vault changes to them by itself, also to one that another vault installed.
+  Nobody looks at the new code first. A version that wants more access than the present
+  one waits for your review, and a plugin that is off stays off. More in
+  [Automatic updates](plugin-api.md#automatic-updates).
 - **A plugin that is off.** Updating it from a source first only puts the new version
   on the server. The next **Review update** turns the plugin on with that version, and
   says so.
-- **When a source is contacted.** Only after you press one of these buttons, never when
-  you open Settings or start the server.
+- **When a source is contacted.** When you press one of these buttons, and once a day
+  with automatic updates on. Never because you open Settings or start the server.
 - **A missing or damaged copy.** Press **Check for updates**, then **Review update**. It
   installs the version again.
 - **"Needs globnotes ... or later".** Update the server first.

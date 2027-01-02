@@ -17,6 +17,7 @@ import {
 } from "../server/config/file_store.ts";
 import { PluginContractError } from "../server/plugins/contracts.ts";
 import { OperationError } from "../server/plugins/errors.ts";
+import { standingAuthority } from "../server/plugins/installation_policy.ts";
 import { installedSource } from "../server/plugins/installed_source.ts";
 import {
   type PluginPackage,
@@ -362,6 +363,134 @@ Deno.test("plugin versions: only a live Admin of this instance may publish", () 
     }
     assertEquals(files(f.instancePath), before);
   }));
+
+/** The standing approval of a vault that wants updates of this plugin, until
+ * `ends` is called. */
+function standing(id = ID, sourceId = "official") {
+  let wanted = true;
+  const { authority } = standingAuthority({
+    id,
+    sourceId,
+    assertWanted() {
+      if (!wanted) {
+        throw new PluginContractError(409, "not_wanted", "Not wanted.");
+      }
+    },
+  });
+  return { authority, end: () => void (wanted = false) };
+}
+
+Deno.test("plugin versions: a standing approval stores only a newer version of its own plugin, from the source that owns it", () =>
+  withSourceVersions(async (f) => {
+    const versions = f.open();
+    await versions.publish(f.admin(), one, null);
+    await versions.publish(f.admin(), pluginPackage("other", "1.0.0"), null);
+    const before = files(f.instancePath);
+    const lab = pluginPackage(ID, "2.0.0", { sourceId: "lab" });
+    const { authority } = standing();
+    const ended = standing();
+    ended.end();
+    const attempts: Record<string, () => Promise<unknown>> = {
+      // `first` is not stored, so no source owns it here.
+      "a new plugin": () =>
+        versions.publish(
+          standing("first").authority,
+          pluginPackage("first", "1.0.0"),
+          null,
+        ),
+      "another plugin of its source": () =>
+        versions.publish(authority, pluginPackage("other", "2.0.0"), "1.0.0"),
+      "another source": () => versions.publish(authority, lab, "1.0.0"),
+      "a plugin that another source owns": () =>
+        versions.publish(standing(ID, "lab").authority, lab, "1.0.0"),
+      "a copied authority": () =>
+        versions.publish({ ...authority }, two, "1.0.0"),
+      "a version that is not newer": () =>
+        versions.publish(authority, one, "1.0.0"),
+      "an approval that ended": () =>
+        versions.publish(ended.authority, two, "1.0.0"),
+    };
+    const refused: [string, unknown][] = [];
+    for (const [name, attempt] of Object.entries(attempts)) {
+      const error = await assertRejects(attempt, Error);
+      refused.push([name, Reflect.get(error, "code")]);
+    }
+    assertEquals(refused, [
+      ["a new plugin", "operation_not_permitted"],
+      ["another plugin of its source", "operation_not_permitted"],
+      ["another source", "operation_not_permitted"],
+      ["a plugin that another source owns", "plugin_source_mismatch"],
+      ["a copied authority", "operation_not_permitted"],
+      ["a version that is not newer", "plugin_version_not_newer"],
+      ["an approval that ended", "not_wanted"],
+    ]);
+    assertEquals(files(f.instancePath), before);
+    await versions.publish(authority, two, "1.0.0");
+    assertEquals(numbers(versions), [
+      ["other", "official", ["1.0.0"]],
+      [ID, "official", ["1.0.0", "2.0.0"]],
+    ]);
+  }));
+
+Deno.test("plugin versions: a standing approval does not repair a damaged version", () =>
+  withSourceVersions(async (f) => {
+    const before = f.open();
+    const { fingerprint } = await before.publish(f.admin(), one, null);
+    const { dir } = before.reader.get(ID, fingerprint)!;
+    await before.close();
+    Deno.writeTextFileSync(`${dir}/client.js`, "// x");
+    const versions = f.open();
+    const error = await assertRejects(
+      () => versions.publish(standing().authority, one, "1.0.0"),
+      AdmissionRefusal,
+    );
+    assertEquals(error.code, "operation_not_permitted");
+    assertEquals(versions.reader.get(ID, fingerprint)?.manifest, undefined);
+    await versions.publish(f.admin(), one, "1.0.0");
+    assert(versions.reader.get(ID, fingerprint)?.manifest);
+  }));
+
+for (const call of ["createFile", "readFile"] as const) {
+  for (
+    const [name, { change, code }] of Object.entries({
+      "no vault wants it any more": {
+        change: (_f: VersionsFixture, end: () => void) => end(),
+        code: "not_wanted",
+      },
+      "its source is not allowed any more": {
+        change: (f: VersionsFixture) => void (f.sources.allowedsources = []),
+        code: "not-allowed",
+      },
+    })
+  ) {
+    Deno.test(`plugin versions: a standing approval is refused when ${name} during ${call}`, () =>
+      withSourceVersions(async (f) => {
+        const before = f.open();
+        await before.publish(f.admin(), one, null);
+        await before.close();
+        const held = holdFileCall(f.scope, call, "manifest.json");
+        const versions = f.open(held.files);
+        const [folders, record] = [
+          directoryNames(f.folders),
+          Deno.readTextFileSync(f.record),
+        ];
+        const { authority, end } = standing();
+        const work = versions.publish(authority, two, "1.0.0");
+        await bounded(held.entered, call);
+        change(f, end);
+        held.release();
+        const error = await assertRejects(() => work, Error);
+        assertEquals(
+          Reflect.get(error, "code") ?? Reflect.get(error, "kind"),
+          code,
+        );
+        assertEquals(
+          [directoryNames(f.folders), Deno.readTextFileSync(f.record)],
+          [folders, record],
+        );
+      }));
+  }
+}
 
 /** One fact that changes after a publication was admitted and while it waits
  * for its turn. `first` is stored beforehand; `ahead` has the turn before it. */

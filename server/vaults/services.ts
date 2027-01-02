@@ -50,6 +50,10 @@ import {
   type PluginSourceReader,
 } from "../plugins/sources/reader.ts";
 import {
+  createUpdateChecks,
+  type UpdateCheckClock,
+} from "../plugins/update_checks.ts";
+import {
   createVaultSources,
   type VaultSources,
 } from "../plugins/vault_sources.ts";
@@ -60,7 +64,10 @@ import type { VaultRegistry } from "./registry.ts";
 /** Shared single-vault and registry preflight. No work or store writes here. */
 export function prepareVaultServices(config: GlobalConfig, options: {
   /** The code this vault's plugin list is made from. */
-  code: Pick<PluginManagerOptions, "shared" | "versions" | "sources">;
+  code: Pick<
+    PluginManagerOptions,
+    "shared" | "versions" | "sources" | "checks"
+  >;
   /** What is shared by the whole server to read and store more of it. */
   store: {
     reader: PluginSourceReader;
@@ -412,6 +419,8 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
   readonly index?: Partial<IndexerAdapters>;
   /** Test clock for plugin starts, liveness and retries. */
   readonly scheduler?: PluginManagerOptions["scheduler"];
+  /** Test clock for the daily check of plugin sources. */
+  readonly updateClock?: UpdateCheckClock;
   /** Where a test keeps its built-in plugins. */
   readonly bundledRoot?: string;
   onAccessChanged?(): void;
@@ -453,7 +462,8 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
     admission: codeAdmission.lease,
     reads: codeReads.lease,
   });
-  /** Sends nothing by itself: each step is one request of an Admin. */
+  /** Sends nothing by itself: each step is one request of an Admin, or of the
+   * daily check. */
   const sourceReader = createPluginSourceReader(config.plugins);
   removeUnusedVersions();
   runtimeOwners.add(registry);
@@ -465,6 +475,16 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
   const pending = new Map<string, Promise<VaultServices | null>>();
   const retiring = new Map<string, Promise<void>>();
   let closing: Promise<void> | undefined;
+  const updateChecks = createUpdateChecks({
+    instancePath,
+    vaults: () => [...bundles.values()].map(({ bundle }) => bundle.plugins),
+    versions: sourceVersions.reader,
+    publish: sourceVersions.publish,
+    reader: sourceReader,
+    sources,
+    admission: codeAdmission.lease,
+    clock: options.updateClock,
+  });
 
   /** Before any vault opens. */
   function removeUnusedVersions(): void {
@@ -542,6 +562,7 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
             shared: sharedPlugins.reader,
             versions: sourceVersions.reader,
             sources,
+            checks: updateChecks,
           },
           store: { reader: sourceReader, publish: sourceVersions.publish },
           index,
@@ -604,6 +625,7 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
     if (existing) return existing;
     const owned = bundles.get(id);
     bundles.delete(id);
+    updateChecks.changed();
     const retirement = Promise.withResolvers<void>();
     const job = retirement.promise;
     // The drain notifies policy listeners synchronously, after admission closes.
@@ -681,15 +703,16 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
     closeVault,
     close() {
       return closing ??= Promise.resolve().then(async () => {
-        const consumersClosed = Promise.allSettled(
-          [
+        const consumersClosed = Promise.allSettled([
+          updateChecks.close(),
+          ...[
             ...new Set([
               ...bundles.keys(),
               ...pending.keys(),
               ...retiring.keys(),
             ]),
           ].map(closeVault),
-        ).then((results) => {
+        ]).then((results) => {
           const errors = results.flatMap((result) =>
             result.status === "rejected" ? [result.reason] : []
           );
