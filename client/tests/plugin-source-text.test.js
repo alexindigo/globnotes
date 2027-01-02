@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { permissionScopeKey } from "../pluginScopes.js";
 import { allowedBy, decisions, presentOf, reviewKind, reviewRequest, reviewView, startingTicks } from "../pluginReviewText.js";
-import { acceptedText, alreadyOff, alreadyUses, CHECK_AGAIN, checkedText, failureText, installedText, lostText, NEEDS_RESTART, NEWER_DAMAGED, NOT_REACHED, replyText } from "../pluginSourceText.js";
+import { acceptedText, alreadyOff, alreadyUses, CHECK_AGAIN, checkedText, failureText, installedText, lastCheckText, lostText, NEEDS_RESTART, NEWER_DAMAGED, NOT_REACHED, replyText } from "../pluginSourceText.js";
 
 const host = authority => ({ type: "host", authority }), all = { type: "all" };
 const connection = (scope, now = "new", kinds = ["network"], more = {}) => ({ scope, kinds, now, ...more });
@@ -170,6 +170,29 @@ describe("failures", () => {
     expect(texts(failureText({ code: "invalid", detail: "No name.", file: "excalidraw/manifest.json", source: "official" })).text).toBe("There is a mistake in excalidraw/manifest.json at Official: No name.");
     expect(texts(failureText({ code: "refused", detail: "Too large.", source: "my-lab" }, { wholeSource: true })).text).toBe("My-lab can't be used: Too large.");
   });
+});
+
+describe("the last check that the server made by itself", () => {
+  const local = "12/30/2026, 6:30:00 PM", said = failure => texts(lastCheckText("official", { when: local, failure }));
+  it("says when it was", () => expect(said(null)).toBe(`Official: the last automatic check started on ${local}.`));
+  it.each([
+    ["unreachable", "Official can't be reached right now."],
+    ...["not-allowed", "no-address"].map(code => [code, "Official is not set up on this server any more."]),
+    ["unknown-commit", "Official was changed during the check."],
+    ["invalid", "There is a mistake in a file at Official."],
+    ["refused", "Official has files that can't be used, for example because they are too large."],
+    ["needs-newer-app", "A new version needs a newer globnotes."],
+    ...["plugin_version_changed", "plugin_version_not_newer", "stored_conflict"].map(code => [code, "The versions of a plugin were changed meanwhile."]),
+    ["plugin_source_mismatch", "A plugin was installed from another source."], ["plugin_folder_exists", "A folder on the server replaces a plugin."], ["plugin_built_in", "A plugin comes with globnotes."],
+    ["plugin_version_differs", "Official changed a version without a new number, so it can't be installed."],
+    ["invalid_plugin_package", "The files of a new version are not valid."],
+    ["recovery-required", "It could not be confirmed that a new version was saved."],
+    ["check-failed", "There was an error on this server. Its log says more."],
+    // The record keeps no detail, so the log is where to look.
+    ["something_new", "The server's log says more."], ["toString", "The server's log says more."],
+  ])("%s", (code, reason) => expect(said(code)).toBe(`Official: the check on ${local} failed. ${reason} The next one is a day later.`));
+  it("does not claim a check that was not made", () =>
+    expect(said("postponed")).toBe(`Official: not checked on ${local}, because the saved time of the last check could not be used. The next check is a day later.`));
 });
 
 describe("replies that are not errors", () => {

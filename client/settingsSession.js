@@ -237,7 +237,7 @@ export function createSettingsSession({
   /** Only sources bring updates. An open choice stays until it is resolved. */
   const autoUpdateView = computed(() => {
     const view = policySwitchView('auto-update', { value:catalogPolicy.value?.effectiveAutoUpdate ?? false, source:catalogPolicy.value?.autoUpdateSource,
-      help:'When on, this vault changes to newer versions of its plugins as soon as they are on this server. An update that wants more access waits for your review.' });
+      help:'When on, globnotes checks the sources of this vault\'s plugins once a day and installs newer versions. An update that wants more access waits for your review. When off, this vault checks only when you press a button.' });
     return pluginSources.value?.usable || view.recovery ? view : null;
   });
   const pluginRows = computed(() => {

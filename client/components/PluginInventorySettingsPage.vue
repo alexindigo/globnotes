@@ -6,7 +6,7 @@
     <PluginStepNotice v-if="stepNotice" ref="pageNotice" :notice="stepNotice.notice" :unknown="stepNotice.unknown" :on-check="onVersionCheck" />
     <PluginPolicyRow name="auto-enable" label="Turn on new plugins automatically" :view="autoEnable" :on-toggle="onAutoEnable" :on-review="onPolicyReview" :on-retry="onPolicyRetry" :on-discard="onPolicyDiscard" />
     <PluginPolicyRow v-if="autoUpdate" name="auto-update" label="Update plugins automatically" :view="autoUpdate" :on-toggle="onAutoUpdate" :on-review="onPolicyReview" :on-retry="onPolicyRetry" :on-discard="onPolicyDiscard" />
-    <PluginSourcesRow v-if="sources" :text="sources.text" />
+    <PluginSourcesRow v-if="sources" :view="sources" />
     <p class="sr-only" role="status" data-plugin-opening>{{ rows.some(row => row.opening) ? 'Opening...' : '' }}</p>
     <SettingsSection v-for="group in groups" :key="group.id" :title="group.title" :class="{ 'mt-4': group.title }" :data-plugin-group="group.id"><div>
       <PluginRow v-for="row in group.rows" :key="row.id" :ref="element=>{ rowViews[row.id] = element; }" :row="row" :on-expand="()=>onExpansion(row.id)" :on-check="onVersionCheck">

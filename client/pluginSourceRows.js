@@ -4,7 +4,7 @@
  * groups, sources, and what each row says and offers. */
 import { sourceName } from "../shared/plugin_source.ts";
 import { pluginFailureText } from "./pluginFailureText.js";
-import { NEEDS_RESTART } from "./pluginSourceText.js";
+import { lastCheckText, NEEDS_RESTART } from "./pluginSourceText.js";
 
 const GROUPS = [
   { id: "source", title: "Installed from sources" },
@@ -27,6 +27,7 @@ export function sourcesSummary(catalog) {
   if (!catalog?.sources) return null;
   const usable = catalog.sources.filter(source => source.usable).map(({ id }) => sourceName(id));
   return { usable: usable.length > 0, restart: catalog.storage === "needs-restart" ? NEEDS_RESTART : "",
+    checks: catalog.sources.filter(source => source.lastCheck).map(({ id, lastCheck }) => ({ id, text: lastCheckText(id, { when: new Date(lastCheck.at).toLocaleString(), failure: lastCheck.failure }) })),
     text: usable.length ? `${sentenceList(usable)}. Set by the server configuration.`
       : "No source is set up on this server yet, so there are no other plugins to browse. Sources are added in the server configuration." };
 }

@@ -54,6 +54,39 @@ export function failureText({ code, detail = "", file, source }, { wholeSource =
   return Object.hasOwn(FAILURES, code) ? FAILURES[code](about) : { text: about.detail, then: "end" };
 }
 
+const versionsChangedMeanwhile = () => "The versions of a plugin were changed meanwhile.";
+/** Why a check failed that the server made by itself. Its record has only a
+ * code: no detail, and not which plugin it was. */
+const CHECK_FAILURES = {
+  "unreachable": from => `${from} can't be reached right now.`,
+  "not-allowed": from => `${from} is not set up on this server any more.`,
+  "no-address": from => `${from} is not set up on this server any more.`,
+  "unknown-commit": from => `${from} was changed during the check.`,
+  "invalid": from => `There is a mistake in a file at ${from}.`,
+  "refused": from => `${from} has files that can't be used, for example because they are too large.`,
+  "needs-newer-app": () => "A new version needs a newer globnotes.",
+  "plugin_version_changed": versionsChangedMeanwhile,
+  "plugin_version_not_newer": versionsChangedMeanwhile,
+  "stored_conflict": versionsChangedMeanwhile,
+  "plugin_source_mismatch": () => "A plugin was installed from another source.",
+  "plugin_folder_exists": () => "A folder on the server replaces a plugin.",
+  "plugin_built_in": () => "A plugin comes with globnotes.",
+  "plugin_version_differs": from => `${from} changed a version without a new number, so it can't be installed.`,
+  "invalid_plugin_package": () => "The files of a new version are not valid.",
+  "recovery-required": () => "It could not be confirmed that a new version was saved.",
+  "check-failed": () => "There was an error on this server. Its log says more.",
+};
+/** The last check that the server made of a source by itself; `when` is its local
+ * time. `postponed`: it made none, and waits for another day. */
+export function lastCheckText(source, { when, failure }) {
+  const from = sourceName(source);
+  // The time is saved before the source is contacted, and a check can be cut off.
+  if (failure === null) return `${from}: the last automatic check started on ${when}.`;
+  if (failure === "postponed") return `${from}: not checked on ${when}, because the saved time of the last check could not be used. The next check is a day later.`;
+  const reason = Object.hasOwn(CHECK_FAILURES, failure) ? CHECK_FAILURES[failure](from) : "The server's log says more.";
+  return `${from}: the check on ${when} failed. ${reason} The next one is a day later.`;
+}
+
 const status = text => ({ text, tone: "status" });
 const problem = text => ({ text, tone: "alert" });
 

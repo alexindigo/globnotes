@@ -165,7 +165,8 @@ more waits for a review, already downloaded. It never installs a new plugin.
 | 5 | Turned off meanwhile | Turning the setting or the plugin off, closing the vault or stopping the server cancels a running check |
 | 6 | Failures | One warning in the log, with the source, the plugin and a code. One plugin or source that fails does not stop the others |
 
-In the Admin plugin list, a source this vault wants has `lastCheck`: null before
+Settings -> Plugins shows below the sources when the last automatic check of each
+started, and why it failed. In the Admin plugin list, a source this vault wants has `lastCheck`: null before
 the first check, else `at` (a date) and `failure` (null or a code). The codes are
 those of [installing](#installing-and-updating), `postponed` for a check that
 waits because of rule 4, and `check-failed` for an error on this server.
