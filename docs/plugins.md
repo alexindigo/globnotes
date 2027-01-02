@@ -501,5 +501,6 @@ Everything here is in Settings -> Plugins, for Admins of the vault.
 - **When a source is contacted.** When you press one of these buttons, and once a day
   with automatic updates on. Never because you open Settings or start the server.
 - **A missing or damaged copy.** Press **Check for updates**, then **Review update**. It
-  installs the version again.
+  installs the version again. If more than one source has the plugin, choose it in
+  **Browse** and press **Review update** there.
 - **"Needs globnotes ... or later".** Update the server first.

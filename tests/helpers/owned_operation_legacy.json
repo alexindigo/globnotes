@@ -417,16 +417,8 @@
   },
   {
     "file": "client/tests/e2e/settings-restart-fixture.mjs",
-    "capability": "setTimeout.*",
-    "line": 16,
-    "source": "setTimeout",
-    "context": "const timer = setTimeout(() => deadline.abort(), 5000);",
-    "family": "coordination:client/tests/e2e/settings-restart-fixture.mjs"
-  },
-  {
-    "file": "client/tests/e2e/settings-restart-fixture.mjs",
     "capability": "Promise.*",
-    "line": 53,
+    "line": 71,
     "source": "Promise",
     "context": "try { await Promise.race([proxy.finished, new Promise((_, reject) => { timer=setTimeout(()=>reject(Error(\"Owned restart proxy closure deadline\")),5000); })]); }",
     "family": "coordination:client/tests/e2e/settings-restart-fixture.mjs"
@@ -434,7 +426,7 @@
   {
     "file": "client/tests/e2e/settings-restart-fixture.mjs",
     "capability": "Promise.race",
-    "line": 53,
+    "line": 71,
     "source": "Promise.race",
     "context": "try { await Promise.race([proxy.finished, new Promise((_, reject) => { timer=setTimeout(()=>reject(Error(\"Owned restart proxy closure deadline\")),5000); })]); }",
     "family": "coordination:client/tests/e2e/settings-restart-fixture.mjs"
@@ -442,7 +434,7 @@
   {
     "file": "client/tests/e2e/settings-restart-fixture.mjs",
     "capability": "setTimeout.*",
-    "line": 53,
+    "line": 71,
     "source": "setTimeout",
     "context": "try { await Promise.race([proxy.finished, new Promise((_, reject) => { timer=setTimeout(()=>reject(Error(\"Owned restart proxy closure deadline\")),5000); })]); }",
     "family": "coordination:client/tests/e2e/settings-restart-fixture.mjs"
