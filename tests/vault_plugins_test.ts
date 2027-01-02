@@ -770,8 +770,22 @@ Deno.test("vault plugins: a start deletes nothing while one vault's choices cann
       return Promise.resolve();
     },
   }, {
+    // A declared vault whose disk was never mounted on this server: what it
+    // accepted elsewhere is not known.
     before: (root) =>
       Deno.renameSync(`${root}/metadata-of-beta`, `${root}/beta/.globnotes`),
+    env: (root) => ({ GLOBNOTES_GAMMA_PATH: `${root}/never-mounted` }),
+    run(f) {
+      assertEquals(
+        [storedNumbers(f), keptFor(f)],
+        [["1.0.0", "2.0.0", "3.0.0"], kept("gamma")],
+      );
+      return Promise.resolve();
+    },
+  }, {
+    before: (root) =>
+      Deno.mkdirSync(`${root}/never-mounted/.globnotes`, { recursive: true }),
+    env: (root) => ({ GLOBNOTES_GAMMA_PATH: `${root}/never-mounted` }),
     run(f) {
       assertEquals([storedNumbers(f), keptFor(f)], [["1.0.0", "3.0.0"], []]);
       return Promise.resolve();
