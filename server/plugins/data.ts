@@ -3,6 +3,7 @@
 /** Vault-owned JSON persistence. No runtime, HTTP, auth or global-state imports. */
 import * as path from "@std/path";
 import {
+  type HookName,
   type JsonValues,
   jsonValues,
   PLUGIN_LIMITS,
@@ -19,9 +20,13 @@ import {
 } from "./settings.ts";
 import type { SettingsPage } from "./contracts.ts";
 import { readPluginControlFile } from "./control_file.ts";
+import { blockingHooks } from "./guards.ts";
+import { isInstalledSourceFingerprint } from "./installed_source.ts";
+import type { InstalledPlugin } from "./inventory.ts";
 import {
   PluginSettingsEnvironment,
   type SettingsContext,
+  sourceDigest,
 } from "./settings_environment.ts";
 
 export interface PersistenceAdapters {
@@ -596,12 +601,42 @@ export interface PluginPolicyMetadata {
   effectiveAutoEnable: boolean;
   autoEnableSource: "environment" | "toml" | "vault" | "default";
 }
+/** The version of a source plugin this vault runs. */
+export interface AcceptedVersion {
+  readonly fingerprint: string;
+  /** Its blocking hooks. They hold while its code is missing. */
+  readonly guards: readonly HookName[];
+}
 export interface PluginPolicy extends Record<string, unknown> {
   order?: string[];
   disabled?: string[];
   enabled?: string[];
+  accepted?: Readonly<Record<string, AcceptedVersion>>;
   autoEnable?: boolean;
   revision?: number;
+}
+export type PolicyEntry = Pick<InstalledPlugin, "id" | "origin">;
+export interface PolicySelection {
+  readonly policy: PluginPolicy;
+  readonly automatic: boolean;
+  readonly metadata: PluginPolicyMetadata;
+}
+export interface PolicyAdapters extends Pick<PersistenceAdapters, "commit"> {
+  /** This vault's own plugins. Writes decide by them, not by a caller's IDs. */
+  readonly plugins: {
+    current(id: string): PolicyEntry | undefined;
+    all(): readonly PolicyEntry[];
+  };
+}
+function validateAccepted(value: unknown): void {
+  for (const [id, input] of Object.entries(record(value, "policy accepted"))) {
+    pluginId(id);
+    const version = record(input, "accepted version");
+    if (!isInstalledSourceFingerprint(version.fingerprint)) {
+      throw new Error("invalid accepted fingerprint");
+    }
+    blockingHooks(version.guards);
+  }
 }
 function validatePolicy(value: Record<string, unknown> | null): PluginPolicy {
   if (!value) return {};
@@ -616,6 +651,7 @@ function validatePolicy(value: Record<string, unknown> | null): PluginPolicy {
     if (
       value.autoEnable !== undefined && typeof value.autoEnable !== "boolean"
     ) throw new Error("invalid autoEnable");
+    if (value.accepted !== undefined) validateAccepted(value.accepted);
     if (value.revision !== undefined) revision(value.revision);
     return value as PluginPolicy;
   } catch {
@@ -625,12 +661,15 @@ function validatePolicy(value: Record<string, unknown> | null): PluginPolicy {
     );
   }
 }
+/** The one on/off rule. A source plugin is in a vault's list because the vault
+ * accepted it, so only turning it off counts. */
 export function policyEnables(
   policy: PluginPolicy,
-  id: string,
+  { id, origin }: PolicyEntry,
   automatic: boolean,
 ): boolean {
   if (policy.disabled?.includes(id)) return false;
+  if (origin.kind === "source") return true;
   if (policy.enabled?.includes(id)) return true;
   return automatic;
 }
@@ -638,7 +677,7 @@ export class PluginPolicyStore {
   readonly stateRoot: string;
   constructor(
     stateRoot: string,
-    private readonly adapters: PersistenceAdapters,
+    private readonly adapters: PolicyAdapters,
     private readonly defaults: {
       autoEnable: boolean;
       pin?: { value: boolean; source: "environment" | "toml" };
@@ -650,7 +689,7 @@ export class PluginPolicyStore {
     return ownedPath(this.stateRoot, ["plugins.json"]);
   }
   /** Legacy module/style/render listing is synchronous. Never substitutes empty policy on corruption. */
-  selection(): { policy: PluginPolicy; automatic: boolean } {
+  selection(): PolicySelection {
     let value: Record<string, unknown> | null = null;
     const raw = readPluginControlFile(
       this.file(),
@@ -678,27 +717,19 @@ export class PluginPolicyStore {
       }
     }
     const policy = validatePolicy(value);
-    return {
-      policy,
-      automatic: this.defaults.pin?.value ?? policy.autoEnable ??
-        this.defaults.autoEnable,
-    };
+    const metadata = this.metadata(policy, raw);
+    return { policy, automatic: metadata.effectiveAutoEnable, metadata };
   }
-  private async snapshot() {
-    const input = await readJson(this.file());
-    const policy = validatePolicy(input.value);
-    const digest = await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(
-        input.raw === null ? "absent-plugin-policy-v1" : `present:${input.raw}`,
-      ),
-    );
+  private metadata(
+    policy: PluginPolicy,
+    raw: string | null,
+  ): PluginPolicyMetadata {
     const pin = this.defaults.pin;
-    const metadata: PluginPolicyMetadata = {
+    return {
       revision: policy.revision ?? 0,
-      signature: [...new Uint8Array(digest)].map((byte) =>
-        byte.toString(16).padStart(2, "0")
-      ).join(""),
+      signature: sourceDigest(
+        raw === null ? "absent-plugin-policy-v1" : `present:${raw}`,
+      ),
       effectiveAutoEnable: pin?.value ?? policy.autoEnable ??
         this.defaults.autoEnable,
       autoEnableSource: pin
@@ -707,6 +738,11 @@ export class PluginPolicyStore {
         ? "vault"
         : "default",
     };
+  }
+  private async snapshot() {
+    const input = await readJson(this.file());
+    const policy = validatePolicy(input.value);
+    const metadata = this.metadata(policy, input.raw);
     return { policy, metadata, raw: input.raw };
   }
   async read() {
@@ -763,25 +799,23 @@ export class PluginPolicyStore {
     if (typeof enabled !== "boolean") {
       stateError("invalid_plugin_policy", "enabled must be a boolean", 422);
     }
-    return await this.write(expected, (policy) => ({
-      ...policy,
-      enabled: [
-        ...new Set([
-          ...(policy.enabled ?? []).filter((value) => value !== id),
-          ...(enabled ? [id] : []),
-        ]),
-      ],
-      disabled: [
-        ...new Set([
-          ...(policy.disabled ?? []).filter((value) => value !== id),
-          ...(enabled ? [] : [id]),
-        ]),
-      ],
-    }), settingsGuard);
+    return await this.write(expected, (policy) => {
+      const source = this.adapters.plugins.current(id)?.origin.kind ===
+        "source";
+      const without = (ids: string[] = []) => ids.filter((one) => one !== id);
+      return {
+        ...policy,
+        // `enabled` says nothing about a source plugin. It keeps the choice
+        // made for a built-in plugin or folder with the same ID.
+        ...(source ? {} : {
+          enabled: [...without(policy.enabled), ...(enabled ? [id] : [])],
+        }),
+        disabled: [...without(policy.disabled), ...(enabled ? [] : [id])],
+      };
+    }, settingsGuard);
   }
   async setAutoEnable(
     autoEnable: boolean,
-    inventory: string[],
     expected: { revision: number; signature: string },
     settingsGuard?: () => void,
   ) {
@@ -797,9 +831,12 @@ export class PluginPolicyStore {
       }
       const enabled = new Set(policy.enabled ?? []);
       const disabled = new Set(policy.disabled ?? []);
-      for (const id of inventory) {
-        pluginId(id);
-        if (policyEnables(policy, id, metadata.effectiveAutoEnable)) {
+      for (const entry of this.adapters.plugins.all()) {
+        const { id } = entry;
+        // The switch is not about accepted plugins, also while a folder
+        // overrides one: its version comes back on when the folder goes.
+        if (Object.hasOwn(policy.accepted ?? {}, id)) continue;
+        if (policyEnables(policy, entry, metadata.effectiveAutoEnable)) {
           enabled.add(id);
           disabled.delete(id);
         } else {

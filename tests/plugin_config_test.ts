@@ -95,7 +95,6 @@ Deno.test("plugin config: saved policy wins over baseline; explicit false TOML/e
             () =>
               manager.policy.setAutoEnable(
                 scenario.value,
-                [],
                 current.metadata,
               ),
             PluginContractError,
@@ -152,7 +151,7 @@ Deno.test("plugin config: shipped baseline is not a policy pin, including absent
     const initial = await manager.policy.read();
     assertEquals(initial.metadata.autoEnableSource, "default");
     assertEquals(initial.metadata.effectiveAutoEnable, true);
-    await manager.policy.setAutoEnable(false, [], initial.metadata);
+    await manager.policy.setAutoEnable(false, initial.metadata);
     assertEquals(
       (await manager.policy.read()).metadata.autoEnableSource,
       "vault",

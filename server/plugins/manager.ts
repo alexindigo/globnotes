@@ -19,6 +19,7 @@ import {
   type RpcAuthority,
   type RpcHandler,
 } from "./host.ts";
+import { guardsOf } from "./guards.ts";
 import { pluginCodePath, type PluginManifest } from "./manifest.ts";
 import { type InstalledPlugin, InstalledPluginInventory } from "./inventory.ts";
 import { BUNDLED_PLUGIN_ROOT, type PluginCatalogReader } from "./catalog.ts";
@@ -189,8 +190,14 @@ export class PluginManager {
       );
     this.installed = options.catalog?.installed ?? new InstalledPluginInventory(
       [
-        options.internalRoot ?? BUNDLED_PLUGIN_ROOT,
-        path.join(this.statePath, "plugins"),
+        {
+          dir: options.internalRoot ?? BUNDLED_PLUGIN_ROOT,
+          origin: { kind: "built-in" },
+        },
+        {
+          dir: path.join(this.statePath, "plugins"),
+          origin: { kind: "folder" },
+        },
       ],
       (entries) => this.validatePins(entries),
     );
@@ -211,6 +218,10 @@ export class PluginManager {
             this.retireUndesiredOwners();
             return result;
           }),
+        plugins: {
+          current: (id) => this.installed.current(id),
+          all: () => this.installed.refresh(),
+        },
       },
       {
         autoEnable: settings.autoEnable,
@@ -266,7 +277,7 @@ export class PluginManager {
   ) {
     return this.inventory(policy).map((entry) => ({
       ...entry,
-      enabled: policyEnables(policy, entry.id, automatic),
+      enabled: policyEnables(policy, entry, automatic),
     }));
   }
   private networkPlugins(): NetworkPlugin[] {
@@ -327,8 +338,8 @@ export class PluginManager {
   }
   private enabled(id: string): boolean {
     const { policy, automatic } = this.policy.selection();
-    return !!this.installed.current(id) &&
-      policyEnables(policy, id, automatic);
+    const entry = this.installed.current(id);
+    return !!entry && policyEnables(policy, entry, automatic);
   }
   private epoch(id: string): number {
     return this.ownerEpochs.get(id) ?? 0;
@@ -387,20 +398,17 @@ export class PluginManager {
 
   /** Both catalog projections derive order and enablement from the policy
    * observation that supplied their reported revision. */
-  private async catalogSnapshot() {
-    const { policy, metadata } = await this.policy.read();
+  private catalogSnapshot() {
+    const selection = this.policy.selection();
     return {
-      metadata,
-      plugins: this.policyInventory({
-        policy,
-        automatic: metadata.effectiveAutoEnable,
-      }),
+      metadata: selection.metadata,
+      plugins: this.policyInventory(selection),
     };
   }
 
   /** Authoritative inventory includes disabled/failed plugins and only public metadata. */
   async catalog() {
-    const { metadata, plugins } = await this.catalogSnapshot();
+    const { metadata, plugins } = this.catalogSnapshot();
     return {
       contractVersion: PLUGIN_CONTRACT_VERSION,
       changesApiVersion: CHANGES_API_VERSION,
@@ -417,6 +425,7 @@ export class PluginManager {
               hooks: declaredHooks,
             },
           ) => {
+            const guards = guardsOf(manifest?.hooks ?? declaredHooks);
             let permissions: PermissionView | null = null;
             let permissionDiagnostic: PluginDiagnostic | undefined;
             try {
@@ -489,13 +498,8 @@ export class PluginManager {
               pages: manifest?.settings ?? [],
               hooks: manifest?.hooks ?? declaredHooks ?? [],
               blocking: {
-                active: enabled &&
-                  (manifest?.hooks ?? declaredHooks ?? []).some((name) =>
-                    name.startsWith("pre-")
-                  ),
-                actions: (manifest?.hooks ?? declaredHooks ?? []).filter((
-                  name,
-                ) => name.startsWith("pre-")).map((name) => name.slice(4)),
+                active: enabled && guards.length > 0,
+                actions: guards.map((name) => name.slice(4)),
               },
               diagnostics: [
                 ...diagnostic ? [diagnostic] : [],
@@ -530,8 +534,8 @@ export class PluginManager {
 
   /** Reader contribution catalog, built from enabled descriptors rather than by
    * subtracting fields from the administrative inventory above. */
-  async readerCatalog() {
-    const { metadata, plugins } = await this.catalogSnapshot();
+  readerCatalog() {
+    const { metadata, plugins } = this.catalogSnapshot();
     return {
       contractVersion: PLUGIN_CONTRACT_VERSION,
       changesApiVersion: CHANGES_API_VERSION,

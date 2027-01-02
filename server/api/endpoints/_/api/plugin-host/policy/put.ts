@@ -24,11 +24,9 @@ export default deliverAdmissionRefusals(
     if (typeof body.autoEnable !== "boolean") {
       throw new HttpError(422, "autoEnable must be a boolean");
     }
-    const catalog = await plugins!.catalog();
     try {
       const result = await plugins!.policy.setAutoEnable(
         body.autoEnable,
-        catalog.plugins.map((p) => p.id),
         { revision: body.revision ?? -1, signature: body.signature ?? "" },
         guard,
       );

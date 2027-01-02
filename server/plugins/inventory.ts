@@ -16,8 +16,23 @@ import {
 } from "./manifest.ts";
 import { installedSource, sourceDigest } from "./installed_source.ts";
 
+/** Whose code an entry is. It decides the on/off rule, never the caller. */
+export type PluginOrigin =
+  | { readonly kind: "built-in" }
+  /** Placed by the operator. */
+  | { readonly kind: "folder" }
+  /** From a plugin source. `stored` is missing while its code is. */
+  | {
+    readonly kind: "source";
+    readonly stored?: {
+      readonly sourceId: string;
+      readonly version: string;
+      readonly commit: string;
+    };
+  };
 export interface InstalledPlugin {
   id: string;
+  origin: PluginOrigin;
   dir: string;
   revision: number;
   identity: string;
@@ -32,6 +47,7 @@ export interface InstalledPluginLease {
 }
 export interface InstalledLocation {
   dir: string;
+  origin: PluginOrigin;
   expectedFingerprint?: string;
   ignoreRootEntry?: string;
   assertLocation?(): void;
@@ -70,7 +86,10 @@ export class InstalledPluginInventory {
   #sequence = 0;
   #validationError: unknown;
   constructor(
-    private readonly roots: readonly string[],
+    private readonly roots: readonly {
+      readonly dir: string;
+      readonly origin: PluginOrigin;
+    }[],
     private readonly validate: (entries: readonly InstalledPlugin[]) => void =
       () => {},
     private readonly selection?: InstalledSelection,
@@ -94,7 +113,7 @@ export class InstalledPluginInventory {
     return this.#entries.get(id);
   }
   private read(id: string, location: InstalledLocation): InstalledPlugin {
-    const { dir, expectedFingerprint, ignoreRootEntry } = location;
+    const { dir, origin, expectedFingerprint, ignoreRootEntry } = location;
     const previous = this.#entries.get(id);
     let bound = false;
     let source;
@@ -131,6 +150,7 @@ export class InstalledPluginInventory {
       }
       return freeze({
         id,
+        origin,
         dir,
         identity,
         revision: ++this.#sequence,
@@ -143,6 +163,7 @@ export class InstalledPluginInventory {
     }
     const base = {
       id,
+      origin,
       dir,
       identity: source.identity,
       fingerprint: source.fingerprint,
@@ -207,8 +228,8 @@ export class InstalledPluginInventory {
   private legacySelection(): ReadonlyMap<string, InstalledLocation> {
     const selected = new Map<string, InstalledLocation>();
     for (const root of this.roots) {
-      for (const dir of discoverPluginDirs(root)) {
-        selected.set(path.basename(dir), { dir });
+      for (const dir of discoverPluginDirs(root.dir)) {
+        selected.set(path.basename(dir), { dir, origin: root.origin });
       }
     }
     return selected;
@@ -232,9 +253,11 @@ export class InstalledPluginInventory {
   private legacyOne(id: string): InstalledLocation | undefined {
     let selected: InstalledLocation | undefined;
     for (const root of this.roots) {
-      const dir = path.join(root, id);
+      const dir = path.join(root.dir, id);
       try {
-        if (Deno.lstatSync(dir).isDirectory) selected = { dir };
+        if (Deno.lstatSync(dir).isDirectory) {
+          selected = { dir, origin: root.origin };
+        }
       } catch (error) {
         if (!(error instanceof Deno.errors.NotFound)) throw error;
       }

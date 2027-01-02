@@ -34,6 +34,8 @@ import { discoverPluginDirs, readManifest } from "./manifest.ts";
 export const BUNDLED_PLUGIN_ROOT = path.fromFileUrl(
   new URL("../../plugins", import.meta.url),
 );
+const BUILT_IN = { kind: "built-in" } as const;
+const FOLDER = { kind: "folder" } as const;
 const GENERATIONS = ".catalog-generations";
 const GENERATION = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
@@ -330,6 +332,7 @@ export function openPluginCatalog(options: {
       // Keep this override selected and let inventory report the probe failure.
       return {
         dir,
+        origin: FOLDER,
         assertLocation() {
           throw error;
         },
@@ -337,6 +340,7 @@ export function openPluginCatalog(options: {
     }
     return {
       dir,
+      origin: FOLDER,
       ignoreRootEntry: GENERATIONS,
       assertLocation: () => plainDirectory(dir),
     };
@@ -346,6 +350,7 @@ export function openPluginCatalog(options: {
     const dir = managedDir(entry);
     return {
       dir,
+      origin: { kind: "source" },
       expectedFingerprint: entry.fingerprint,
       assertLocation: () => plainDirectory(dir),
     };
@@ -354,7 +359,9 @@ export function openPluginCatalog(options: {
   function all(): ReadonlyMap<string, InstalledLocation> {
     assertCatalog();
     const selected = new Map<string, InstalledLocation>(
-      discoverPluginDirs(bundled).map((dir) => [path.basename(dir), { dir }]),
+      discoverPluginDirs(bundled).map((
+        dir,
+      ) => [path.basename(dir), { dir, origin: BUILT_IN }]),
     );
     const recorded = new Map(state.installed.map((entry) => [entry.id, entry]));
     for (const dir of localEntries(plugins)) {
@@ -379,7 +386,9 @@ export function openPluginCatalog(options: {
       : undefined;
     const shipped = path.join(bundled, id);
     return override ??
-      (lstat(shipped)?.isDirectory ? { dir: shipped } : undefined);
+      (lstat(shipped)?.isDirectory
+        ? { dir: shipped, origin: BUILT_IN }
+        : undefined);
   }
 
   function changed(ids: readonly string[]): void {

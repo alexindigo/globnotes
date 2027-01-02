@@ -75,14 +75,14 @@ export function createIdentityProjections(adapters: {
     status,
     config,
     /** Admin receives the authoritative inventory; readers only descriptors. */
-    catalog: (
+    catalog: async (
       manageVault: boolean,
     ): Promise<
       | Awaited<ReturnType<PluginManager["catalog"]>>
-      | Awaited<ReturnType<PluginManager["readerCatalog"]>>
+      | ReturnType<PluginManager["readerCatalog"]>
     > =>
       manageVault
-        ? adapters.plugins().catalog()
+        ? await adapters.plugins().catalog()
         : adapters.plugins().readerCatalog(),
   });
 }
