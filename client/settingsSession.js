@@ -8,6 +8,7 @@ import {
 } from "./api.js";
 import { createCoreSettingsAdapters } from "./coreSettingsAdapters.js";
 import { createPluginInventoryController } from "./pluginInventoryController.js";
+import { createPluginSourcesController } from "./pluginSourcesController.js";
 import { createPluginPermissionController, permissionAttentionId } from "./pluginPermissionController.js";
 import { permissionScopeKey } from "./pluginScopes.js";
 import {
@@ -48,7 +49,7 @@ export function createSettingsSession({
   registerParticipant = registerSessionParticipant,
   createCore = createCoreSettingsAdapters, createPages = createSettingsPageState,
    createInventory = createPluginInventoryController, createPermissions = createPluginPermissionController,
-   createDrivers = createDriverSettings, identityControllers = null,
+   createSources = createPluginSourcesController, createDrivers = createDriverSettings, identityControllers = null,
 }) {
   const sessionKey = identityControllers?.sessionKey ?? (() => identitySessionKey(config()));
   const brandVault = () => config()?.vaultId ?? (identityControllers ? null : "settings");
@@ -120,7 +121,7 @@ export function createSettingsSession({
     captureSession: identityControllers?.captureSession,
     captureCredential: identityControllers?.captureCredential,
     canRead: page => !isPluginSettingsPage(page) || sessionKey() != null && canManageVault(), canWrite: writable });
-  // Sync and plugin switches stay with their account and vault.
+  // Sync, plugin switches and plugin versions stay with their account and vault.
   const ownerKey = () => identityOwnerKey(config());
   const sessionOf = isCurrent => () => isCurrent() ? sessionKey() : null;
   const inventories = createOwnerControllers({ ownerKey, create: isCurrent => createInventory({
@@ -133,12 +134,16 @@ export function createSettingsSession({
     confirm: request=>askDeparture({...request,pages:request.pages.map(page=>({...page,page:{...page.page,label:'Plugins'}}))}),
   }) });
   const inventorySnapshot = computed(() => inventories.current.snapshot());
+  const sources = createOwnerControllers({ ownerKey, create: isCurrent => createSources({
+    getCatalog: () => isCurrent() ? catalog.value : null, getSession: sessionOf(isCurrent), writable,
+    captureOwner: capturePluginCatalogOwnership, acknowledge: acknowledgePluginPolicy, refreshCatalog, clock,
+  }) });
   const syncs = createOwnerControllers({ ownerKey, create: isCurrent => createDrivers({ writable, getSession:sessionOf(isCurrent), confirm:askDeparture,
     confirmRemove:label => askRisk(`Remove ${label}?`, `Files in this vault and on ${label} stay as they are.`, 'Remove', 'danger') }) });
   const driverSnapshot = computed(() => syncs.current.state);
   let handoffReason = "session handoff";
   const participant = {
-    hasUnsavedChanges: () => !!identityControllers?.hasWork() || syncs.current.hasWork() || inventories.current.hasWork() || pageState.hasWork() || permissions.hasWork() || core.hasWork(),
+    hasUnsavedChanges: () => !!identityControllers?.hasWork() || syncs.current.hasWork() || inventories.current.hasWork() || sources.current.hasWork() || pageState.hasWork() || permissions.hasWork() || core.hasWork(),
     settlePending: action => handOff(action, SETTLE),
     requestDecision: reason => {
       handoffReason = reason;
@@ -162,6 +167,7 @@ export function createSettingsSession({
       ...(identityControllers ? [departureStep(reason => identityControllers.resolveDeparture(reason, ...decision), () => identityControllers.check())] : []),
       departureStep(reason => syncs.current.resolveDeparture(reason, ...decision), () => syncs.current.review(), () => syncs.current.leaveUnconfirmed()),
       departureStep(reason => inventories.current.resolveDeparture(reason, ...decision), () => inventories.current.review(), () => inventories.current.leaveUnconfirmed()),
+      departureStep(() => sources.current.resolveDeparture(), () => sources.current.check(), () => sources.current.leaveUnconfirmed()),
       pageStep(pageIds, ...decision),
       permissionStep(permissionIds, ...decision),
       departureStep(reason => resolveCoreDeparture(reason, ...decision), () => core.reviewBrand(), () => core.leaveUnconfirmed()),
@@ -324,7 +330,7 @@ export function createSettingsSession({
     if (currentPage.value?.kind === 'plugin-page') pageState.open(currentPageId.value);
     if (currentPage.value?.kind === 'sync') syncs.current.open();
     if (currentPage.value?.kind === 'plugins') {
-      inventories.current.open();
+      inventories.current.open(); sources.current.open();
       // A row that waits for its check opens, so its notice can be seen.
       const waiting = permissions.open().find(id => pluginRows.value.some(row => row.id === id && row.hasServer));
       if (waiting !== undefined && !expandedPluginId.value) { expandedPluginId.value = waiting; void permissions.load(waiting); }
@@ -519,7 +525,7 @@ export function createSettingsSession({
   const choosePathEntry = entry => entry.directory ? loadPathChoices(entry.path) : selectPath(entry.path);
   function dispose() {
     departures.stay(); decideDeparture("cancel"); resolveRisk(false); closePathChoice(); disposeParticipant();
-    syncs.dispose(); inventories.dispose(); const pagesClosing = pageState.dispose(); core.dispose(); if (ownsPermissions) permissions.dispose();
+    syncs.dispose(); inventories.dispose(); sources.dispose(); const pagesClosing = pageState.dispose(); core.dispose(); if (ownsPermissions) permissions.dispose();
     stopPages(); stopSync(); stopCatalog(); stopPathSession();
     return Promise.all([pathOwner.dispose(), pagesClosing]);
   }
@@ -529,7 +535,7 @@ export function createSettingsSession({
       departureVisible, departureMessage, departureCanSave, departureConfirmText, departureNotice, inventorySnapshot,
         groupedPages, inventoryPages, currentSnapshot, currentPage, currentPageStatus, currentPageIsPlugin, catalogPlugins, catalogPolicy, driverSnapshot,
       pluginRows, autoEnableView, pluginPageHeader, expandedPluginId })),
-    core, permissions, pageState, get inventory() { return inventories.current; }, get drivers() { return syncs.current; }, identityControllers, confirmDeparture: askDeparture,
+    core, permissions, pageState, get inventory() { return inventories.current; }, get sources() { return sources.current; }, get drivers() { return syncs.current; }, identityControllers, confirmDeparture: askDeparture,
     setRiskVisible: value => { riskVisible.value = value; },
     setDepartureVisible: value => { departureVisible.value = value; },
     openSettings, selectPage, requestClose, requestCreateVault, requestSelectVault, reloadCurrentPage, decideDeparture,

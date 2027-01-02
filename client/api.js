@@ -552,6 +552,17 @@ export async function putPluginPolicy(autoEnable, policy) {
   }
 }
 
+/** What a plugin version may do here. `signal` ends the request. */
+export async function postPluginReview(version, { signal } = {}) {
+  return (await api.post("plugin-sources/review", version, { signal })).data;
+}
+export async function postPluginInstall(request) {
+  return (await api.post("plugin-sources/install", request)).data;
+}
+export async function postPluginAccept(request) {
+  return (await api.post("plugin-sources/accept", request)).data;
+}
+
 export async function getPluginSettings(id, page) {
   try {
     const response = await api.get(
