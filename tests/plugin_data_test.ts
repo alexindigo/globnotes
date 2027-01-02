@@ -1208,6 +1208,20 @@ Deno.test("plugin policy: on/off and automatic writes decide by this vault's ent
       disabled: [],
       accepted,
     });
+    // The folder is on now. Switching back keeps it on, without a word about
+    // the accepted version.
+    assertEquals(await lists(store.setAutoEnable(false, now())), {
+      enabled: ["local", "shared"],
+      disabled: [],
+      accepted,
+    });
+    const { policy, automatic } = store.selection();
+    assertEquals(
+      [inFolder, fromSource].map((entry) =>
+        policyEnables(policy, entry, automatic)
+      ),
+      [true, true],
+    );
   } finally {
     await fixture.dispose();
   }

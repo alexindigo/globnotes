@@ -889,10 +889,17 @@ export class PluginPolicyStore {
       const disabled = new Set(policy.disabled ?? []);
       for (const entry of this.adapters.plugins.all()) {
         const { id } = entry;
-        // The switch is not about accepted plugins, also while a folder
-        // overrides one: its version comes back on when the folder goes.
-        if (Object.hasOwn(policy.accepted ?? {}, id)) continue;
-        if (policyEnables(policy, entry, metadata.effectiveAutoEnable)) {
+        const on = policyEnables(policy, entry, metadata.effectiveAutoEnable);
+        if (Object.hasOwn(policy.accepted ?? {}, id)) {
+          // `disabled` would also hold for the accepted version, so its ID
+          // never goes there: the version comes back on when a folder that
+          // hides it goes. `enabled` says nothing about a source plugin, so it
+          // can keep such a folder on. A folder that is off only because
+          // automatic was off can't be recorded, and may turn on with it.
+          if (on && entry.origin.kind !== "source") enabled.add(id);
+          continue;
+        }
+        if (on) {
           enabled.add(id);
           disabled.delete(id);
         } else {

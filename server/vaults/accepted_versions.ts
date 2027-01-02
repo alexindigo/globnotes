@@ -38,16 +38,16 @@ function acceptedBy(
   if (vault.state === "active") {
     const entry = active.find(({ record }) => record.id === vault.id);
     if (!entry?.available) return undefined;
-    // A new vault has no metadata folder until it is opened.
-    if (!vault.metadataObserved) return [];
   }
   try {
     const accepted = PluginPolicyStore.acceptedFingerprints(
       vault.metadata.configured,
     );
     if (accepted) return accepted;
-    // Only for its own folder does a missing policy mean "accepts nothing".
-    return hasOwnMetadata(vault) ? [] : undefined;
+    // A missing policy means "accepts nothing" for a new vault, which has no
+    // metadata folder until it is opened, and else only in its own folder.
+    const isNew = vault.state === "active" && !vault.metadataObserved;
+    return isNew || hasOwnMetadata(vault) ? [] : undefined;
   } catch {
     return undefined;
   }

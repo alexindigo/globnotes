@@ -14,6 +14,7 @@ import { PluginContractError } from "../server/plugins/contracts.ts";
 import type { PluginPolicy } from "../server/plugins/data.ts";
 import type { SourceVersionReader } from "../server/plugins/source_versions.ts";
 import { VaultPlugins } from "../server/plugins/vault_plugins.ts";
+import { acceptedVersions } from "../server/vaults/accepted_versions.ts";
 import type { VaultServices } from "../server/vaults/services.ts";
 import { driverDeclaration, minimalDriver } from "./helpers/driver_fixture.ts";
 import { directoryNames } from "./helpers/directory_names.ts";
@@ -352,7 +353,8 @@ Deno.test("vault plugins: an operator folder wins in every vault and its removal
     assertEquals(kinds(), ["folder", "folder"]);
     await pluginReady(alpha.plugins.runtime!, ID);
     await create(alpha, "blocked");
-    // The automatic switch leaves the accepted ID out while the folder wins.
+    // Switching automatic off keeps the folder on and says nothing about the
+    // accepted version it hides.
     await alpha.plugins.policy.setAutoEnable(
       false,
       alpha.plugins.policy.selection().metadata,
@@ -360,7 +362,8 @@ Deno.test("vault plugins: an operator folder wins in every vault and its removal
     );
     const { enabled = [], disabled = [] } = alpha.plugins.policy.selection()
       .policy;
-    assertEquals([enabled.includes(ID), disabled.includes(ID)], [false, false]);
+    assertEquals([enabled.includes(ID), disabled.includes(ID)], [true, false]);
+    assertEquals((await row(alpha))?.enabled, true);
 
     Deno.removeSync(dir, { recursive: true });
     beta.plugins.installed.current(ID);
@@ -808,6 +811,24 @@ Deno.test("vault plugins: a start deletes nothing while one vault's choices cann
     },
   }]);
 });
+
+Deno.test("vault plugins: an accepted version counts also when the vault's record never saw its folder", () =>
+  withStartVaults(["alpha"], async (f) => {
+    const [alpha] = f.bundles;
+    await f.activate();
+    const { fingerprint } = await f.publish(alpha, probe("1.0.0"));
+    await f.accept(alpha, ID, fingerprint);
+    const { vaults, active } = f.registry.snapshot();
+    const unseen = vaults.map((vault) => ({
+      ...vault,
+      metadataObserved: false,
+    }));
+    const accepted = () => acceptedVersions({ vaults: unseen, active });
+    assertEquals(accepted(), { fingerprints: new Set([fingerprint]) });
+    // Only without a policy file is it a new vault that accepts nothing.
+    Deno.removeSync(`${alpha.config.statePath}/plugins.json`);
+    assertEquals(accepted(), { fingerprints: new Set<string>() });
+  }));
 
 Deno.test("vault plugins: an inactive vault keeps its accepted version, and its missing folder stops the cleanup", () => {
   const gamma = (root: string) => `${root}/gamma/.globnotes`;
