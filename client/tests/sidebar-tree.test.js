@@ -18,7 +18,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function fixture({ expanded = [], recent = false, paths = ["Indexed"], ...overrides } = {}) {
+function fixture({ expanded = [], recent = false, paths = ["Indexed"], index = "ready", ...overrides } = {}) {
   const preferences = {
     expandedFolders: ref(new Set(expanded)), sidebarRecent: ref(recent),
     sidebarVisible: ref(false), sidebarPinned: ref(false),
@@ -27,7 +27,7 @@ function fixture({ expanded = [], recent = false, paths = ["Indexed"], ...overri
   preferences.setSidebarRecent = vi.fn(value => { preferences.sidebarRecent.value = value; });
   preferences.setSidebarVisible = vi.fn(value => { preferences.sidebarVisible.value = value; });
   preferences.setSidebarPinned = vi.fn(value => { preferences.sidebarPinned.value = value; });
-  const titles = ref(paths), listeners = new Map();
+  const titles = ref(paths), indexStatus = ref(index), listeners = new Map();
   const subscribe = vi.fn((topic, handler) => {
     listeners.set(topic, handler);
     return vi.fn(() => listeners.delete(topic));
@@ -36,9 +36,9 @@ function fixture({ expanded = [], recent = false, paths = ["Indexed"], ...overri
   const loadNotes = vi.fn().mockResolvedValue([]);
   const refreshIndex = vi.fn();
   const controller = createSidebarTree({
-    preferences, notePaths: () => titles.value, subscribe, loadTree, loadNotes, refreshIndex, ...overrides,
+    preferences, notePaths: () => titles.value, indexStatus: () => indexStatus.value, subscribe, loadTree, loadNotes, refreshIndex, ...overrides,
   });
-  return { ...controller, preferences, titles, listeners, subscribe, loadTree, loadNotes, refreshIndex };
+  return { ...controller, preferences, titles, indexStatus, listeners, subscribe, loadTree, loadNotes, refreshIndex };
 }
 
 describe("sidebar tree controller", () => {
@@ -144,6 +144,20 @@ describe("sidebar tree controller", () => {
     expect(sidebar.snapshot().visibleRows.map(row => row.key)).toEqual(["f:A", "n:A/match"]);
     sidebar.titles.value = ["B/match"];
     expect(sidebar.snapshot().visibleRows.map(row => row.key)).toEqual(["f:B", "n:B/match"]);
+  });
+
+  it.each([
+    ["loading", "Loading the list of notes..."],
+    ["retrying", "The list of notes can't be loaded right now. Trying again..."],
+    ["failed", "The list of notes could not be loaded."],
+    ["ready", null],
+  ])("a filter without a match says what the %s index allows", (index, text) => {
+    const sidebar = fixture({ paths: [], index });
+    expect(sidebar.snapshot().filesText).toBeNull();
+    sidebar.setFilterText("match");
+    expect(sidebar.snapshot()).toMatchObject({ visibleRows: [], filesText: text });
+    sidebar.titles.value = ["A/match"]; sidebar.indexStatus.value = "ready";
+    expect([sidebar.snapshot().visibleRows.map(row => row.key), sidebar.snapshot().filesText]).toEqual([["f:A", "n:A/match"], null]);
   });
 
   it("keeps filter-only collapse separate from persistent expansion and resets on clearing", async () => {

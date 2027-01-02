@@ -1,41 +1,19 @@
+import { toRef } from "vue";
 import { getNoteIndex } from "./api.js";
 import { subscribe, TOPICS } from "./bus/index.js";
 import { useGlobalStore } from "./globalStore.js";
+import { createListRead } from "./listRead.js";
 import { basenameOf } from "./notePath.js";
 import { subscribeVaultNotes } from "./vaultNoteInvalidation.js";
 import { createOperationOwner } from "./operationOwner.js";
 
-const RETRY_DELAYS = [1000, 3000, 8000];
-const reportFailure = error => console.error("[noteIndex] refresh failed after retries", error);
-
-function delayRetry(delay, signal) {
-  return new Promise(resolve => {
-    const finish = () => { clearTimeout(timer); signal.removeEventListener("abort", finish); resolve(); };
-    const timer = setTimeout(finish, delay);
-    signal.addEventListener("abort", finish, { once: true });
-  });
-}
-
-// All index readers use the same bounded retry schedule. A new refresh or
-// session retires the original read's authority, including any delayed retry.
-async function readWithRetry(readAndPublish, failed, current, signal, attempt = 0) {
-  for (; current(); attempt++) {
-    try { return await readAndPublish(); }
-    catch (error) {
-      if (!current()) return false;
-      if (attempt >= RETRY_DELAYS.length) { failed(error); return false; }
-      await delayRetry(RETRY_DELAYS[attempt], signal);
-    }
-  }
-  return false;
-}
+const reportFailure = error => console.error("[noteIndex] refresh failed", error);
 
 function publishIndex(store, entries) {
   store.notePaths = entries.map(entry => entry.path); store.noteMeta = entries;
   // Recents must not outlive a note (including external deletions).
   const paths = new Set(store.notePaths);
   store.recentlyOpened = store.recentlyOpened.filter(path => paths.has(path));
-  return true;
 }
 
 function bumpRecent(store, path, oldPath) {
@@ -43,10 +21,14 @@ function bumpRecent(store, path, oldPath) {
   store.recentlyOpened = [path, ...store.recentlyOpened.filter(item => item !== path && item !== oldPath)].slice(0, 10);
 }
 
+/** Every reader of the index learns from the store whether it is loaded; the
+ * repeats of a lost reply are listRead.js's. */
+const createIndexRead = (store, options) => createListRead({ status: toRef(store, "noteIndexStatus"), ...options });
+
 /** Prepared app-owned cache; retirement never touches a draft or editor. */
 export function createIdentityNoteIndex({ sessionKey, canRead, read = getNoteIndex,
-  store = useGlobalStore(), subscribeAction = subscribe, subscribeChanges = subscribeVaultNotes, failed = reportFailure } = {}) {
-  let identity = null, disposed = false, active;
+  store = useGlobalStore(), subscribeAction = subscribe, subscribeChanges = subscribeVaultNotes, failed = reportFailure, lifetime } = {}) {
+  let identity = null, disposed = false, pending = null;
   const owns = key => !disposed && key !== null && key === identity && key === sessionKey() && canRead();
   const owner = createOperationOwner({ owner: Object.freeze({}),
     dispatch(intent) {
@@ -69,49 +51,44 @@ export function createIdentityNoteIndex({ sessionKey, canRead, read = getNoteInd
     const operation = owner.operation();
     owner.dispatch(operation, { kind: "subscribe", topic }).catch(error => { if (!disposed) failed(error); });
   }
-  function cancelRefresh() { active?.controller.abort(); active = null; }
+  const list = createIndexRead(store, { failed, lifetime, async load(current) {
+    const operation = owner.operation();
+    try {
+      const { value } = await owner.dispatch(operation, { kind: "read" });
+      owner.deliver(operation, "entries", value, current);
+    } finally { await owner.release(operation); }
+  } });
   function setSession(next) {
     if (disposed) return;
-    cancelRefresh(); identity = next;
+    list.clear(); identity = next;
     store.notePaths = []; store.noteMeta = []; store.recentlyOpened = [];
   }
   function refresh() {
-    cancelRefresh();
     const key = sessionKey();
-    if (!owns(key)) return Promise.resolve(false);
-    const entry = active = { controller: new AbortController() };
-    const current = () => active === entry && owns(key);
-    entry.pending = readWithRetry(async () => {
-      const operation = owner.operation();
-      try {
-        const { value } = await owner.dispatch(operation, { kind: "read" });
-        return owner.deliver(operation, "entries", value, current);
-      } finally { await owner.release(operation); }
-    }, failed, current, entry.controller.signal).finally(() => {
-      if (active === entry) active = null;
-    });
-    return entry.pending;
+    if (!owns(key)) { list.stop(); return Promise.resolve(false); }
+    const reading = pending = list.start(() => owns(key)).finally(() => { if (pending === reading) pending = null; });
+    return reading;
   }
-  return Object.freeze({ setSession, refresh, hasWork: () => !!active || owner.hasWork(),
-    settle: () => Promise.allSettled([active?.pending, owner.settle()]),
-    dispose() { if (!disposed) { setSession(null); disposed = true; } return owner.dispose(); } });
+  return Object.freeze({ setSession, refresh, hasWork: () => !!pending || owner.hasWork(),
+    settle: () => Promise.allSettled([pending, owner.settle()]),
+    dispose() { if (!disposed) { setSession(null); disposed = true; list.dispose(); } return owner.dispose(); } });
 }
 
 let activeIndex, legacyRead;
 export function bindNoteIndex(index) {
-  legacyRead?.abort();
+  legacyRead?.dispose();
   activeIndex = index;
   return () => { if (activeIndex === index) activeIndex = null; };
 }
-export function refreshNoteIndex(attempt = 0) {
+export function refreshNoteIndex() {
   if (activeIndex) return activeIndex.refresh();
-  legacyRead?.abort();
-  const entry = legacyRead = new AbortController(), store = useGlobalStore();
-  const current = () => !entry.signal.aborted && !activeIndex;
-  return readWithRetry(async () => {
+  legacyRead?.dispose();
+  const store = useGlobalStore();
+  legacyRead = createIndexRead(store, { failed: reportFailure, async load(isCurrent) {
     const entries = await getNoteIndex();
-    return current() && publishIndex(store, entries);
-  }, reportFailure, current, entry.signal, attempt);
+    if (isCurrent()) publishIndex(store, entries);
+  } });
+  return legacyRead.start();
 }
 
 export function resolveNotePath(linkText) {

@@ -976,7 +976,7 @@ it("retired index, search and sidebar reads cannot repopulate another identity",
   const index = createIdentityNoteIndex({ sessionKey: () => identity.value, canRead: () => true, store, read: async () => { await hold(); return [{ path: "alice-private" }]; }, subscribeAction: () => () => {}, subscribeChanges: () => () => {} });
   cleanups.push(() => index.dispose()); index.setSession("alice");
   await heldOperation(controlled("old index", index), boundary => { hold = boundary; return index.refresh(); }, async work => {
-    await work.reached(); identity.value = "bob"; index.setSession("bob"); await work.result(); expect(store).toEqual({ notePaths: [], noteMeta: [], recentlyOpened: [] });
+    await work.reached(); identity.value = "bob"; index.setSession("bob"); await work.result(); expect(store).toEqual({ notePaths: [], noteMeta: [], noteIndexStatus: "loading", recentlyOpened: [] });
   });
   let scope = "alice";
   const search = createSearchResults({ sessionKey: () => scope, query: () => ({ searchTerm: "*" }), loadNotes: async () => { await hold(); return [{ path: "private", score: 1 }]; }, preferences: { includeNested: ref(true), setIncludeNested() {} } });

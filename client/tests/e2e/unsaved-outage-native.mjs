@@ -25,9 +25,10 @@ const until = (predicate, label) => waitUntil(async () => await predicate() ? do
 
 // --- The server, and a browser that reaches it through one fixed address ------
 
-async function world(scope, build) {
+/** Two vaults with notes, and any number of `empty` ones. */
+export async function world(scope, build, { empty = [] } = {}) {
   const { value: root } = await scope.acquire(() => Deno.makeTempDir({ prefix: "unsaved-outage-" }), path => Deno.remove(path, { recursive: true }));
-  for (const name of ["alpha", "beta"]) await Deno.mkdir(`${root}/${name}`);
+  for (const name of ["alpha", "beta", ...empty]) await Deno.mkdir(`${root}/${name}`);
   await Deno.writeTextFile(`${root}/alpha/Same.md`, "# Same\n\nalphacanary\n\n## Part\n\nmore\n");
   await Deno.writeTextFile(`${root}/alpha/Second.md`, "# Second\n\nsecondcanary\n");
   await Deno.writeTextFile(`${root}/beta/Same.md`, "# Same\n\nbetacanary\n");
@@ -36,6 +37,7 @@ async function world(scope, build) {
     GLOBNOTES_ALPHA_ADMIN: account.login, GLOBNOTES_BETA_ADMIN: account.login,
     GLOBNOTES__ACCOUNTS_FIRST_LOGIN: account.login, GLOBNOTES__ACCOUNTS_FIRST_PASSWORD: account.password,
     GLOBNOTES__SERVER_PATHPREFIX: prefix, GLOBNOTES_ALPHA_PLUGINS_AUTOENABLE: "false", GLOBNOTES_BETA_PLUGINS_AUTOENABLE: "false",
+    ...Object.fromEntries(empty.flatMap(name => [["PATH", `${root}/${name}`], ["ADMIN", account.login], ["PLUGINS_AUTOENABLE", "false"]].map(([key, value]) => [`GLOBNOTES_${name.toUpperCase()}_${key}`, value]))),
   }, { ...applicationServer(), preserveVaultDeclarations: true, build }), server => server.close())).value;
   let server = await launch(), target = { hostname: bindAddress(), port: server.port };
   // A plain TCP pipe, so a stopped server is a refused connection for the
@@ -49,14 +51,14 @@ async function world(scope, build) {
     } catch { try { connection.close(); } catch { /* already closed */ } }
   }
   (async () => { for await (const connection of listener) void pipe(connection); })().catch(() => {});
-  return { root, baseUrl: httpOrigin(listener.addr.port),
+  return { root, prefix, baseUrl: httpOrigin(listener.addr.port),
     disk: (path, vault = "alpha") => Deno.readTextFile(`${root}/${vault}/${path}.md`),
     async stop() { target = null; await server.close(); },
     async start() { server = await launch(); target = { hostname: bindAddress(), port: server.port }; },
   };
 }
 
-async function open(scope, { baseUrl }) {
+export async function open(scope, { baseUrl }) {
   const { value: session } = await scope.acquire(() => nativeSession({ port: Number(Deno.env.get("CDP_PORT") ?? 9335) }), page => page.close());
   const open = new Map(), held = [], checks = [];
   let rule = null;
@@ -83,6 +85,10 @@ async function open(scope, { baseUrl }) {
     async clear() { rule = null; await session.send("Fetch.disable"); },
     /** The first request that is kept back; call it to let it go. */
     held: () => waitUntil(() => held.length ? done(held.shift()) : pending(held.length), { label: "a request is held" }),
+    /** Waits for a request that is kept back, and leaves it there. */
+    asked: () => waitUntil(() => held.length ? done() : pending(held.length), { label: "a request is kept back" }),
+    /** Lets everything go that is kept back, and keeps nothing more. */
+    async release() { rule = () => null; for (const go of held.splice(0)) await go(); },
     shows: text => session.poll(`document.querySelector(".toast-viewer")?.getAttribute("aria-busy") === "false" && document.querySelector(".toast-viewer").innerText.includes(${JSON.stringify(text)})`),
     async load(path, text) {
       open.clear(); // the requests of the document before this one

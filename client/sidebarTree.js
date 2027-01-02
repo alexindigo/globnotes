@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { captureVaultResult, getNotes, getTree } from "./api.js";
 import { subscribe as subscribeToBus, TOPICS } from "./bus/index.js";
 import { useGlobalStore } from "./globalStore.js";
+import { noteIndexText } from "./listTexts.js";
 import { basenameOf } from "./notePath.js";
 import { refreshNoteIndex } from "./noteIndex.js";
 import * as sidebarPreferences from "./sidebarPreferences.js";
@@ -43,6 +44,7 @@ export function createSidebarTree({
   loadTree = getTree,
   loadNotes = getNotes,
   notePaths = () => useGlobalStore().notePaths,
+  indexStatus = () => useGlobalStore().noteIndexStatus,
   refreshIndex = refreshNoteIndex,
   canBrowse = () => true,
   sessionKey,
@@ -160,6 +162,12 @@ export function createSidebarTree({
     return rows;
   });
 
+  /** What stands in for the rows while there are none. The filter searches
+   * the note index, so only an answered index can have no match. */
+  function filesText() {
+    return filterText.value.trim() && !visibleRows.value.length ? noteIndexText(indexStatus()) : null;
+  }
+
   async function loadRecentNotes() {
     if (disposed || !canBrowse()) return;
     const own = ++recentTicket;
@@ -257,6 +265,7 @@ export function createSidebarTree({
       canCollapse: browse && expanded.value.size > 0, filterVisible: browse && filterVisible.value,
       filterText: browse ? filterText.value : "", recentNotes: browse ? recentNotes.value : [],
       activePath: browse ? activePath.value : null, visibleRows: browse ? visibleRows.value : [],
+      filesText: browse ? filesText() : null,
     };
   }
 

@@ -112,6 +112,7 @@
         >
           Files
         </p>
+        <p v-if="state.filesText" role="status" class="px-1 py-0.5 text-theme-text-muted">{{ state.filesText }}</p>
       <div
         v-for="row in state.visibleRows"
         :key="row.key"
