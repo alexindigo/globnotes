@@ -4,6 +4,9 @@ A globnotes plugin is a folder with a `manifest.json` and optional ES-module
 entries. Server code runs **sandboxed** in Deno Workers; browser code runs as
 trusted same-origin code. Plugins can extend rendering, editing and app workflows.
 
+To install and update plugins, see
+[For Admins: plugins from a source](#for-admins-plugins-from-a-source).
+
 ## Layout
 
 ```
@@ -464,3 +467,32 @@ Core owns file-format integrity: the frontmatter node (schema, position-0
 parser, YAML serializer) lives in the editor core, NOT in the plugin, so a
 disabled plugin degrades the editor to a framed read-only view and never
 corrupts the file.
+
+## For Admins: plugins from a source
+
+A source is a git repository with plugins. Which ones a server uses is set in the
+[server configuration](configuration.md#plugin-installation-source-policy).
+Everything here is in Settings -> Plugins, for Admins of the vault.
+
+| # | To do this | Press | What happens |
+|---|---|---|---|
+| 1 | See what the sources have | **Browse** | Lists each source. If one fails, the others are still listed; **Retry** reads only that one |
+| 2 | Install a plugin | **Install** in Browse | Shows what the plugin can do, then puts it on the server. It stays off |
+| 3 | Use it in this vault | **Turn on** in Plugins | Shows the same again. Tick the addresses it may connect to |
+| 4 | Look for new versions | **Check for updates** | Says how many updates there are. Nothing is installed |
+| 5 | Update | **Review update** | Shows what the new version can do and what changed, then uses it |
+
+- **Each vault decides.** An installed version is on the server for all vaults, but
+  each vault turns it on and updates it by itself. Until then it keeps its version.
+- **Connections.** An address that is not ticked stays blocked. In an update, the
+  addresses you allowed before are ticked already and new ones are not. Later you can
+  change them in the plugin's row. Code that runs in the browser is not limited by
+  this.
+- **A plugin that is off.** Updating it from a source first only puts the new version
+  on the server. The next **Review update** turns the plugin on with that version, and
+  says so.
+- **When a source is contacted.** Only after you press one of these buttons, never when
+  you open Settings or start the server.
+- **A missing or damaged copy.** Press **Check for updates**, then **Review update**. It
+  installs the version again.
+- **"Needs globnotes ... or later".** Update the server first.
