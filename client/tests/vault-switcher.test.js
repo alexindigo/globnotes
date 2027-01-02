@@ -84,7 +84,7 @@ it("renders and activates menu rows, skips disabled rows, and dismisses on Escap
   }
 });
 
-async function mountNav(mode, retired = false) {
+async function mountNav(mode, retired = false, routeMode = mode) {
   const view = { render() {} };
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: "/", name: "home", component: view },
@@ -93,7 +93,7 @@ async function mountNav(mode, retired = false) {
   ] });
   await router.push("/work/Seed");
   const target = { ...registry.vaults[0], layout: { mode } };
-  router.currentRoute.value.meta.vaultRoute = { target };
+  router.currentRoute.value.meta.vaultRoute = { target: { ...target, layout: { mode: routeMode } } };
   const app = {
     vaults: { snapshot: () => retired ? {} : ({ layout: target.layout, selected: target }), latestTarget: () => target },
     state: { vaultSwitcher: accountMenu },
@@ -111,6 +111,14 @@ it("retains the admitted named header layout while live authority recovers", asy
   try {
     expect(wrapper.get("[data-vault-switcher] [data-vault-suffix]").text()).toBe("/work");
     expect(wrapper.get("nav").classes()).toContain("flex-wrap");
+  } finally { wrapper.unmount(); }
+});
+
+it("lets a live root layout replace the retained named header", async () => {
+  const { wrapper } = await mountNav("root", false, "named");
+  try {
+    expect(wrapper.find("[data-vault-switcher]").exists()).toBe(false);
+    expect(wrapper.get("nav").classes()).not.toContain("flex-wrap");
   } finally { wrapper.unmount(); }
 });
 

@@ -87,8 +87,12 @@ const route = useRoute();
 const vaultTarget = computed(() => app?.vaults?.latestTarget());
 const homeTarget = computed(() => vaultPageTarget({ name: "home" }, vaultTarget.value));
 // The admitted route retains its title while live vault authority recovers.
-const namedVaultName = computed(() => logoVaultName(app?.vaults?.snapshot()) ||
-  logoVaultName({ layout: route.meta.vaultRoute?.target?.layout, selected: route.meta.vaultRoute?.target }));
+const namedVaultName = computed(() => {
+  const live = app?.vaults?.snapshot();
+  if (live?.layout?.mode === "root") return "";
+  return logoVaultName(live) ||
+    logoVaultName({ layout: route.meta.vaultRoute?.target?.layout, selected: route.meta.vaultRoute?.target });
+});
 
 const newTarget = computed(() => newNoteTarget({ route }, vaultTarget.value));
 const allNotesTarget = computed(() => folderSearchTarget(undefined, {
