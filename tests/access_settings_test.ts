@@ -69,7 +69,12 @@ for (const kind of ["page", "policy"] as const) {
         );
         const policy = new PluginPolicyStore(config.statePath, {
           ...adapters,
-          plugins: { current: () => undefined, all: () => [] },
+          plugins: {
+            current: () => undefined,
+            all: () => [],
+            stored: () => false,
+          },
+          committed() {},
         });
         const before = await policy.read(),
           pageBefore = await owner.page(page),

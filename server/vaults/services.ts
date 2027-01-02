@@ -31,10 +31,7 @@ import {
 } from "../operation_lease.ts";
 import { PluginActions } from "../plugins/actions.ts";
 import { AuxiliaryFilesystem } from "../plugins/auxiliary_fs.ts";
-import {
-  openSharedPlugins,
-  type PluginCatalogReader,
-} from "../plugins/catalog.ts";
+import { openSharedPlugins } from "../plugins/catalog.ts";
 import { PluginDataStore } from "../plugins/data.ts";
 import { PluginEndpoints } from "../plugins/endpoints.ts";
 import {
@@ -53,14 +50,15 @@ import type { VaultRegistry } from "./registry.ts";
 
 /** Shared single-vault and registry preflight. No work or store writes here. */
 export function prepareVaultServices(config: GlobalConfig, options: {
+  /** The code this vault's plugin list is made from. */
+  code: Pick<PluginManagerOptions, "shared" | "versions">;
   reservedRoots?: ReservedRoots;
   foreignVaultRoots?: ForeignVaultRoots;
   protectedRoots?: () => readonly string[];
-  catalog?: PluginCatalogReader;
   pathPrefix?: () => string;
   index?: Partial<IndexerAdapters>;
   scheduler?: PluginManagerOptions["scheduler"];
-} = {}) {
+}) {
   const settings = serviceSettings(config.resolved.instance);
   const vaultPath = config.notesPath, statePath = config.statePath;
   const {
@@ -93,10 +91,10 @@ export function prepareVaultServices(config: GlobalConfig, options: {
     undefined,
     statePath,
     {
+      ...options.code,
       reservedRoots,
       foreignVaultRoots,
       admitted: () => phase === "active",
-      catalog: options.catalog,
       vaultName: config.resolved.vault.name,
       scheduler: options.scheduler,
       renderWritable: () => phase === "active" && !!lifecycle?.writable(),
@@ -500,7 +498,10 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
           reservedRoots: registry.reservedRoots(),
           foreignVaultRoots: () => registry.foreignVaultRoots(id),
           protectedRoots: () => registry.protectedRoots(id),
-          catalog: sharedPlugins.reader,
+          code: {
+            shared: sharedPlugins.reader,
+            versions: sourceVersions.reader,
+          },
           index,
           scheduler: options.scheduler,
           pathPrefix: pathPrefix && (() => pathPrefix(record.name)),

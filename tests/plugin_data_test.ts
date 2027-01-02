@@ -39,7 +39,9 @@ const policyAdapters = (entries: readonly PolicyEntry[]) => ({
   plugins: {
     current: (id: string) => entries.find((entry) => entry.id === id),
     all: () => entries,
+    stored: () => false,
   },
+  committed() {},
 });
 
 /** Real service/render owners and both namespace writers share the host gate. */

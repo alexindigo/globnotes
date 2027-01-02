@@ -1312,7 +1312,7 @@ Deno.test("render owner: real import failure detaches its candidate and explicit
   }
 });
 
-Deno.test("render owner: permission-only replacement retains source requests and data while installed B retires old sources", async () => {
+Deno.test("render owner: permission-only replacement retains source requests and data while installed B retires old sources and consent", async () => {
   const b = await fixtureBundle();
   let traffic = 0;
   const receiver = Deno.serve(
@@ -1454,7 +1454,13 @@ Deno.test("render owner: permission-only replacement retains source requests and
       replacement.source.key !== oldSource.key &&
         replacement.source.revision > oldSource.revision,
     );
-    assertEquals(replacement.approvedNetwork, off.approvedNetwork);
+    // Consent is bound to the code it was given for; new code starts without.
+    assertEquals(replacement.approvedNetwork, []);
+    assertEquals(stored.record.priorConsent, [{
+      codeFingerprint: oldSource.codeFingerprint,
+      network: off.approvedNetwork,
+      imports: [],
+    }]);
     assert(
       stored.record.requests.some((request) =>
         request.source.key === oldSource.key && request.state === "obsolete"

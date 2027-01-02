@@ -5,7 +5,8 @@ import { assert } from "@std/assert";
 import type { HostMessage } from "../../server/plugins/contracts.ts";
 import type { VaultServices } from "../../server/vaults/services.ts";
 import { createUuid } from "../../shared/uuid.ts";
-import type { FixtureScope } from "./fixture_scope.ts";
+import type { PluginPackage } from "../../server/plugins/source_versions.ts";
+import { type FixtureScope, fixtureScope } from "./fixture_scope.ts";
 import { ACCOUNT_A, identityFixture, VAULT_A, VAULT_B } from "./identity.ts";
 import { vaultServicesFixture } from "./vault_services.ts";
 import { LivenessClock, until, WorkerDeliveryGate } from "./worker_liveness.ts";
@@ -129,23 +130,43 @@ export function withStartVaults(
     await body(await startVaults(root, scope, names, prepare))
   );
 }
+/** The same instance and vaults over several server starts, one per body. */
+export function withServerStarts(
+  names: string[],
+  bodies: ((f: StartVaults) => Promise<void>)[],
+): Promise<void> {
+  return identityFixture(async (root) => {
+    for (const [index, body] of bodies.entries()) {
+      await fixtureScope(async (scope) => {
+        await scope.admit(async () =>
+          await body(
+            await startVaults(root, scope, names, undefined, index > 0),
+          )
+        );
+      });
+    }
+  });
+}
 
 async function startVaults(
   root: string,
   scope: FixtureScope,
   names: string[],
   prepare: (instancePath: string) => void = () => {},
+  reopen = false,
 ) {
   const starts = new PluginStarts(scope);
-  const fixture = vaultServicesFixture(root, scope, undefined, {}, {
-    scheduler: starts.clock,
-  });
-  installPlugin(fixture.instancePath, renderProbe.id, renderProbe.manifest, {
-    "main.js": renderProbe.code(),
-  });
+  const fixture = vaultServicesFixture(root, scope, undefined, {
+    GLOBNOTES__PLUGINS_SOURCES_OFFICIAL_URL: "http://git.test/official",
+  }, { scheduler: starts.clock, ...(reopen ? { reopen } : {}) });
+  if (!reopen) {
+    installPlugin(fixture.instancePath, renderProbe.id, renderProbe.manifest, {
+      "main.js": renderProbe.code(),
+    });
+  }
   prepare(fixture.instancePath);
   const ids = [VAULT_A, VAULT_B].slice(0, names.length);
-  for (const [index, id] of ids.entries()) {
+  for (const [index, id] of reopen ? [] : ids.entries()) {
     const metadata = `${root}/${names[index]}/.globnotes`;
     Deno.mkdirSync(metadata, { recursive: true });
     Deno.writeTextFileSync(
@@ -174,10 +195,8 @@ async function startVaults(
   }
   const activate = () =>
     Promise.all(ids.map((id) => fixture.services.activate(id)));
-  /** Approve one network host for a plugin, as its Admin does in Settings. */
-  const approve = async (bundle: VaultServices, id: string, host: string) => {
-    const view = await bundle.pluginNetwork.view(id);
-    const lease = bundle.identity.authority.lease({
+  const admin = (bundle: VaultServices) =>
+    bundle.identity.authority.lease({
       kind: "account",
       accountId: ACCOUNT_A,
       credentialRevision: 0,
@@ -185,6 +204,23 @@ async function startVaults(
       expiresAt: Number.MAX_SAFE_INTEGER,
       passwordChangeRequired: false,
     }, "manageVault");
+  /** Store a version, as one vault's Admin does by installing it. */
+  const publish = (
+    bundle: VaultServices,
+    input: PluginPackage,
+    expected: string | null = null,
+  ) => fixture.services.sourceVersions.publish(admin(bundle), input, expected);
+  /** Turn a stored version on in one vault. */
+  const accept = (bundle: VaultServices, id: string, fingerprint: string) =>
+    bundle.plugins.accept(
+      id,
+      fingerprint,
+      bundle.plugins.policy.selection().metadata,
+      admin(bundle).assertCurrent,
+    );
+  /** Approve one network host for a plugin, as its Admin does in Settings. */
+  const approve = async (bundle: VaultServices, id: string, host: string) => {
+    const view = await bundle.pluginNetwork.view(id);
     await bundle.pluginNetwork.controls(
       id,
       {
@@ -197,7 +233,7 @@ async function startVaults(
         approvedImports: [],
       },
       undefined,
-      lease.assertCurrent,
+      admin(bundle).assertCurrent,
     );
   };
   return {
@@ -208,6 +244,9 @@ async function startVaults(
     ids,
     bundles,
     activate,
+    admin,
+    publish,
+    accept,
     approve,
   };
 }

@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-/** One installed roster/source owner. Policy and Worker generations live above it. */
-import * as path from "@std/path";
+/** Reads installed plugin code into entries. Policy and Worker generations
+ * live above it. */
 import {
   HOOK_NAMES,
   type HookName,
-  PluginContractError,
   type PluginDiagnostic,
   pluginId,
 } from "./contracts.ts";
 import {
-  discoverPluginDirs,
   pluginCodePath,
   type PluginManifest,
   readManifest,
@@ -48,13 +46,12 @@ export interface InstalledLocation {
   dir: string;
   origin: PluginOrigin;
   expectedFingerprint?: string;
-  ignoreRootEntry?: string;
   assertLocation?(): void;
 }
 export interface InstalledSelection {
   all(): ReadonlyMap<string, InstalledLocation>;
   one(id: string): InstalledLocation | undefined;
-  changed?(ids: readonly string[]): void;
+  changed(ids: readonly string[]): void;
 }
 function freeze<T>(value: T): T {
   if (value && typeof value === "object") {
@@ -83,14 +80,13 @@ export function readInstalledPlugin(
   location: InstalledLocation,
   previous?: InstalledPlugin,
 ): InstalledPlugin {
-  const { dir, origin, expectedFingerprint, ignoreRootEntry } = location;
+  const { dir, origin, expectedFingerprint } = location;
   let bound = false;
   let source;
   try {
     location.assertLocation?.();
     bound = true;
     source = installedSource(dir, {
-      ignoreRootEntry,
       rejectLinks: expectedFingerprint !== undefined,
     });
     if (
@@ -152,138 +148,40 @@ export function readInstalledPlugin(
     });
   }
 }
+/** Entries of the code a selection finds, rechecked on every read. */
 export class InstalledPluginInventory {
-  #entries = new Map<string, InstalledPlugin>();
-  #snapshot: readonly InstalledPlugin[] = [];
-  #initialized = false;
-  #revision = 0;
-  #validationError: unknown;
-  constructor(
-    private readonly roots: readonly {
-      readonly dir: string;
-      readonly origin: PluginOrigin;
-    }[],
-    private readonly validate: (entries: readonly InstalledPlugin[]) => void =
-      () => {},
-    private readonly selection?: InstalledSelection,
-  ) {}
-  get revision(): number {
-    return this.#revision;
-  }
-  private ensure() {
-    if (!this.#initialized) this.refresh();
-  }
-  private assertValid() {
-    if (this.#validationError) throw this.#validationError;
-  }
-  snapshot(): readonly InstalledPlugin[] {
-    this.ensure();
-    this.assertValid();
-    return this.#snapshot;
-  }
-  get(id: string): InstalledPlugin | undefined {
-    this.snapshot();
-    return this.#entries.get(id);
-  }
-  private read(id: string, location: InstalledLocation): InstalledPlugin {
+  #entries: ReadonlyMap<string, InstalledPlugin> = new Map();
+  constructor(private readonly selection: InstalledSelection) {}
+  #read(id: string, location: InstalledLocation): InstalledPlugin {
     return readInstalledPlugin(id, location, this.#entries.get(id));
   }
-  private publish(entries: Map<string, InstalledPlugin>) {
-    const changedIds = this.selection?.changed
-      ? [...new Set([...this.#entries.keys(), ...entries.keys()])].filter(
-        (id) => this.#entries.get(id) !== entries.get(id),
-      )
-      : undefined;
-    const changed = !this.#initialized || entries.size !== this.#entries.size ||
-      [...entries].some(([id, entry]) => this.#entries.get(id) !== entry);
-    const next = [...entries.values()];
-    // A targeted admission may discover an ID before the next ordered scan.
-    // Adopt that scan's order without inventing another installed-source change.
-    const reordered = this.#snapshot.some((entry, index) =>
-      entry.id !== next[index]?.id
-    );
-    if (changed || reordered) {
-      this.#entries = entries;
-      this.#snapshot = Object.freeze(next);
-    }
-    if (changed) {
-      this.#revision++;
-      this.#initialized = true;
-      this.#validationError = undefined;
-      try {
-        this.validate(this.#snapshot);
-      } catch (error) {
-        this.#validationError = error;
-      }
-    }
-    this.assertValid();
-    if (changedIds?.length) this.selection?.changed?.(changedIds);
+  #publish(entries: ReadonlyMap<string, InstalledPlugin>): void {
+    const before = this.#entries;
+    this.#entries = entries;
+    const changed = [...new Set([...before.keys(), ...entries.keys()])]
+      .filter((id) => before.get(id) !== entries.get(id));
+    if (changed.length) this.selection.changed(changed);
   }
   refresh(): readonly InstalledPlugin[] {
-    const selected = this.selection?.all() ?? this.legacySelection();
-    const entries = new Map<string, InstalledPlugin>();
-    for (const [id, location] of selected) {
-      entries.set(id, this.read(id, location));
-    }
-    this.publish(entries);
-    return this.#snapshot;
-  }
-  private legacySelection(): ReadonlyMap<string, InstalledLocation> {
-    const selected = new Map<string, InstalledLocation>();
-    for (const root of this.roots) {
-      for (const dir of discoverPluginDirs(root.dir)) {
-        selected.set(path.basename(dir), { dir, origin: root.origin });
-      }
-    }
-    return selected;
+    const entries = new Map(
+      [...this.selection.all()].map(([id, location]) => [
+        id,
+        this.#read(id, location),
+      ]),
+    );
+    this.#publish(entries);
+    return [...entries.values()];
   }
   current(id: string): InstalledPlugin | undefined {
     pluginId(id);
-    this.ensure();
-    const selected = this.selection
-      ? this.selection.one(id)
-      : this.legacyOne(id);
-    const entry = selected ? this.read(id, selected) : undefined;
+    const location = this.selection.one(id);
+    const entry = location && this.#read(id, location);
     if (entry !== this.#entries.get(id)) {
       const entries = new Map(this.#entries);
       if (entry) entries.set(id, entry);
       else entries.delete(id);
-      this.publish(entries);
+      this.#publish(entries);
     }
-    this.assertValid();
     return entry;
-  }
-  private legacyOne(id: string): InstalledLocation | undefined {
-    let selected: InstalledLocation | undefined;
-    for (const root of this.roots) {
-      const dir = path.join(root.dir, id);
-      try {
-        if (Deno.lstatSync(dir).isDirectory) {
-          selected = { dir, origin: root.origin };
-        }
-      } catch (error) {
-        if (!(error instanceof Deno.errors.NotFound)) throw error;
-      }
-    }
-    return selected;
-  }
-  lease(id: string): InstalledPluginLease {
-    const entry = this.current(id);
-    const conflict = () =>
-      new PluginContractError(
-        409,
-        "plugin_settings_source_conflict",
-        "plugin installed configuration source changed",
-      );
-    if (!entry?.manifest || !entry.fingerprint) throw conflict();
-    return {
-      entry,
-      assertCurrent: () => {
-        try {
-          if (this.current(id) === entry) return;
-        } catch { /* fail closed */ }
-        throw conflict();
-      },
-    };
   }
 }

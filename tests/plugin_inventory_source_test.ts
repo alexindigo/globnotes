@@ -288,12 +288,12 @@ Deno.test("inventory owner: addressed settings validate failed and disabled entr
     );
     assertThrows(() => b.manager.validateConfiguration(), PluginContractError);
     assertThrows(
-      () => b.manager.installed.get("inventory-probe"),
+      () => b.manager.network.settingsContext("inventory-probe"),
       PluginContractError,
     );
     await Deno.writeTextFile(`${b.dir}/manifest.json`, raw);
     b.manager.validateConfiguration();
-    assert(b.manager.installed.get("inventory-probe")?.manifest);
+    b.manager.network.settingsContext("inventory-probe").assertCurrent();
   } finally {
     await b.close();
   }

@@ -192,6 +192,7 @@ async function atomicReplace(
   revalidate: () => void,
   assertFinal?: () => void,
   transition?: PreparedSettingsCommit,
+  committed?: () => void,
 ): Promise<void> {
   const bytes = new TextEncoder().encode(
     JSON.stringify(values, null, 2) + "\n",
@@ -224,6 +225,7 @@ async function atomicReplace(
       assertFinal?.();
       Deno.renameSync(temporary, file);
       transition?.fenceCommittedSettings();
+      committed?.();
     });
   } catch (error) {
     failed = true;
@@ -626,7 +628,12 @@ export interface PolicyAdapters extends Pick<PersistenceAdapters, "commit"> {
   readonly plugins: {
     current(id: string): PolicyEntry | undefined;
     all(): readonly PolicyEntry[];
+    /** A version is stored on this server, accepted here or not. */
+    stored(id: string): boolean;
   };
+  /** Right after a policy replaced the file, before anything else can run.
+   * `id` is the plugin it was about. */
+  committed(id?: string): void;
 }
 function validateAccepted(value: unknown): void {
   for (const [id, input] of Object.entries(record(value, "policy accepted"))) {
@@ -661,6 +668,9 @@ function validatePolicy(value: Record<string, unknown> | null): PluginPolicy {
     );
   }
 }
+const without = (ids: readonly string[] = [], id: string) =>
+  ids.filter((one) => one !== id);
+
 /** The one on/off rule. A source plugin is in a vault's list because the vault
  * accepted it, so only turning it off counts. */
 export function policyEnables(
@@ -756,6 +766,7 @@ export class PluginPolicyStore {
       metadata: PluginPolicyMetadata,
     ) => PluginPolicy,
     settingsGuard?: () => void,
+    id?: string,
   ) {
     return await serialize(this.file(), async () => {
       const before = await this.snapshot();
@@ -785,6 +796,8 @@ export class PluginPolicyStore {
           }
         },
         settingsGuard,
+        undefined,
+        () => this.adapters.committed(id),
       );
       return await this.read();
     });
@@ -799,20 +812,52 @@ export class PluginPolicyStore {
     if (typeof enabled !== "boolean") {
       stateError("invalid_plugin_policy", "enabled must be a boolean", 422);
     }
-    return await this.write(expected, (policy) => {
-      const source = this.adapters.plugins.current(id)?.origin.kind ===
-        "source";
-      const without = (ids: string[] = []) => ids.filter((one) => one !== id);
-      return {
+    return await this.write(
+      expected,
+      (policy) => {
+        const entry = this.adapters.plugins.current(id);
+        if (enabled && !entry && this.adapters.plugins.stored(id)) {
+          stateError(
+            "plugin_not_accepted",
+            "this vault did not accept a version of the plugin",
+          );
+        }
+        return {
+          ...policy,
+          // `enabled` says nothing about a source plugin. It keeps the choice
+          // made for a built-in plugin or folder with the same ID.
+          ...(entry?.origin.kind === "source" ? {} : {
+            enabled: [
+              ...without(policy.enabled, id),
+              ...(enabled ? [id] : []),
+            ],
+          }),
+          disabled: [...without(policy.disabled, id), ...(enabled ? [] : [id])],
+        };
+      },
+      settingsGuard,
+      id,
+    );
+  }
+  /** Runs this version in the vault from now on, turned on. `assertFinal` is
+   * checked last, right before the policy is replaced. */
+  async accept(
+    id: string,
+    version: AcceptedVersion,
+    expected: { revision: number; signature: string },
+    assertFinal: () => void,
+  ) {
+    pluginId(id);
+    return await this.write(
+      expected,
+      (policy) => ({
         ...policy,
-        // `enabled` says nothing about a source plugin. It keeps the choice
-        // made for a built-in plugin or folder with the same ID.
-        ...(source ? {} : {
-          enabled: [...without(policy.enabled), ...(enabled ? [id] : [])],
-        }),
-        disabled: [...without(policy.disabled), ...(enabled ? [] : [id])],
-      };
-    }, settingsGuard);
+        accepted: { ...policy.accepted, [id]: version },
+        disabled: without(policy.disabled, id),
+      }),
+      assertFinal,
+      id,
+    );
   }
   async setAutoEnable(
     autoEnable: boolean,

@@ -301,9 +301,6 @@ for (const source of ["toml", "environment"] as const) {
       const WorkerConstructor = globalThis.Worker;
       let starts = 0;
       let manager: ReturnType<typeof createPluginManager> | undefined;
-      let runtime:
-        | ReturnType<NonNullable<typeof manager>["configureRuntime"]>
-        | undefined;
       try {
         for (const id of ["active", "inactive"]) {
           await fixture.install(id, {
@@ -356,13 +353,6 @@ for (const source of ["toml", "environment"] as const) {
             PluginContractError,
           );
           assertFalse(error.message.includes("SECRET"));
-          assertThrows(() => manager!.start(), PluginContractError);
-          runtime = manager.configureRuntime({
-            operational: () => true,
-            writable: () => true,
-            commit: persistence.commit,
-          });
-          await assertRejects(() => runtime!.reconcile(), PluginContractError);
         }
         assertEquals(starts, 0);
         assertEquals(
@@ -382,7 +372,6 @@ for (const source of ["toml", "environment"] as const) {
       } finally {
         globalThis.Worker = WorkerConstructor;
         manager?.stop();
-        await runtime?.close();
         await fixture.dispose();
       }
     });

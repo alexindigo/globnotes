@@ -4,7 +4,7 @@ import { loadInstanceConfig } from "./loader.ts";
 import { pluginSettings } from "./consumers.ts";
 import { snapshotEnvironment } from "../environment.ts";
 import { parseAllowedHosts } from "../host_admission.ts";
-import { PluginManager } from "../plugins/manager.ts";
+import { PluginSettingsEnvironment } from "../plugins/settings_environment.ts";
 import { readAppVersion } from "../version.ts";
 import { join, resolve } from "@std/path";
 import { BoundFileStore } from "./file_store.ts";
@@ -55,10 +55,11 @@ export function launchProjection(env: Record<string, string>, prepare = false) {
   );
   parseAllowedHosts(instance.server.allowedhosts.join(","));
   const available = declared.filter(({ notes }) => isReadableDirectory(notes));
-  for (const { name, notes, metadata } of available) {
-    new PluginManager(notes, undefined, undefined, metadata, {
-      settings: pluginSettings(instance, vaults[name]),
-    }).validateConfiguration();
+  // The form only. Whether a pin fits a plugin depends on the code the vault
+  // runs, and is checked when that vault opens.
+  for (const { name } of available) {
+    const { addressed } = pluginSettings(instance, vaults[name]);
+    new PluginSettingsEnvironment(addressed.raw, addressed.source);
   }
   const safeToOwn = (directory: string) =>
     declared.every(({ notes }) => !containsDirectoryPath(directory, notes));

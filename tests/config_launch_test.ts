@@ -198,6 +198,48 @@ Deno.test("config launch: invalid launcher configuration stops before mkdir/chow
     assertEquals(directoryNames(`${root}/vault's ; $(unrequested)`), []);
   }));
 
+Deno.test("config launch: pins are checked for their form only, whatever plugin code or policy the vault has", () =>
+  fixture((root, env) => {
+    const mark = `${root}/metadata/_/plugins/globnotes-mark`;
+    Deno.mkdirSync(mark, { recursive: true });
+    Deno.writeTextFileSync(
+      `${mark}/manifest.json`,
+      JSON.stringify({
+        id: "globnotes-mark",
+        settings: [{
+          id: "options",
+          label: "Options",
+          renderer: { kind: "declarative-v1", version: 1 },
+          fields: [{ key: "color", label: "Color", type: "text", default: "" }],
+        }],
+      }),
+    );
+    const state = `${root}/metadata/globnotes`;
+    Deno.mkdirSync(state, { recursive: true });
+    const accepted = JSON.stringify({
+      accepted: { shared: { fingerprint: "a".repeat(64), guards: [] } },
+    });
+    const launch = (pins: string) =>
+      launchProjection({ ...env, GLOBNOTES_GLOBNOTES_PLUGINS_SETTINGS: pins })
+        .LAUNCH_PORT;
+    for (const policy of [accepted, "{corrupt"]) {
+      Deno.writeTextFileSync(`${state}/plugins.json`, policy);
+      assertEquals(
+        launch(JSON.stringify({
+          shared: { options: { message: "pinned" } },
+          "globnotes-mark": { options: { color: "red" } },
+        })),
+        "18765",
+      );
+    }
+    for (const malformed of ["[]", "SECRET", '{"a/b":{}}']) {
+      const error = assertThrows(() => launch(malformed), Error);
+      assert(error.message.includes("plugins.settings"));
+      assertFalse(error.message.includes("SECRET"));
+    }
+    return Promise.resolve();
+  }));
+
 Deno.test("config launch: prepare rejects metadata inside an absent declared vault without creating the vault", () =>
   fixture(async (root, env) => {
     const notes = `${root}/not-mounted`;

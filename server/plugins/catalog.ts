@@ -6,8 +6,7 @@ import * as path from "@std/path";
 import { logger } from "../logger.ts";
 import {
   type InstalledLocation,
-  type InstalledPluginInventory,
-  InstalledPluginInventory as Inventory,
+  InstalledPluginInventory,
 } from "./inventory.ts";
 import { discoverPluginDirs } from "./manifest.ts";
 
@@ -22,11 +21,8 @@ interface Lifetime {
   assertCurrent(): void;
 }
 
-export interface PluginCatalogReader {
-  readonly installed: Pick<
-    InstalledPluginInventory,
-    "current" | "get" | "snapshot" | "refresh" | "lease" | "revision"
-  >;
+export interface SharedPlugins {
+  readonly installed: Pick<InstalledPluginInventory, "current" | "refresh">;
   /** Every observer hears of a change, whoever's read noticed it. */
   subscribe(observer: SourceObserver): () => void;
 }
@@ -105,18 +101,11 @@ export function openSharedPlugins(options: {
     }
   }
 
-  const inventory = new Inventory([], undefined, { all, one, changed });
-  const reader: PluginCatalogReader = Object.freeze({
+  const inventory = new InstalledPluginInventory({ all, one, changed });
+  const reader: SharedPlugins = Object.freeze({
     installed: Object.freeze({
       current: inventory.current.bind(inventory),
-      get: inventory.current.bind(inventory),
-      snapshot: inventory.refresh.bind(inventory),
       refresh: inventory.refresh.bind(inventory),
-      lease: inventory.lease.bind(inventory),
-      get revision() {
-        reads.assertCurrent();
-        return inventory.revision;
-      },
     }),
     subscribe(observer: SourceObserver) {
       admission.assertCurrent();

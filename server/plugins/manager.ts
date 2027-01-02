@@ -21,8 +21,10 @@ import {
 } from "./host.ts";
 import { guardsOf } from "./guards.ts";
 import { pluginCodePath, type PluginManifest } from "./manifest.ts";
-import { type InstalledPlugin, InstalledPluginInventory } from "./inventory.ts";
-import { BUNDLED_PLUGIN_ROOT, type PluginCatalogReader } from "./catalog.ts";
+import type { InstalledPlugin } from "./inventory.ts";
+import type { SharedPlugins } from "./catalog.ts";
+import type { SourceVersionReader } from "./source_versions.ts";
+import { type VaultPlugin, VaultPlugins } from "./vault_plugins.ts";
 import { type PluginReads, renderPluginRpc } from "./rpc.ts";
 import { PluginRuntime, type RuntimeAdapters } from "./runtime.ts";
 import { CHANGES_API_VERSION } from "./change_contract.ts";
@@ -34,11 +36,10 @@ import {
   type PluginStatus,
 } from "./contracts.ts";
 import {
+  type AcceptedVersion,
   type PersistenceAdapters,
   PluginDataStore,
-  type PluginPolicy,
   PluginPolicyStore,
-  policyEnables,
 } from "./data.ts";
 import {
   type NetworkPlugin,
@@ -105,10 +106,12 @@ export interface DriverOwners {
   suspend(): void;
 }
 export interface PluginManagerOptions {
+  /** Built-in plugins and operator folders. */
+  shared: SharedPlugins;
+  /** Source plugins stored on this server. */
+  versions: SourceVersionReader;
   settings?: PluginSettings;
   settingsEnvironment?: PluginSettingsEnvironment;
-  internalRoot?: string;
-  catalog?: PluginCatalogReader;
   persistence?: PersistenceAdapters;
   reservedRoots?: RuntimeAdapters["reservedRoots"];
   foreignVaultRoots?: RuntimeAdapters["foreignVaultRoots"];
@@ -126,7 +129,9 @@ export class PluginManager {
   readonly policy: PluginPolicyStore;
   readonly network: PluginNetworkRequests;
   readonly settingsEnvironment: PluginSettingsEnvironment;
-  readonly installed: PluginCatalogReader["installed"];
+  /** What this vault may run. Nothing here reads the shared code or the
+   * stored versions around it, except to accept a version. */
+  readonly installed: VaultPlugins;
   /** Names this vault in the log. */
   readonly vaultName: string;
   private readonly vaultPath: string;
@@ -159,10 +164,10 @@ export class PluginManager {
 
   constructor(
     vaultPath: string,
-    rpc?: RpcHandler,
-    workerCount?: number,
-    statePath?: string,
-    options: PluginManagerOptions = {},
+    rpc: RpcHandler | undefined,
+    workerCount: number | undefined,
+    statePath: string | undefined,
+    options: PluginManagerOptions,
   ) {
     const settings = options.settings ??
       pluginSettings(config(), loadVaultConfig("globnotes", null, {}));
@@ -175,6 +180,7 @@ export class PluginManager {
       statePath: this.statePath,
       reservedRoots: options.reservedRoots,
       foreignVaultRoots: options.foreignVaultRoots,
+      mediatedRender: true,
     });
     this.workerCount = workerCount ?? settings.renderWorkers;
     this.options = options;
@@ -188,19 +194,6 @@ export class PluginManager {
         settings.addressed.raw,
         settings.addressed.source,
       );
-    this.installed = options.catalog?.installed ?? new InstalledPluginInventory(
-      [
-        {
-          dir: options.internalRoot ?? BUNDLED_PLUGIN_ROOT,
-          origin: { kind: "built-in" },
-        },
-        {
-          dir: path.join(this.statePath, "plugins"),
-          origin: { kind: "folder" },
-        },
-      ],
-      (entries) => this.validatePins(entries),
-    );
     this.networkCommit = (effect) =>
       options.persistence?.commit(effect) ??
         Promise.reject(
@@ -211,16 +204,16 @@ export class PluginManager {
     this.policy = new PluginPolicyStore(
       this.statePath,
       {
-        commit: (effect) =>
-          this.networkCommit(async () => {
-            const result = await effect();
-            // Policy replacement has settled: retire both server roles before yielding again.
-            this.retireUndesiredOwners();
-            return result;
-          }),
+        commit: (effect) => this.networkCommit(effect),
         plugins: {
           current: (id) => this.installed.current(id),
           all: () => this.installed.refresh(),
+          stored: (id) => options.versions.has(id),
+        },
+        // Retire every server role of what the policy no longer runs.
+        committed: (id) => {
+          if (id !== undefined) this.installed.current(id);
+          this.retireUndesiredOwners();
         },
       },
       {
@@ -228,9 +221,14 @@ export class PluginManager {
         pin: settings.autoEnablePin,
       },
     );
+    this.installed = new VaultPlugins(
+      options.shared,
+      options.versions,
+      () => this.policy.selection(),
+    );
     this.network = new PluginNetworkRequests(this.statePath, {
       settingsEnvironment: this.settingsEnvironment,
-      codeBoundConsent: !!options.catalog,
+      codeBoundConsent: true,
       commit: (effect) => this.networkCommit(effect),
       plugins: () => this.networkPlugins(),
       plugin: (id) => {
@@ -258,30 +256,8 @@ export class PluginManager {
     });
   }
 
-  /** Invalid overrides remain visible failures; they never select an older implementation. */
-  private inventory(policy: PluginPolicy): readonly InstalledPlugin[] {
-    const entries = new Map(
-      this.installed.refresh().map((entry) => [entry.id, entry]),
-    );
-    const head = (policy.order ?? []).map((id) => entries.get(id)).filter((
-      entry,
-    ): entry is InstalledPlugin => entry !== undefined);
-    const ordered = new Set(head.map((entry) => entry.id));
-    return [
-      ...head,
-      ...[...entries.values()].filter((entry) => !ordered.has(entry.id)),
-    ];
-  }
-  private policyInventory(
-    { policy, automatic }: ReturnType<PluginPolicyStore["selection"]>,
-  ) {
-    return this.inventory(policy).map((entry) => ({
-      ...entry,
-      enabled: policyEnables(policy, entry, automatic),
-    }));
-  }
   private networkPlugins(): NetworkPlugin[] {
-    return this.inventory(this.policy.selection().policy).map((entry) =>
+    return this.installed.view().plugins.map((entry) =>
       this.networkPlugin(entry)
     );
   }
@@ -298,8 +274,7 @@ export class PluginManager {
   }
   /** Startup preflight seam; no workers, approvals or saved settings are created. */
   validateConfiguration(): void {
-    const entries = this.inventory(this.policy.selection().policy);
-    if (this.options.catalog) this.validatePins(entries);
+    this.validatePins(this.installed.refresh());
   }
   private validatePins(entries: readonly InstalledPlugin[]): void {
     this.settingsEnvironment.validateInventory(
@@ -311,9 +286,11 @@ export class PluginManager {
   }
   followCatalog(): void {
     if (this.closed || this.releaseCatalog) return;
-    this.releaseCatalog = this.options.catalog?.subscribe((ids) =>
-      this.sourceChanged(ids)
-    );
+    const releases = [
+      this.installed.subscribe((ids) => this.sourceChanged(ids)),
+      this.installed.follow(() => this.inventoryChanged("settings")),
+    ];
+    this.releaseCatalog = () => releases.forEach((release) => release());
   }
   private sourceChanged(ids: readonly string[]): void {
     if (!this.admitted()) return;
@@ -325,6 +302,11 @@ export class PluginManager {
         this.track(this.serviceRuntime.retireOwner(id, undefined, true));
       }
     }
+    this.reconcileSources();
+    this.inventoryChanged("catalog");
+  }
+  /** Starts what the list now holds, after any earlier change. */
+  private reconcileSources(): Promise<void> {
     const job = (this.sourceReconciliation ?? Promise.resolve()).then(
       async () => {
         if (!this.admitted()) return;
@@ -334,12 +316,52 @@ export class PluginManager {
       logger.error(`Installed source reconciliation failed: ${error}`)
     );
     this.sourceReconciliation = job;
-    this.inventoryChanged("catalog");
+    return job;
+  }
+  /** A stored version this vault can run as its settings are now. */
+  private acceptable(id: string, fingerprint: string): AcceptedVersion {
+    const { shared, versions } = this.options;
+    const refuse = (code: string, detail: string): never => {
+      throw new PluginContractError(409, code, detail);
+    };
+    versions.assertSettled();
+    const entry = versions.get(id, fingerprint) ??
+      refuse(
+        "plugin_version_missing",
+        "This version of the plugin is not stored on this server.",
+      );
+    const manifest = entry.manifest ??
+      refuse(
+        "plugin_version_damaged",
+        "The stored code of this version is damaged.",
+      );
+    if (shared.installed.current(id)?.origin.kind === "folder") {
+      refuse(
+        "plugin_folder_exists",
+        `The operator placed a folder for plugin '${id}' on this server.`,
+      );
+    }
+    this.settingsEnvironment.pages(id, manifest.settings);
+    return { fingerprint, guards: guardsOf(manifest.hooks) };
+  }
+  /** This vault runs exactly this stored version from now on. Its old owners of
+   * the ID are gone before anything else can run. */
+  async accept(
+    id: string,
+    fingerprint: string,
+    expected: { revision: number; signature: string },
+    settingsGuard: () => void,
+  ) {
+    const version = this.acceptable(id, fingerprint);
+    const result = await this.policy.accept(id, version, expected, () => {
+      this.acceptable(id, fingerprint);
+      settingsGuard();
+    });
+    await this.reconcileSources();
+    return result;
   }
   private enabled(id: string): boolean {
-    const { policy, automatic } = this.policy.selection();
-    const entry = this.installed.current(id);
-    return !!entry && policyEnables(policy, entry, automatic);
+    return !!this.installed.plugin(id)?.enabled;
   }
   private epoch(id: string): number {
     return this.ownerEpochs.get(id) ?? 0;
@@ -396,19 +418,9 @@ export class PluginManager {
     }
   }
 
-  /** Both catalog projections derive order and enablement from the policy
-   * observation that supplied their reported revision. */
-  private catalogSnapshot() {
-    const selection = this.policy.selection();
-    return {
-      metadata: selection.metadata,
-      plugins: this.policyInventory(selection),
-    };
-  }
-
   /** Authoritative inventory includes disabled/failed plugins and only public metadata. */
   async catalog() {
-    const { metadata, plugins } = this.catalogSnapshot();
+    const { selection: { metadata }, plugins } = this.installed.view();
     return {
       contractVersion: PLUGIN_CONTRACT_VERSION,
       changesApiVersion: CHANGES_API_VERSION,
@@ -535,7 +547,7 @@ export class PluginManager {
   /** Reader contribution catalog, built from enabled descriptors rather than by
    * subtracting fields from the administrative inventory above. */
   readerCatalog() {
-    const { metadata, plugins } = this.catalogSnapshot();
+    const { selection: { metadata }, plugins } = this.installed.view();
     return {
       contractVersion: PLUGIN_CONTRACT_VERSION,
       changesApiVersion: CHANGES_API_VERSION,
@@ -571,9 +583,7 @@ export class PluginManager {
   private browserSource(fingerprint: string | undefined): {
     sourceGeneration?: string;
   } {
-    return this.options.catalog && fingerprint
-      ? { sourceGeneration: fingerprint }
-      : {};
+    return fingerprint ? { sourceGeneration: fingerprint } : {};
   }
 
   private renderReturn(id: string): { renderReturn?: string } {
@@ -659,7 +669,7 @@ export class PluginManager {
     this.inventoryChanged = (domain) => adapters.changed?.(domain);
     this.serviceRuntime = new PluginRuntime(
       () =>
-        this.policyInventory(this.policy.selection()).map((entry) => ({
+        this.installed.view().plugins.map((entry) => ({
           ...entry,
           hooks: entry.manifest?.hooks ?? entry.hooks ?? [],
         })),
@@ -692,7 +702,7 @@ export class PluginManager {
       reads,
       reservedRoots: this.options.reservedRoots,
       foreignVaultRoots: this.options.foreignVaultRoots,
-      mediatedRender: !!this.options.catalog,
+      mediatedRender: true,
     });
   }
   configureDrivers(owners: DriverOwners): void {
@@ -705,23 +715,22 @@ export class PluginManager {
   driverOwner(
     id: string,
   ): { epoch: number; enabled: boolean; manifest?: PluginManifest } {
-    const enabled = this.enabled(id);
+    // Reading can observe a changed source and advance the epoch.
+    const plugin = this.installed.plugin(id);
     return {
       epoch: this.epoch(id),
-      enabled,
-      manifest: this.installed.current(id)?.manifest,
+      enabled: !!plugin?.enabled,
+      manifest: plugin?.manifest,
     };
   }
   private orderedManifests(): PluginManifest[] {
     return this.orderedSources().map(({ manifest }) => manifest);
   }
   private orderedSources() {
-    return this.enabledSources(
-      this.policyInventory(this.policy.selection()),
-    );
+    return this.enabledSources(this.installed.view().plugins);
   }
   private enabledSources(
-    plugins: readonly (InstalledPlugin & { enabled: boolean })[],
+    plugins: readonly VaultPlugin[],
   ) {
     return plugins.filter(
       (entry): entry is typeof entry & { manifest: PluginManifest } =>
@@ -847,7 +856,7 @@ export class PluginManager {
         },
         this.workerCount,
         {
-          mediatedRender: !!this.options.catalog,
+          mediatedRender: true,
           liveness: this.options.scheduler,
           writable: this.options.renderWritable?.() ?? true,
           effective: policy.effective,
@@ -1069,10 +1078,8 @@ export class PluginManager {
   async reconcileOwners(options: { replaceId?: string } = {}): Promise<void> {
     if (!this.admitted()) return;
     this.retireUndesiredOwners();
-    for (const source of this.inventory(this.policy.selection().policy)) {
-      if (
-        this.enabled(source.id) && this.seenEnabled.get(source.id) === false
-      ) {
+    for (const source of this.installed.view().plugins) {
+      if (source.enabled && this.seenEnabled.get(source.id) === false) {
         this.advance(source.id);
         this.seenEnabled.set(source.id, true);
       }
