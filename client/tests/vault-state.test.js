@@ -107,6 +107,71 @@ describe("vault selection", () => {
     expect(aBefore.current()).toBe(false);
   });
 
+  describe("an address of the page that is open", () => {
+    async function opened({ open = true } = {}) {
+      const capabilities = { canRead: true }, credential = { generation: 0 }, asked = [];
+      const live = { value: null };
+      const owner = createVaultState({ liveProjection: () => live.value, acceptProjection: value => { live.value = value; },
+        io: {
+          getVaults: () => listing([member("A", "first"), member("B", "second")], "named", 1),
+          bindVault: target => ({ getConfig() { asked.push(target.id); return { principal: { kind: "account" }, accountId: "alice", vaultId: target.id, capabilities }; } }),
+        },
+        captureCredential() { const captured = credential.generation; return () => captured === credential.generation; },
+      });
+      if (open) expect((await owner.prepare("/first/Note")).commit()).toBe(true); else await owner.refresh();
+      asked.length = 0;
+      return { owner, live, credential, asked };
+    }
+
+    it("is admitted from the live session, without a request", async () => {
+      const { owner, live, asked } = await opened(), scope = owner.transportScope();
+      const admitted = owner.admitAddress("/first/Note#source:L2");
+      expect([admitted.route.hash, admitted.target.id, admitted.projection === live.value, admitted.current()]).toEqual(["#source:L2", "A", true, true]);
+      expect([admitted.commit(), admitted.commit(), owner.canonical(), scope.current(), asked]).toEqual([true, false, "/first/Note#source:L2", true, []]);
+      await owner.dispose();
+    });
+
+    it.each([
+      ["before any page is open", { open: false }, () => {}],
+      ["without a live session", {}, f => { f.live.value = null; }],
+      ["for a session of another vault", {}, f => { f.live.value = { ...f.live.value, vaultId: "B" }; }],
+      ["for a session of no vault", {}, f => { f.live.value = { ...f.live.value, vaultId: null }; }],
+      ["without read access", {}, f => { f.live.value = { ...f.live.value, capabilities: { canRead: false } }; }],
+      ["under a sign-in whose vault list is not read yet", {}, f => { f.credential.generation++; }],
+    ])("is refused %s", async (_label, options, change) => {
+      const f = await opened(options);
+      change(f);
+      expect([f.owner.admitAddress("/first/Note#edit"), f.asked]).toEqual([null, []]);
+      await f.owner.dispose();
+    });
+
+    it.each(["/second/Note#edit", "/third/Note#edit", "/_/login"])("is refused outside the open vault: %s", async address => {
+      const f = await opened();
+      expect([f.owner.admitAddress(address), f.asked]).toEqual([null, []]);
+      await f.owner.dispose();
+    });
+
+    it.each([
+      ["the session ended", f => { f.live.value = null; }],
+      ["another sign-in replaced it", f => { f.credential.generation++; }],
+      ["a newer address was admitted", f => f.owner.admitAddress("/first/Note#view")],
+    ])("is not committed once %s", async (_label, change) => {
+      const f = await opened(), admitted = f.owner.admitAddress("/first/Note#edit");
+      change(f);
+      expect([admitted.current(), admitted.commit(), f.owner.canonical()]).toEqual([false, false, f.credential.generation ? null : "/first/Note"]);
+      await f.owner.dispose();
+    });
+
+    it("renews the scope of the same account after it signed in again", async () => {
+      const f = await opened(), original = f.owner.transportScope(), expired = f.owner.currentScope();
+      f.credential.generation++;
+      await f.owner.refresh();
+      expect([expired.current(), f.owner.admitAddress("/first/Note#edit").commit()]).toEqual([false, true]);
+      expect([f.owner.currentScope().current(), original.current(), f.asked]).toEqual([true, true, []]);
+      await f.owner.dispose();
+    });
+  });
+
   it("keeps the original vault transport through same-account reauthentication and retires it on departure", async () => {
     let generation = 0, accountId = "alice";
     const canRead = { canRead: true };

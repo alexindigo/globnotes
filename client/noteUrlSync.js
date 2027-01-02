@@ -1,4 +1,5 @@
 import { createUuid } from "../shared/uuid.ts";
+import { announceSavedAddress } from "./addressUpdates.js";
 import { serializeFragment } from "./fragment.js";
 import { appRelativePath, notePath } from "./notePath.js";
 import { navigationCommitted, stageRouteCommitCheck } from "./routeCommitChecks.js";
@@ -38,6 +39,7 @@ export function createNoteUrlSync({
       return ownsPublication();
     }
     validators.set(token, ownsPublication);
+    const withdraw = acknowledgement ? announceSavedAddress(router, fullPath, ownsPublication) : null;
     let applied = false;
     try {
       const settled = publishNoteRoute(router, fullPath, push, acknowledgement ? bindOrigin : undefined);
@@ -55,6 +57,7 @@ export function createNoteUrlSync({
       }
       return applied;
     } finally {
+      withdraw?.();
       // Failed/duplicated/cancelled writes must not authorize a later visit to
       // the same URL. An older completion cannot retire a newer publication.
       if (acknowledgementTransition === token &&

@@ -19,7 +19,8 @@ const prefix = "/notes", account = { login: "alex", password: "native-vault-fixt
 const REFUSED = "That page can't be opened right now. Please try again.";
 const editor = ".content-column .cm-content[contenteditable=true]";
 const top = '[data-modal-top="true"]';
-const loseChecks = url => /\/_\/api\/(vaults|config|auth-check)(\?|$)/.test(url) && "drop";
+const isCheck = url => /\/_\/api\/(vaults|config|auth-check)(\?|$)/.test(url);
+const loseChecks = url => isCheck(url) && "drop";
 const until = (predicate, label) => waitUntil(async () => await predicate() ? done() : pending({ label }), { label, intervalMs: 25 });
 
 // --- The server, and a browser that reaches it through one fixed address ------
@@ -57,10 +58,12 @@ async function world(scope, build) {
 
 async function open(scope, { baseUrl }) {
   const { value: session } = await scope.acquire(() => nativeSession({ port: Number(Deno.env.get("CDP_PORT") ?? 9335) }), page => page.close());
-  const open = new Set(), held = [];
+  const open = new Set(), held = [], checks = [];
   let rule = null;
   session.page.onEvent(({ method, params }) => {
-    if (method === "Network.requestWillBeSent" && params.request.url.includes("/_/api/") && !/changes|events/.test(params.request.url)) open.add(params.requestId);
+    if (method === "Network.requestWillBeSent" && params.request.url.includes("/_/api/") && !/changes|events/.test(params.request.url)) {
+      open.add(params.requestId); if (isCheck(params.request.url)) checks.push(params.request.url);
+    }
     if (["Network.loadingFinished", "Network.loadingFailed"].includes(method)) open.delete(params.requestId);
     if (method !== "Fetch.requestPaused") return;
     const { requestId, request } = params, act = rule?.(request.url, request.method);
@@ -73,7 +76,7 @@ async function open(scope, { baseUrl }) {
     app: !!document.querySelector("[data-app-shell]"), note: document.querySelector(".toast-viewer")?.innerText.match(/\\w+canary/)?.[0] ?? null,
     editor: document.querySelector(${JSON.stringify(editor)}) && [...document.querySelectorAll(${JSON.stringify(editor + " .cm-line")})].map(line => line.textContent).join("\\n"), toasts: window.__toasts ?? [],
   }))()`);
-  const page = { session, view,
+  const page = { session, view, checks,
     quiet: () => until(() => open.size === 0, "no request is on the way"),
     /** From here on, `next(url, method)` decides: "drop" loses the request, "hold" keeps it back. */
     async intercept(next) { rule = next; await session.send("Fetch.enable", { patterns: [{ urlPattern: "*/_/api/*", requestStage: "Request" }] }); },
@@ -93,11 +96,18 @@ async function open(scope, { baseUrl }) {
     /** An address in the app, as a click on a link to it would open it. */
     push: path => session.evaluate(`document.querySelector("#app").__vue_app__.config.globalProperties.$router.push(${JSON.stringify(path)}).catch(() => {}); true`),
     back: (steps = 1) => session.evaluate(`history.go(${-steps}); true`),
+    async toEnd() { await session.click(editor); await session.key("End", { modifiers: 2, windowsVirtualKeyCode: 35 }); },
     async source() {
-      await session.button("Edit", ".content-column"); await session.button("Source", ".content-column");
-      await session.click(editor); await session.key("End", { modifiers: 2, windowsVirtualKeyCode: 35 });
+      await session.button("Edit", ".content-column"); await session.button("Source", ".content-column"); await page.toEnd();
       await session.poll(`/^#source:L\\d+$/.test(location.hash)`); await page.quiet();
     },
+    /** Enter and a line of text, until the address names that line. */
+    async line(text) {
+      await page.toEnd();
+      await session.key("Enter", { windowsVirtualKeyCode: 13 }); await session.type(text);
+      await session.poll(`location.hash === "#source:L" + document.querySelectorAll(${JSON.stringify(editor + " .cm-line")}).length`);
+    },
+    status: () => session.evaluate(`document.querySelector("[data-note-save-status]")?.innerText ?? ""`),
     answer: async choice => { await session.poll(`[...document.querySelectorAll(${JSON.stringify(top)})].some(dialog => dialog.innerText.includes("Save Changes"))`); await session.button(choice, top); },
   };
   return page;
@@ -203,11 +213,84 @@ const pages = {
     await page.session.poll(`!document.querySelector("[data-app-shell]") && document.body.innerText.trim() === "Loading Failed"`);
   },
 };
+// --- Writing goes on while the server gives no answer -------------------------
+
+const SAME = "# Same\n\nalphacanary\n\n## Part\n\nmore\n";
+const typing = {
+  async "server stopped: Enter and typing on keep editor and text, and Save stores all of it later"({ page, stop, start, disk }) {
+    await page.load("/alpha/Same", "alphacanary"); await page.source();
+    const before = await page.view(); page.checks.length = 0;
+    await stop();
+    await page.line("FIRST"); await page.line("SECOND"); await page.line("THIRD");
+    const after = await page.view();
+    assertEquals([after, page.checks], [{ ...before, path: "/alpha/Same#source:L11", editor: `${SAME}\nFIRST\nSECOND\nTHIRD` }, []]);
+    await start();
+    await page.session.button("Save", ".content-column");
+    await until(async () => await disk("Same") === `${SAME}\nFIRST\nSECOND\nTHIRD`, "all of it is on the disk");
+  },
+
+  async "a healthy server and lost checks: typing on and Save work"({ page, disk }) {
+    await page.load("/alpha/Same", "alphacanary"); await page.source(); page.checks.length = 0;
+    await page.intercept(loseChecks);
+    await page.line("FIRST"); await page.line("SECOND");
+    await page.session.button("Save", ".content-column");
+    await until(async () => await disk("Same") === `${SAME}\nFIRST\nSECOND`, "all of it is on the disk");
+    await page.line("LATER"); await page.session.button("Save", ".content-column");
+    await until(async () => await disk("Same") === `${SAME}\nFIRST\nSECOND\nLATER`, "newer text is on the disk");
+    assertEquals([page.checks, (await page.view()).toasts], [[], []]);
+  },
+
+  async "server stopped: Edit, Source, WYSIWYG, Preview, a line link and a heading link work"({ page, stop, start }) {
+    await page.load("/alpha/Same", "alphacanary"); page.checks.length = 0;
+    const { session } = page, rich = ".content-column .ProseMirror[contenteditable=true]", mode = name => session.button(name, ".content-column");
+    await stop();
+    await session.evaluate(`document.querySelector('[data-app-shell] .toast-viewer').insertAdjacentHTML("beforeend", '<a id="to-line" href="#view:L3">line</a><a id="to-part" data-heading-link href="#part">part</a>'); true`);
+    await session.click("#to-line"); await session.poll(`location.hash === "#view:L3"`);
+    await session.click("#to-part"); assertEquals((await page.view()).note, "alphacanary");
+    await mode("Edit"); await session.poll(`!!document.querySelector(${JSON.stringify(editor)}) || !!document.querySelector(${JSON.stringify(rich)})`);
+    await mode("Source"); await page.toEnd();
+    await session.type("TYPED"); await mode("WYSIWYG");
+    await session.poll(`location.hash === "#edit" && document.querySelector(${JSON.stringify(rich)})?.innerText.includes("TYPED")`);
+    await mode("Preview"); await session.poll(`!!document.querySelector(".preview-buffer")`);
+    await mode("Source"); await session.poll(`document.querySelector(${JSON.stringify(editor)})?.innerText.includes("TYPED")`);
+    assertEquals(page.checks, []);
+    await mode("Preview"); await start(); await mode("Source"); await mode("Preview");
+    await session.poll(`document.querySelector(".preview-buffer")?.innerText.includes("TYPED")`);
+  },
+
+  async "after a failed Save, Enter and typing on keep the text"({ page, stop }) {
+    await page.load("/alpha/Same", "alphacanary"); await page.source(); await page.session.type("KEPT");
+    await stop();
+    await page.session.button("Save", ".content-column");
+    await until(async () => (await page.status()).includes("paused"), "the Save failed");
+    await page.line("NEWER"); await page.line("NEWEST");
+    assertEquals((await page.view()).editor, `${SAME}KEPT\nNEWER\nNEWEST`);
+  },
+
+  async "a new note gets its address after its first Save while every check is lost, and the next Save works"({ page, disk }) {
+    await page.load("/alpha/Same", "alphacanary"); await page.push("/_/new?vault=alpha");
+    const shown = `[...document.querySelectorAll(".content-column button")].some(button => button.innerText.trim() === "Source" && button.getClientRects().length)`;
+    await page.session.poll(shown); await page.session.button("Source", ".content-column"); await page.session.click(editor);
+    await page.session.type("SAVED"); await page.quiet();
+    page.checks.length = 0;
+    await page.intercept((url, method) => method === "POST" && /\/_\/api\/notes\?/.test(url) ? "hold" : loseChecks(url));
+    await page.session.button("Save", ".content-column");
+    const release = await page.held();
+    await page.session.type(" NEWER"); await release();
+    await page.session.poll(`location.pathname === "${prefix}/alpha/Untitled"`);
+    const view = await page.view();
+    assertEquals([view.editor, view.toasts, await disk("Untitled"), await page.status()], ["SAVED NEWER", [], "SAVED", ""]);
+    await page.session.button("Save", ".content-column");
+    await until(async () => await disk("Untitled") === "SAVED NEWER", "the newer text is on the disk");
+    assertEquals(page.checks, []);
+  },
+};
+
 const GUEST = new Set(["access withdrawn between the click and its check shows nothing of the new page"]);
 
 // --- The case ---------------------------------------------------------------
 
-const VARIANTS = { pages };
+const VARIANTS = { pages, typing };
 async function run() {
   const { variant } = parseFixtureArguments("unsaved-outage-native", Deno.args);
   const parent = Deno.env.get("GLOBNOTES_E2E_ARTIFACTS") ?? await Deno.makeTempDir({ prefix: "unsaved-outage-native-" });

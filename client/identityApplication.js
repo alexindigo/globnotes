@@ -50,6 +50,7 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
   const prefix = vaultAdapters?.prefix ?? "";
   if (vaultAdapters) {
     vaults = createVaultState({ ...vaultAdapters, io, captureCredential: session.captureCredential, resolve,
+      liveProjection: () => session.key() == null ? null : session.snapshot(),
       acceptProjection(projection) {
         const accepted = session.adopt(projection);
         if (accepted) shell.opened();
