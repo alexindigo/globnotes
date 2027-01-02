@@ -226,7 +226,7 @@ describe("replies that are not errors", () => {
   it("only stored", () => {
     const stored = { version: "1.3.0", fingerprint: "f", state: "ready", accepted: false };
     expect(said({ ...download, ...turnOn }, stored)).toEqual(status("Version 1.3.0 is on this server now."));
-    expect(said({ ...download, ...turnOn }, stored, { browsing: true })).toEqual(status("Version 1.3.0 is installed. Turn it on in Plugins to use it in this vault."));
+    expect(said({ ...download, ...turnOn }, stored, { browsing: true })).toEqual({ ...status("Version 1.3.0 is installed. Turn it on in Plugins to use it in this vault."), inBrowse: true });
     expect(said(download, { ...stored, code: "plugin_not_accepted", detail: "It did not work." })).toEqual(alert("Version 1.3.0 is on this server now, but this vault still uses 1.2.0. It did not work."));
     expect(said(download, { ...stored, code: "plugin_version_damaged", detail: "x" }, { present: broken("damaged") })).toEqual(alert("Version 1.3.0 is on this server now, but this vault does not use it. The copy on this server is damaged. Check for updates to install it again."));
     expect(said(download, { ...stored, code: "plugin_turned_off", detail: "x" }).again).toBe("The plugin was turned off meanwhile.");

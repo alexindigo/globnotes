@@ -100,9 +100,10 @@ const problem = text => ({ text, tone: "alert" });
 
 export const alreadyUses = version => status(`This vault already uses ${version}.`);
 export const alreadyOff = version => status(`This vault already has ${version}, turned off.`);
-export const installedText = (version, browsing) => status(browsing
-  ? `Version ${version} is installed. Turn it on in Plugins to use it in this vault.`
-  : `Version ${version} is on this server now.`);
+/** `inBrowse`: it sends to Plugins, so it ends there. */
+export const installedText = (version, browsing) => browsing
+  ? { ...status(`Version ${version} is installed. Turn it on in Plugins to use it in this vault.`), inBrowse: true }
+  : status(`Version ${version} is on this server now.`);
 
 const keysOf = scopes => new Set(KINDS.flatMap(kind => scopes[kind]).map(permissionScopeKey));
 const names = rows => rows.map(({ scope }) => scopeName(scope)).join(", ");
@@ -132,7 +133,8 @@ export function acceptedText({ review, ticks }, { allowed, dropped }) {
 }
 
 /** What a reply that is not an error means. `then` is there if the review has
- * to be read again. `asked`: the review, its ticks and where it was opened. */
+ * to be read again. `asked`: the review, its ticks, and `browsing` if
+ * Browse is on screen. */
 export function replyText(asked, reply) {
   const { review, present, browsing } = asked;
   if (reply.state === "recovery-required") return problem(NEEDS_RESTART);

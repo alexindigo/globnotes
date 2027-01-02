@@ -410,6 +410,28 @@ describe("reading sources", () => {
     const f = fixture({ catalog: { ...waiting, sources } }); await f.unknown(); await f.controller.openBrowse(); expect([asked(f).length, f.step().name]).toEqual([2, "unknown"]);
     const g = ready(); g.writable.value = false; await g.controller.openBrowse(); await g.controller.checkForUpdates(); await g.controller.retrySource("official"); expect([asked(g), g.controller.snapshot().browsing]).toEqual([[], false]);
   });
+  const fromBrowse = { ...download, browsing: "official" }, fresh = review({ fingerprint: null, expected: null }), nowStored = { version: "1.1.0", fingerprint: "f1", state: "ready", accepted: false };
+  async function inBrowse(catalog = list([], { sources })) { const f = fixture({ catalog }); f.io.readReview.mockResolvedValue(fresh); await f.controller.openBrowse(); return f; }
+  it("going back ends the text that sends to Plugins", async () => {
+    const f = await inBrowse(); f.io.install.mockResolvedValueOnce(nowStored); await f.controller.openReview(fromBrowse); await f.controller.confirm();
+    expect(f.said()).toEqual(["journal", "status", "Version 1.1.0 is installed. Turn it on in Plugins to use it in this vault."]);
+    f.controller.closeBrowse(); expect(f.notice()).toBeNull();
+  });
+  it("going back keeps a failure, and that an update is used", async () => {
+    const f = await inBrowse(); f.io.readReview.mockRejectedValueOnce(lost()); await f.controller.openReview(fromBrowse); const failure = f.notice();
+    f.controller.closeBrowse(); expect([f.notice() === failure, failure.tone]).toEqual([true, "alert"]);
+    const g = await inBrowse(list([plugin({ version: "1.0.0" })], { sources })); g.io.readReview.mockResolvedValue(review({ fingerprint: null, runs: "1.0.0", enabled: true, accepted: "f0", connections: [] })); g.io.install.mockResolvedValueOnce({ ...nowStored, ...reply() });
+    await g.controller.openReview(fromBrowse); await g.controller.confirm(); g.controller.closeBrowse(); expect(g.said()).toEqual(["journal", "status", "This vault uses 1.1.0 now."]);
+  });
+  it("going back keeps an unknown outcome, and its answer is for the page on screen", async () => {
+    const f = await inBrowse(); f.io.install.mockRejectedValue(lost()); f.server.list = false; await f.controller.openReview(fromBrowse); await f.controller.confirm(); await flush();
+    f.controller.closeBrowse(); expect(f.step().name).toBe("unknown");
+    f.server.list = { ...waiting, sources }; await f.controller.check(); expect(f.said()).toEqual(["journal", "status", "Version 1.1.0 is on this server now."]);
+    // Not confirmed yet: that stays too, and the next list corrects it.
+    const g = await inBrowse(); g.io.install.mockRejectedValueOnce(lost()); await g.controller.openReview(fromBrowse); await g.controller.confirm(); await flush(); g.controller.closeBrowse();
+    expect(g.said()).toEqual(["journal", "alert", `This page can't confirm that version 1.1.0 was saved. ${later}`]);
+    g.current.value = { ...waiting, sources }; expect(g.said()).toEqual(["journal", "status", "Version 1.1.0 is on this server now."]);
+  });
   it("what was said ends when Settings closes; an unknown outcome and the lists stay", async () => {
     const f = ready(); f.io.readReview.mockRejectedValueOnce(lost()); await f.controller.openReview(turnOn); await f.controller.checkForUpdates(); expect(f.notice()).not.toBeNull();
     f.controller.closed(); expect([f.notice(), f.controller.snapshot().checked, names(f)]).toEqual([null, "none", { official: "listed", homelab: "listed" }]);
