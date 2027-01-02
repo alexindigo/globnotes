@@ -53,6 +53,20 @@ describe("the Plugins page", () => {
     await wrapper.get('[aria-label="Turn on Journal"]').trigger("click"); await wrapper.get('[aria-label="Review update of Draw"]').trigger("click");
     expect(wrapper.props("onVersionReview").mock.calls).toEqual([[target], [{ id: "draw" }]]);
   });
+  it("automatic updates come right after new plugins, each with its own switch and recovery", async () => {
+    const autoUpdate = { value: false, canToggle: true, help: "When on.", note: "", recovery: null }, onAutoEnable = vi.fn(), onAutoUpdate = vi.fn();
+    const wrapper = show([], { autoUpdate, onAutoEnable, onAutoUpdate, sources: { text: "Official.", restart: "" } });
+    const labels = () => wrapper.findAll(".setting-row-label").map(label => label.text()), update = () => wrapper.get('[data-plugin-policy="auto-update"]');
+    expect(labels()).toEqual(["Turn on new plugins automatically", "Update plugins automatically", "Plugin sources"]);
+    const button = update().get("[role=switch]"), named = name => document.getElementById(button.attributes(name)).textContent;
+    expect([button.attributes("aria-checked"), named("aria-labelledby"), named("aria-describedby")]).toEqual(["false", "Update plugins automatically", "When on."]);
+    await button.trigger("click"); expect([onAutoUpdate.mock.calls.length, onAutoEnable.mock.calls.length]).toEqual([1, 0]);
+    await wrapper.setProps({ autoUpdate: { ...autoUpdate, value: true, canToggle: false, note: "Set by the server configuration" } });
+    expect([update().find("[role=switch]").exists(), update().get(".setting-row-control").text(), update().get("[role=note]").text()]).toEqual([false, "On", "Set by the server configuration"]);
+    await wrapper.setProps({ autoUpdate: { ...autoUpdate, canToggle: false, recovery: { text: "Not known.", canReview: true } } });
+    expect(wrapper.findAll("[data-inventory-recovery]").map(one => [one.get("p").text(), one.element.previousElementSibling === update().element])).toEqual([["Not known.", true]]);
+    await wrapper.setProps({ autoUpdate: null }); expect(labels()).toEqual(["Turn on new plugins automatically", "Plugin sources"]);
+  });
   it("one group without a heading, and no sources row before the list is read", () => {
     const wrapper = show([{ id: "built-in", rows: [row("mark")] }]); expect([wrapper.findAll("h3").length, wrapper.find("[data-plugin-sources]").exists()]).toEqual([0, false]);
   });

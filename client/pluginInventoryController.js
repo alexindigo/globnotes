@@ -6,6 +6,11 @@ import { blocked, KEPT, PROCEED, SETTLE } from "./settingsDeparture.js";
 const pluginsPage = Object.freeze({ id: "core:plugins", label: "Plugins" });
 const copy = value => JSON.parse(JSON.stringify(value));
 const sameBase = (left, right) => !!left && !!right && left.revision === right.revision && left.signature === right.signature;
+/** The switches of the vault's policy, by the type of their intent. */
+const policySwitches = {
+  "auto-enable": { setting: "autoEnable", source: "autoEnableSource", label: "Auto-enable policy" },
+  "auto-update": { setting: "autoUpdate", source: "autoUpdateSource", label: "Auto-update policy" },
+};
 const rejectedCodes = new Set(["plugin_policy_conflict", "invalid_plugin_policy", "policy_pinned"]);
 
 /** One retained policy intent and reservation shared by enablement/default writes.
@@ -36,7 +41,7 @@ export function createPluginInventoryController({ getCatalog, getSession, writab
     return { ...state, intent: state.intent ? copy(state.intent) : null, busy: busy(), hasWork: hasWork(),
       canMutate: writable() && !hasWork(), canReview: !!task && !busy(), canRetry,
       canDiscard: !!task && !busy() && (!state.unknown || state.reviewed),
-      label: task?.intent.type === "auto-enable" ? "Auto-enable policy" : `Plugin enablement: ${task?.intent.id ?? ""}` };
+      label: policySwitches[task?.intent.type]?.label ?? `Plugin enablement: ${task?.intent.id ?? ""}` };
   }
   function retainFailure(target, error, unknown) {
     if (task !== target || disposed) return;
@@ -69,7 +74,7 @@ export function createPluginInventoryController({ getCatalog, getSession, writab
   }
   function validPreparation(target) {
     return current(target) && writable() && sameBase(target.base, policy()) &&
-      (target.intent.type === "auto-enable" || getCatalog()?.plugins.some(plugin => plugin.id === target.intent.id));
+      (target.intent.type in policySwitches || getCatalog()?.plugins.some(plugin => plugin.id === target.intent.id));
   }
   async function execute(target) {
     state.preparing = true; state.pending = true; state.status = "preparing"; state.error = "";
@@ -84,7 +89,7 @@ export function createPluginInventoryController({ getCatalog, getSession, writab
       const operation = Promise.resolve().then(() => {
         if (!validPreparation(target)) throw Object.assign(Error("Inventory admission retired before dispatch; no request was sent."), { inventoryUnsent: true });
         target.sent = true;
-        return target.intent.type === "enabled" ? writeEnabled(target.intent.id, target.intent.value, copy(target.base)) : writePolicy(target.intent.value, copy(target.base));
+        return target.intent.type === "enabled" ? writeEnabled(target.intent.id, target.intent.value, copy(target.base)) : writePolicy({ [policySwitches[target.intent.type].setting]: target.intent.value }, copy(target.base));
       });
       wire = operation;
       let ended = false, late = false;
@@ -118,7 +123,7 @@ export function createPluginInventoryController({ getCatalog, getSession, writab
   }
   function admit(intent, expected = policy()) {
     if (disposed || !writable() || hasWork() || !Number.isSafeInteger(expected?.revision) || typeof expected.signature !== "string") return Promise.resolve(false);
-    if (intent.type === "auto-enable" && isDeploymentSource(policy()?.autoEnableSource)) return Promise.resolve(false);
+    if (isDeploymentSource(policy()?.[policySwitches[intent.type]?.source])) return Promise.resolve(false);
     if (typeof intent.value !== "boolean") return Promise.resolve(false);
     const captured = { intent: copy(intent), base: copy({ revision: expected.revision, signature: expected.signature }),
       key: getSession(), owner: captureOwner(), version: ++state.version, sent: false, committed: null };
@@ -204,5 +209,6 @@ export function createPluginInventoryController({ getCatalog, getSession, writab
   return { snapshot, hasWork: openWork, retains: hasWork, leaveUnconfirmed, open, settle, review, retry, discard, resolveDeparture,
     setEnabled: (id, value, expected) => admit({ type: "enabled", id, value }, expected),
     setAutoEnable: (value, expected) => admit({ type: "auto-enable", value }, expected),
+    setAutoUpdate: (value, expected) => admit({ type: "auto-update", value }, expected),
     dispose() { disposed = true; reviewTicket++; } };
 }
