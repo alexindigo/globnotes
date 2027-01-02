@@ -391,6 +391,12 @@ describe("a draft of unsaved text", () => {
     expect(offered()).toEqual(["10 words", "Seed"]);
   });
 
+  it("is not put off by session renewals during steady typing", async () => {
+    const session = ref(0), f = await editing({ sessionKey: () => session.value, ownerScope: () => "alice" });
+    for (let word = 1; word <= 10; word++) { f.input(`${word} words`); if (word % 3 === 0) session.value++; await vi.advanceTimersByTimeAsync(500); }
+    expect(offered()).toEqual(["10 words", "Seed"]);
+  });
+
   it("is still written when the session is renewed while typing", async () => {
     const session = ref("first"), f = await editing({ sessionKey: () => session.value, ownerScope: () => "alice" });
     f.input("typed before the renewal"); session.value = null; session.value = "renewed";

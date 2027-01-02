@@ -643,8 +643,9 @@ export function createNoteController({
   }
   // Every edit-session boundary retires the same owned delayed work. Preview
   // cancellation also fences an already-started render without blocking re-entry.
-  function clearEditTimers() {
-    draftSchedule.cancel();
+  function clearEditTimers() { draftSchedule.cancel(); clearSessionTimers(); }
+  /** The delayed work that belongs to one session. A draft is owed beyond it. */
+  function clearSessionTimers() {
     if (titleFollowTimer != null) clearTimeout(titleFollowTimer);
     titleFollowTimer = null;
     urlSync.clearCaretSyncTimer();
@@ -806,9 +807,10 @@ export function createNoteController({
   }
   const stopIdentity = watch(sessionKey, () => {
     cancelDraftRecovery();
-    lifetime.advanceProjection(); externalRead = null; clearEditTimers();
-    // The renewed session still owes the text typed just before it a draft.
-    if (isDirty()) draftSchedule.changed();
+    lifetime.advanceProjection(); externalRead = null; clearSessionTimers();
+    // Text typed before or between sessions is written by the next one. A
+    // renewal doesn't put off what is already due.
+    if (isDirty()) draftSchedule.changed(); else draftSchedule.cancel();
     saveOwner.revokeRenamePrompt();
     pendingVaultEntry = null; pendingVaultReset = false;
     if (ownerCurrent && !ownerCurrent() && !isDirty() && !queueState.value.unresolved && rebindReader()) editMode.value = false;
