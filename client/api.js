@@ -551,6 +551,10 @@ export async function putPluginPolicy(autoEnable, policy) {
   }
 }
 
+/** What a source offers this vault. `signal` ends the request. */
+export async function postPluginBrowse(source, { signal } = {}) {
+  return (await api.post("plugin-sources/browse", { source }, { signal })).data;
+}
 /** What a plugin version may do here. `signal` ends the request. */
 export async function postPluginReview(version, { signal } = {}) {
   return (await api.post("plugin-sources/review", version, { signal })).data;

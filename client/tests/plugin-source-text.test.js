@@ -160,7 +160,7 @@ describe("failures", () => {
     ...["plugin_connections_changed", "permission_revision_conflict"].map(code => [code, "This plugin's connections were changed meanwhile.", "again"]),
     ["plugin_turned_off", "The plugin was turned off meanwhile.", "again"],
     ["plugin_source_mismatch", "It was installed from another source.", "end"], ["plugin_folder_exists", "A folder on the server replaces it.", "end"], ["plugin_built_in", "It comes with globnotes.", "end"],
-    ["plugin_version_damaged", "The copy on this server is damaged.", "end"],
+    ["plugin_version_damaged", "The copy on this server is damaged. Check for updates to install it again.", "end"],
     ["plugin_version_differs", "Official changed this version without a new number, so it can't be installed.", "end"], ["invalid_plugin_package", "The plugin's files are not valid: what is wrong.", "end"],
     ["invalid_plugin_settings_environment", "The server configuration has a setting that this version does not accept: what is wrong.", "end"],
     ["recovery-required", NEEDS_RESTART, "end"], ["plugin_not_accepted", "what is wrong.", "end"], ["something_new", "what is wrong.", "end"], ["toString", "what is wrong.", "end"],
@@ -205,7 +205,7 @@ describe("replies that are not errors", () => {
     expect(said({ ...download, ...turnOn }, stored)).toEqual(status("Version 1.3.0 is on this server now."));
     expect(said({ ...download, ...turnOn }, stored, { browsing: true })).toEqual(status("Version 1.3.0 is installed. Turn it on in Plugins to use it in this vault."));
     expect(said(download, { ...stored, code: "plugin_not_accepted", detail: "It did not work." })).toEqual(alert("Version 1.3.0 is on this server now, but this vault still uses 1.2.0. It did not work."));
-    expect(said(download, { ...stored, code: "plugin_version_damaged", detail: "x" }, { present: broken("damaged") })).toEqual(alert("Version 1.3.0 is on this server now, but this vault does not use it. The copy on this server is damaged."));
+    expect(said(download, { ...stored, code: "plugin_version_damaged", detail: "x" }, { present: broken("damaged") })).toEqual(alert("Version 1.3.0 is on this server now, but this vault does not use it. The copy on this server is damaged. Check for updates to install it again."));
     expect(said(download, { ...stored, code: "plugin_turned_off", detail: "x" }).again).toBe("The plugin was turned off meanwhile.");
     expect(said(download, { ...stored, state: "recovery-required" })).toEqual(alert(NEEDS_RESTART));
   });
