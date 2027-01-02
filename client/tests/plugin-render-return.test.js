@@ -25,7 +25,7 @@ describe("plugin runtime: render plugins that come back", () => {
     let listener, onEvent;
     const publish = vi.fn(), read = vi.fn(async () => ({ contractVersion: 1, policy: { revision: 1 }, plugins: plugins() }));
     const owner = createPluginRuntime({ readCatalog: read, publish, getSession: () => "one",
-      openEvents: async options => { onEvent = options.onEvent; return () => {}; }, mountStyles: () => () => {},
+      openEvents: async options => { onEvent = options.onEvent; return () => {}; },
       lifetime: { state: () => ({ active: true }), subscribe: next => { listener = next; }, suspendDocument() {}, resumeDocument() {} } });
     return { owner, publish, read, invalidate: () => onEvent({ event: "invalidate" }), document: active => listener(active) };
   }

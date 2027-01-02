@@ -40,6 +40,7 @@ it("binds every read/write and poll before dispatch, but leaves identity request
     "/prefix/_/plugins/one/app.js?v=7&activation=nonce&vault=family", "/prefix/_/brand/logo.svg?v=1&vault=family",
     "/prefix/_/api/files/a%20b/a%23b.png?vault=family",
   ]);
+  expect([b.stylesUrl(), b.stylesUrl("2")]).toEqual(["/prefix/_/plugins.css?vault=family", "/prefix/_/plugins.css?v=2&vault=family"]);
   expect(events).toEqual([
     ["search", { folder: "same", vault: "globnotes" }, "Bearer fixture-token"],
     ["search", { folder: "same", vault: "family" }, "Bearer fixture-token"],
