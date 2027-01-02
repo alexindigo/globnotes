@@ -7,6 +7,7 @@ import { GlobalConfig } from "../config.ts";
 import { pluginSettings, serviceSettings } from "../config/consumers.ts";
 import { vaultEnvironment } from "../config/loader.ts";
 import type { InstanceConfig } from "../config/schema.ts";
+import { physicalStateRoot } from "../config/state_root.ts";
 import { VaultConfigStore } from "../config/vault.ts";
 import { FileServing } from "../files/file_serving.ts";
 import { DriverSupervisor } from "../hub/drivers/supervisor.ts";
@@ -31,9 +32,8 @@ import {
 import { PluginActions } from "../plugins/actions.ts";
 import { AuxiliaryFilesystem } from "../plugins/auxiliary_fs.ts";
 import {
-  openPluginCatalog,
+  openSharedPlugins,
   type PluginCatalogReader,
-  type PluginSourceProducer,
 } from "../plugins/catalog.ts";
 import { PluginDataStore } from "../plugins/data.ts";
 import { PluginEndpoints } from "../plugins/endpoints.ts";
@@ -47,6 +47,7 @@ import {
   type PluginManagerOptions,
 } from "../plugins/manager.ts";
 import { type PluginReads, servicePluginRpc } from "../plugins/rpc.ts";
+import { openSourceVersions } from "../plugins/source_versions.ts";
 import { Fts5Indexer, type IndexerAdapters } from "../search/fts5.ts";
 import type { VaultRegistry } from "./registry.ts";
 
@@ -390,7 +391,6 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
   setupStatus(): { setupRequired: boolean };
   pathPrefix?(vault: string): string;
   readonly index?: Partial<IndexerAdapters>;
-  readonly pluginSources?: ReadonlyMap<string, PluginSourceProducer>;
   /** Test clock for plugin starts, liveness and retries. */
   readonly scheduler?: PluginManagerOptions["scheduler"];
   onAccessChanged?(): void;
@@ -411,12 +411,24 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
   if (runtimeOwners.has(registry)) {
     throw new Error("Registry already owns vault services");
   }
-  const pluginCatalog = openPluginCatalog({
+  // Installed code accepts nothing new once closing starts, but stays readable
+  // for policy reads and ownership checks until every vault has drained.
+  const codeReads = createOperationLease("live", [() => undefined], [lifetime]);
+  const codeAdmission = createOperationLease("live", [() => undefined], [
+    codeReads.lease,
+  ]);
+  const sharedPlugins = openSharedPlugins({
+    operatorRoot: join(physicalStateRoot(instancePath), "plugins"),
+    admission: codeAdmission.lease,
+    reads: codeReads.lease,
+  });
+  const sourceVersions = openSourceVersions({
     instancePath,
-    lifetime,
     sessions,
-    allowedSources: () => config.plugins.allowedsources,
-    producers: options.pluginSources,
+    shared: sharedPlugins.reader.installed,
+    sources: () => config.plugins,
+    admission: codeAdmission.lease,
+    reads: codeReads.lease,
   });
   runtimeOwners.add(registry);
   const bundles = new Map<string, OwnedVaultServices>();
@@ -488,7 +500,7 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
           reservedRoots: registry.reservedRoots(),
           foreignVaultRoots: () => registry.foreignVaultRoots(id),
           protectedRoots: () => registry.protectedRoots(id),
-          catalog: pluginCatalog.reader,
+          catalog: sharedPlugins.reader,
           index,
           scheduler: options.scheduler,
           pathPrefix: pathPrefix && (() => pathPrefix(record.name)),
@@ -575,10 +587,10 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
 
   return Object.freeze({
     preflight: registry.preflight,
-    pluginCatalog: Object.freeze({
-      reader: pluginCatalog.reader,
-      snapshot: pluginCatalog.snapshot,
-      installOrUpdate: pluginCatalog.installOrUpdate,
+    sharedPlugins: sharedPlugins.reader,
+    sourceVersions: Object.freeze({
+      snapshot: sourceVersions.snapshot,
+      publish: sourceVersions.publish,
     }),
     open,
     async activate(id: string) {
@@ -645,7 +657,9 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
             );
           }
         });
-        await pluginCatalog.close(consumersClosed);
+        codeAdmission.retire();
+        sharedPlugins.close();
+        await sourceVersions.close(consumersClosed.finally(codeReads.retire));
         runtimeOwners.delete(registry);
       });
     },

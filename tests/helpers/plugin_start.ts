@@ -137,7 +137,7 @@ async function startVaults(
   prepare: (instancePath: string) => void = () => {},
 ) {
   const starts = new PluginStarts(scope);
-  const fixture = vaultServicesFixture(root, scope, undefined, {}, undefined, {
+  const fixture = vaultServicesFixture(root, scope, undefined, {}, {
     scheduler: starts.clock,
   });
   installPlugin(fixture.instancePath, renderProbe.id, renderProbe.manifest, {

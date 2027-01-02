@@ -34,7 +34,6 @@ export interface InstalledPlugin {
   id: string;
   origin: PluginOrigin;
   dir: string;
-  revision: number;
   identity: string;
   fingerprint?: string;
   manifest?: PluginManifest;
@@ -78,12 +77,86 @@ function declaredHooks(text?: string): HookName[] {
     return [];
   }
 }
+/** Reads one folder of code. Returns `previous` when nothing changed. */
+export function readInstalledPlugin(
+  id: string,
+  location: InstalledLocation,
+  previous?: InstalledPlugin,
+): InstalledPlugin {
+  const { dir, origin, expectedFingerprint, ignoreRootEntry } = location;
+  let bound = false;
+  let source;
+  try {
+    location.assertLocation?.();
+    bound = true;
+    source = installedSource(dir, {
+      ignoreRootEntry,
+      rejectLinks: expectedFingerprint !== undefined,
+    });
+    if (
+      expectedFingerprint !== undefined &&
+      source.fingerprint !== expectedFingerprint
+    ) {
+      throw new Error(
+        "Installed code does not match its catalog fingerprint",
+      );
+    }
+  } catch (error) {
+    // Invalid code still owns its ID and its declared protection. It cannot
+    // select an older implementation or obtain a source lease.
+    let text: string | undefined;
+    if (bound) {
+      try {
+        text = Deno.readTextFileSync(pluginCodePath(dir, "manifest.json"));
+      } catch { /* unavailable */ }
+    }
+    const detail = error instanceof Error
+      ? error.message
+      : "invalid plugin source";
+    const identity = sourceDigest(JSON.stringify({ dir, text, detail }));
+    if (previous?.dir === dir && previous.identity === identity) {
+      return previous;
+    }
+    return freeze({
+      id,
+      origin,
+      dir,
+      identity,
+      hooks: declaredHooks(text),
+      diagnostic: { code: "plugin_manifest_invalid", detail },
+    });
+  }
+  if (previous?.dir === dir && previous.identity === source.identity) {
+    return previous;
+  }
+  const base = {
+    id,
+    origin,
+    dir,
+    identity: source.identity,
+    fingerprint: source.fingerprint,
+  };
+  try {
+    const manifest = readManifest(dir, source);
+    return freeze({ ...base, manifest, hooks: manifest.hooks });
+  } catch (error) {
+    return freeze({
+      ...base,
+      hooks: declaredHooks(source.manifestText),
+      diagnostic: {
+        code: "plugin_manifest_invalid",
+        detail: error instanceof Error
+          ? error.message
+          : "invalid plugin manifest",
+      },
+    });
+  }
+}
 export class InstalledPluginInventory {
   #entries = new Map<string, InstalledPlugin>();
   #snapshot: readonly InstalledPlugin[] = [];
   #initialized = false;
   #revision = 0;
-  #sequence = 0;
   #validationError: unknown;
   constructor(
     private readonly roots: readonly {
@@ -113,77 +186,7 @@ export class InstalledPluginInventory {
     return this.#entries.get(id);
   }
   private read(id: string, location: InstalledLocation): InstalledPlugin {
-    const { dir, origin, expectedFingerprint, ignoreRootEntry } = location;
-    const previous = this.#entries.get(id);
-    let bound = false;
-    let source;
-    try {
-      location.assertLocation?.();
-      bound = true;
-      source = installedSource(dir, {
-        ignoreRootEntry,
-        rejectLinks: expectedFingerprint !== undefined,
-      });
-      if (
-        expectedFingerprint !== undefined &&
-        source.fingerprint !== expectedFingerprint
-      ) {
-        throw new Error(
-          "Installed code does not match its catalog fingerprint",
-        );
-      }
-    } catch (error) {
-      // Invalid code still owns its ID and its declared protection. It cannot
-      // select an older implementation or obtain a source lease.
-      let text: string | undefined;
-      if (bound) {
-        try {
-          text = Deno.readTextFileSync(pluginCodePath(dir, "manifest.json"));
-        } catch { /* unavailable */ }
-      }
-      const detail = error instanceof Error
-        ? error.message
-        : "invalid plugin source";
-      const identity = sourceDigest(JSON.stringify({ dir, text, detail }));
-      if (previous?.dir === dir && previous.identity === identity) {
-        return previous;
-      }
-      return freeze({
-        id,
-        origin,
-        dir,
-        identity,
-        revision: ++this.#sequence,
-        hooks: declaredHooks(text),
-        diagnostic: { code: "plugin_manifest_invalid", detail },
-      });
-    }
-    if (previous?.dir === dir && previous.identity === source.identity) {
-      return previous;
-    }
-    const base = {
-      id,
-      origin,
-      dir,
-      identity: source.identity,
-      fingerprint: source.fingerprint,
-      revision: ++this.#sequence,
-    };
-    try {
-      const manifest = readManifest(dir, source);
-      return freeze({ ...base, manifest, hooks: manifest.hooks });
-    } catch (error) {
-      return freeze({
-        ...base,
-        hooks: declaredHooks(source.manifestText),
-        diagnostic: {
-          code: "plugin_manifest_invalid",
-          detail: error instanceof Error
-            ? error.message
-            : "invalid plugin manifest",
-        },
-      });
-    }
+    return readInstalledPlugin(id, location, this.#entries.get(id));
   }
   private publish(entries: Map<string, InstalledPlugin>) {
     const changedIds = this.selection?.changed

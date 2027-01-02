@@ -19,7 +19,8 @@ export interface RegistryPlugin {
 const NUMBER = "(?:0|[1-9][0-9]*)";
 const VERSION = new RegExp(`^${NUMBER}\\.${NUMBER}\\.${NUMBER}$`);
 
-function pluginVersion(value: unknown, label: string): string {
+/** Exactly `x.y.z`. */
+export function pluginVersion(value: unknown, label: string): string {
   if (typeof value !== "string" || !VERSION.test(value)) {
     throw new Error(`${label} must be x.y.z`);
   }

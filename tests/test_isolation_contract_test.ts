@@ -290,22 +290,22 @@ const STATE_WRITES_ALLOWED: NonNullable<Rule["allowed"]> = [
     reason: "the client build's index.html (client/dist), not a vault",
   },
   {
-    file: "server/plugins/catalog.ts",
+    file: "server/plugins/source_versions.ts",
     line: "Deno.mkdirSync(dir, { mode: 0o700 });",
     reason:
-      "create private installed-code directories in the bound instance metadata root",
+      "create private stored-version directories in the bound instance metadata root",
   },
   {
-    file: "server/plugins/catalog.ts",
+    file: "server/plugins/source_versions.ts",
     line:
       "using file = Deno.openSync(target, { createNew: true, write: true, mode });",
     reason:
-      "exclusively stage verified code bytes in a private instance catalog generation",
+      "exclusively write a plugin version's bytes in its private instance folder",
   },
   {
-    file: "server/plugins/catalog.ts",
+    file: "server/plugins/source_versions.ts",
     line: "Deno.removeSync(generation, { recursive: true });",
-    reason: "discard only the exact unpublished instance catalog generation",
+    reason: "discard only the exact unpublished plugin version folder",
   },
   {
     file: "server/plugins/data.ts",

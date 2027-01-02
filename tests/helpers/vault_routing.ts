@@ -66,7 +66,6 @@ async function prepareRouting(
       GLOBNOTES_WORKSHOP_PATH: `${root}/unmounted_workshop`,
       GLOBNOTES__HUB_SCANINTERVAL: "600",
     },
-    undefined,
     { routableAccounts: true },
   );
   const { registry, services, sessions, lifetime } = fixture;

@@ -4,14 +4,7 @@ import {
   assertEquals,
   assertNotEquals,
   assertStrictEquals,
-  assertThrows,
 } from "@std/assert";
-import { dirname } from "@std/path";
-import {
-  PublicationRecoveryRequired,
-  StoredConfigDurabilityError,
-} from "../server/config/file_store.ts";
-import { openPluginCatalog } from "../server/plugins/catalog.ts";
 import type { VaultServices } from "../server/vaults/services.ts";
 import { installedSource } from "../server/plugins/installed_source.ts";
 import { createUuid } from "../shared/uuid.ts";
@@ -21,9 +14,8 @@ import {
   VAULT_A,
   VAULT_B,
 } from "./helpers/identity.ts";
-import { observeDurability } from "./helpers/durability.ts";
-import type { FixtureScope } from "./helpers/fixture_scope.ts";
 import { pluginReady, renderPluginsReady } from "./helpers/plugin_ready.ts";
+import { installPlugin } from "./helpers/plugin_start.ts";
 import { vaultServicesFixture } from "./helpers/vault_services.ts";
 import { done, failed, pending, waitUntil } from "./helpers/wait.ts";
 
@@ -157,246 +149,6 @@ function principalFor(signingRevision: number) {
   };
 }
 
-async function managedReplacementFixture(root: string, scope: FixtureScope) {
-  let stage = `${root}/first`;
-  const replacement = `${root}/second`;
-  seedCode(stage, "first", "example.test", []);
-  seedCode(replacement, "second", "example.test", []);
-  const fixture = vaultServicesFixture(
-    root,
-    scope,
-    undefined,
-    {},
-    new Map([[
-      "official",
-      () =>
-        Promise.resolve({
-          dir: stage,
-          fingerprint: installedSource(stage).fingerprint,
-        }),
-    ]]),
-  );
-  const names = ["alpha", "beta"], ids = [VAULT_A, VAULT_B];
-  for (const [index, id] of ids.entries()) {
-    const name = names[index];
-    const state = `${root}/${name}/.globnotes`;
-    Deno.mkdirSync(state, { recursive: true });
-    Deno.writeTextFileSync(
-      `${state}/access.json`,
-      JSON.stringify({
-        version: 1,
-        vaultId: id,
-        revision: 1,
-        updateId: null,
-        updateActorId: null,
-        everybody: "none",
-        grants: { [ACCOUNT_A]: "admin" },
-      }),
-    );
-    fixture.registry.register(
-      { id, name, origin: "adopted" },
-      createUuid(),
-      index,
-    );
-  }
-  const [alpha, beta] = await Promise.all(
-    ids.map((id) => fixture.services.open(id)),
-  );
-  assert(alpha && beta);
-  await Promise.all(ids.map((id) => fixture.services.activate(id)));
-  const admin = alpha.identity.authority.lease(
-    principalFor(fixture.signing.capture().value.signingRevision),
-    "manageVault",
-  );
-  const catalog = fixture.services.pluginCatalog;
-  const first = await catalog.installOrUpdate(admin, probe, "official");
-  assertEquals([first.state, first.committed], ["committed", true]);
-  const bundles = [alpha, beta];
-  await Promise.all(bundles.map(async (bundle) => {
-    await pluginReady(bundle.plugins.runtime!, probe);
-    await renderPluginsReady(bundle.plugins, [probe]);
-  }));
-  stage = replacement;
-  return { ...fixture, bundles, catalog, admin, replacement };
-}
-
-Deno.test("catalog reopen keeps the selected code and retries obsolete generation cleanup", () =>
-  identityFixture(async (root, scope) => {
-    const fixture = await managedReplacementFixture(root, scope);
-    const { catalog, admin, instancePath } = fixture;
-    const first = catalog.reader.installed.current(probe);
-    assert(first?.manifest);
-    const outcome = await catalog.installOrUpdate(admin, probe, "official");
-    assertEquals([outcome.state, outcome.committed], ["committed", true]);
-    const second = catalog.reader.installed.current(probe);
-    assert(second?.manifest);
-    assertNotEquals(second.dir, first.dir);
-    assertEquals(
-      Deno.readTextFileSync(`${first.dir}/app.js`),
-      'export function activate() { return "first"; }',
-    );
-    assertEquals(
-      Deno.readTextFileSync(`${second.dir}/app.js`),
-      'export function activate() { return "second"; }',
-    );
-    const manual = `${instancePath}/plugins/manual`;
-    Deno.mkdirSync(manual, { recursive: true });
-    Deno.writeTextFileSync(`${manual}/main.js`, "// manual bytes");
-    const open = () =>
-      openPluginCatalog({
-        instancePath,
-        sessions: fixture.sessions,
-        lifetime: fixture.lifetime,
-        allowedSources: () => [],
-      });
-    assertThrows(
-      open,
-      Error,
-      "Instance already owns an installed code catalog",
-    );
-    await fixture.services.close();
-    observeDurability((events, failSync) => {
-      failSync(
-        `${Deno.realPathSync(instancePath)}/plugin-catalog.json`,
-        "file",
-      );
-      assertThrows(open, StoredConfigDurabilityError);
-      assertEquals(events.map(({ kind }) => kind), ["file"]);
-    });
-    assertEquals(Deno.statSync(dirname(first.dir)).isDirectory, true);
-    assertEquals(Deno.statSync(dirname(second.dir)).isDirectory, true);
-    const obsolete = dirname(first.dir);
-    const remove = Deno.removeSync;
-    const failedRemovals: string[] = [];
-    let retained: ReturnType<typeof openPluginCatalog>;
-    try {
-      Deno.removeSync = (file, options) => {
-        if (file === obsolete) {
-          failedRemovals.push(file);
-          throw new Deno.errors.PermissionDenied("obsolete generation removal");
-        }
-        remove(file, options);
-      };
-      retained = open();
-    } finally {
-      Deno.removeSync = remove;
-    }
-    try {
-      assertEquals(failedRemovals, [obsolete]);
-      const selected = retained.reader.installed.current(probe);
-      assert(selected?.manifest);
-      assertEquals(selected.dir, second.dir);
-      assertEquals(
-        Deno.readTextFileSync(`${first.dir}/app.js`),
-        'export function activate() { return "first"; }',
-      );
-    } finally {
-      await retained.close();
-    }
-    const reopened = open();
-    scope.defer(reopened.close);
-    assertThrows(
-      () => Deno.lstatSync(dirname(first.dir)),
-      Deno.errors.NotFound,
-    );
-    assertEquals(reopened.snapshot().revision, 2);
-    assertEquals(reopened.reader.installed.current(probe)?.dir, second.dir);
-    assertEquals(
-      Deno.readTextFileSync(`${second.dir}/app.js`),
-      'export function activate() { return "second"; }',
-    );
-    assertEquals(Deno.readTextFileSync(`${manual}/main.js`), "// manual bytes");
-  }));
-
-Deno.test("an unconfirmed committed replacement immediately retires owners in both vaults", () =>
-  identityFixture(async (root, scope) => {
-    const { catalog, admin, bundles, instancePath, replacement } =
-      await managedReplacementFixture(root, scope);
-    const hosts = bundles.map((bundle) => bundle.plugins.hosts.get(probe));
-    assertEquals(hosts.map((host) => host?.available), [true, true]);
-    assert(
-      bundles.every((bundle) =>
-        bundle.plugins.runtime!.status(probe)?.generation
-      ),
-    );
-    const notices: string[][] = [];
-    scope.defer(catalog.reader.subscribe((ids) => notices.push([...ids])));
-    const record = `${Deno.realPathSync(instancePath)}/plugin-catalog.json`;
-    const outcome = await observeDurability(async (events, failSync) => {
-      failSync(record, "file");
-      const result = await catalog.installOrUpdate(admin, probe, "official");
-      assertEquals(
-        events.filter(({ file }) => file === record).map(({ kind }) => kind),
-        ["rename", "file"],
-      );
-      return result;
-    });
-    assertEquals(
-      [outcome.state, outcome.committed, outcome.notificationFailed],
-      [
-        "recovery-required",
-        true,
-        false,
-      ],
-    );
-    const onDisk = JSON.parse(Deno.readTextFileSync(record));
-    assertEquals([onDisk.revision, onDisk.installed[0].fingerprint], [
-      2,
-      installedSource(replacement).fingerprint,
-    ]);
-    assertEquals(notices, [[probe]]);
-    assertEquals(hosts.map((host) => host?.available), [false, false]);
-    assertEquals(
-      bundles.map((bundle) =>
-        bundle.plugins.runtime!.status(probe)?.generation
-      ),
-      [null, null],
-    );
-    assertThrows(() => catalog.snapshot(), PublicationRecoveryRequired);
-  }));
-
-for (const failDurability of [false, true]) {
-  const phase = failDurability ? "recovery fan-out" : "inventory fan-out";
-  Deno.test(`a committed replacement reports failed ${phase}`, () =>
-    identityFixture(async (root, scope) => {
-      const { catalog, admin, instancePath } = await managedReplacementFixture(
-        root,
-        scope,
-      );
-      const calls: string[][] = [];
-      scope.defer(catalog.reader.subscribe((ids) => {
-        calls.push([...ids]);
-        if (calls.length === 1) throw new Error("observer failed");
-      }));
-      const notices: string[][] = [];
-      scope.defer(catalog.reader.subscribe((ids) => notices.push([...ids])));
-      const record = `${Deno.realPathSync(instancePath)}/plugin-catalog.json`;
-      const outcome = await observeDurability(async (_events, failSync) => {
-        if (failDurability) failSync(record, "file");
-        return await catalog.installOrUpdate(admin, probe, "official");
-      });
-      assertEquals([
-        outcome.state,
-        outcome.committed,
-        outcome.notificationFailed,
-      ], [
-        "recovery-required",
-        true,
-        true,
-      ]);
-      const expected = failDurability ? [[probe]] : [[probe], [probe]];
-      assertEquals(calls, expected);
-      assertEquals(notices, expected);
-      assertEquals(JSON.parse(Deno.readTextFileSync(record)).revision, 2);
-      const error = assertThrows(
-        () => catalog.snapshot(),
-        PublicationRecoveryRequired,
-        "Stored state was published; runtime recovery is required.",
-      );
-      assertStrictEquals(error.outcome, outcome);
-    }));
-}
-
 Deno.test("reader and Admin catalogs keep the code token across manager reopen only for unchanged bytes", () =>
   identityFixture(async (root, scope) => {
     Deno.mkdirSync(`${root}/alpha`);
@@ -480,19 +232,20 @@ Deno.test("an unreadable manual override reports a plugin diagnostic without blo
     }
     const overridden = "globnotes-mark";
     const override = `${Deno.realPathSync(instancePath)}/plugins/${overridden}`;
-    const depot = `${override}/.catalog-generations`;
-    Deno.mkdirSync(depot, { recursive: true });
-    const installed = services.pluginCatalog.reader.installed;
+    const installed = services.sharedPlugins.installed;
     const bundled = installed.current(overridden);
     assert(bundled?.manifest);
-    assertNotEquals(bundled.dir, override);
+    assertEquals(bundled.origin, { kind: "built-in" });
+    installPlugin(instancePath, overridden, {}, {
+      "main.js": "export const getSelectors = () => [];",
+    });
 
-    const lstat = Deno.lstatSync;
-    const denied = "cannot probe the override's legacy depot";
+    const realPath = Deno.realPathSync;
+    const denied = "cannot read the override";
     try {
-      Deno.lstatSync = (file) => {
-        if (file === depot) throw new Deno.errors.PermissionDenied(denied);
-        return lstat(file);
+      Deno.realPathSync = (file) => {
+        if (file === override) throw new Deno.errors.PermissionDenied(denied);
+        return realPath(file);
       };
       const [alpha, beta] = await Promise.all(
         [VAULT_A, VAULT_B].map((id) => services.open(id)),
@@ -501,8 +254,14 @@ Deno.test("an unreadable manual override reports a plugin diagnostic without blo
       const inventory = installed.refresh();
       const entry = inventory.find(({ id }) => id === overridden);
       assert(entry);
-      assertEquals([entry.dir, entry.manifest, entry.diagnostic], [
+      assertEquals([
+        entry.dir,
+        entry.origin,
+        entry.manifest,
+        entry.diagnostic,
+      ], [
         override,
+        { kind: "folder" },
         undefined,
         { code: "plugin_manifest_invalid", detail: denied },
       ]);
@@ -522,14 +281,14 @@ Deno.test("an unreadable manual override reports a plugin diagnostic without blo
         [[false, true], [false, true]],
       );
     } finally {
-      Deno.lstatSync = lstat;
+      Deno.realPathSync = realPath;
     }
     const recovered = installed.current(overridden);
     assert(recovered?.manifest);
-    assertEquals(recovered.dir, bundled.dir);
+    assertEquals(recovered.dir, override);
   }));
 
-Deno.test("one catalog replaces affected vault generations without transferring code consent, private settings or data", () =>
+Deno.test("a changed folder replaces its generations in every vault without transferring code consent, private settings or data", () =>
   identityFixture(async (root, scope) => {
     let requests = 0;
     const receiver = await scope.acquire(
@@ -548,9 +307,7 @@ Deno.test("one catalog replaces affected vault generations without transferring 
     Deno.writeTextFileSync(external, "explicitly granted external bytes");
     const paths = [`${root}/alpha/own.md`, `${child}/own.md`, external];
     const initial = `${root}/.globnotes/plugins/${probe}`;
-    const stage = `${root}/stage`;
     seedCode(initial, "first", address, paths.slice(1));
-    seedCode(stage, "second", address, paths.slice(1));
     for (const [folder, id] of [[`${root}/alpha`, VAULT_A], [child, VAULT_B]]) {
       Deno.mkdirSync(`${folder}/.globnotes`, { recursive: true });
       Deno.writeTextFileSync(
@@ -571,11 +328,6 @@ Deno.test("one catalog replaces affected vault generations without transferring 
       scope,
       undefined,
       { GLOBNOTES_ALPHA_PATH: `${root}/alpha`, GLOBNOTES_CHILD_PATH: child },
-      new Map([["official", () =>
-        Promise.resolve({
-          dir: stage,
-          fingerprint: installedSource(stage).fingerprint,
-        })]]),
     );
     const local = `${child}/.globnotes/plugins/${probe}`;
     seedCode(local, "must not load", address, paths.slice(1));
@@ -687,13 +439,9 @@ Deno.test("one catalog replaces affected vault generations without transferring 
     const beforeConsent = await Promise.all(
       bundles.map((bundle) => bundle.pluginNetwork.view(probe)),
     );
-    const outcome = await services.pluginCatalog.installOrUpdate(
-      admin,
-      probe,
-      "official",
-    );
-    assertEquals([outcome.state, outcome.committed], ["committed", true]);
-    assertEquals(services.pluginCatalog.snapshot().revision, 1);
+    seedCode(initial, "second", address, paths.slice(1));
+    // One vault's read notices the change; the other vault retires it too.
+    a.plugins.installed.current(probe);
     oldHosts.forEach((host) => assertEquals(host?.available, false));
     const replacement = a.plugins.installed.current(probe);
     assert(replacement?.manifest);
@@ -751,10 +499,6 @@ Deno.test("one catalog replaces affected vault generations without transferring 
       (await b.plugins.catalog()).plugins.find(({ id }) => id === toggle)
         ?.enabled,
       true,
-    );
-    assertEquals(
-      Deno.readTextFileSync(`${initial}/app.js`),
-      'export function activate() { return "first"; }',
     );
   }));
 
