@@ -84,7 +84,7 @@ it("renders and activates menu rows, skips disabled rows, and dismisses on Escap
   }
 });
 
-async function mountNav(mode) {
+async function mountNav(mode, retired = false) {
   const view = { render() {} };
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: "/", name: "home", component: view },
@@ -93,8 +93,9 @@ async function mountNav(mode) {
   ] });
   await router.push("/work/Seed");
   const target = { ...registry.vaults[0], layout: { mode } };
+  router.currentRoute.value.meta.vaultRoute = { target };
   const app = {
-    vaults: { snapshot: () => ({ layout: target.layout, selected: target }), latestTarget: () => target },
+    vaults: { snapshot: () => retired ? {} : ({ layout: target.layout, selected: target }), latestTarget: () => target },
     state: { vaultSwitcher: accountMenu },
     switchVault: vi.fn(), openVaultPicker: vi.fn(), openVaultCreation: vi.fn(),
   };
@@ -104,6 +105,14 @@ async function mountNav(mode) {
   });
   return { wrapper, app };
 }
+
+it("retains the admitted named header layout while live authority recovers", async () => {
+  const { wrapper } = await mountNav("named", true);
+  try {
+    expect(wrapper.get("[data-vault-switcher] [data-vault-suffix]").text()).toBe("/work");
+    expect(wrapper.get("nav").classes()).toContain("flex-wrap");
+  } finally { wrapper.unmount(); }
+});
 
 it("preserves the responsive linked logo in root layout", async () => {
   const { wrapper } = await mountNav("root");

@@ -61,10 +61,11 @@
         }"
       >
         <NavBar
-          v-if="showNavBar"
+          v-if="showNavBar || route.name === 'note'"
           ref="navBar"
           class="shrink-0"
-          :class="{ 'print:hidden': route.name == 'note' }"
+          :class="{ 'print:hidden': route.name == 'note', invisible: !showNavBar }"
+          :inert="!showNavBar || undefined"
           :hide-logo="!showNavBarLogo"
           @toggleQuickSwitcher="toggleQuickSwitcher"
           @openSyncSettings="settingsModal?.openSettings('core:sync')"
