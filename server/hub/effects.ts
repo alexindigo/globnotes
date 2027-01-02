@@ -114,6 +114,9 @@ function writeAll(handle: Deno.FsFile, bytes: Uint8Array): void {
 const stagingName = (directory: string): string =>
   path.join(directory, `${STAGING_PREFIX}${createUuid()}`);
 
+/** Staging files that a plugin write is using now, in any vault. */
+const inUse = new Set<string>();
+
 /** These refusals are about the name; callers answer them as a collision. */
 const nameIsTaken = (error: unknown): boolean =>
   error instanceof Deno.errors.AlreadyExists ||
@@ -532,6 +535,7 @@ export class VaultEffects {
       createNew: true,
       mode: 0o600,
     });
+    inUse.add(canonicalLoose(staging));
     return { path: staging, file };
   }
   /** Publish a staging file onto `target` (replacing it when present). */
@@ -540,14 +544,31 @@ export class VaultEffects {
     this.#checkRoute(staging);
     this.#admit(target);
     const committed = active?.capture?.([{ kind: "replace", file: target }]);
+    const used = canonicalLoose(staging);
     Deno.renameSync(staging, target);
+    inUse.delete(used);
     this.#record({ kind: "write", path: target });
     committed?.();
   }
-  /** Remove a leftover staging file. */
+  /** Remove a staging file that will not be published. */
   discard(staging: string): void {
     if (!isStagingName(staging)) throw new Error("not a staging file");
     this.#checkRoute(staging, true);
+    inUse.delete(canonicalLoose(staging));
     Deno.removeSync(staging);
+  }
+  /** Remove the staging files that an interrupted write left in this vault.
+   * Another vault can hold the same folder, so files in use stay. Returns
+   * the files it could not remove. */
+  discardLeftovers(staging: readonly string[]): string[] {
+    return staging.filter((file) => {
+      if (inUse.has(canonicalLoose(file))) return false;
+      try {
+        this.discard(file);
+        return false;
+      } catch (error) {
+        return !(error instanceof Deno.errors.NotFound);
+      }
+    });
   }
 }

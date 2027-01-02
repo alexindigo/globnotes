@@ -151,7 +151,12 @@ that could not be written are removed while they are empty.
 
 Staging files (`.globnotes-staging-<uuid>` in the target folder) are not vault
 content: the scanner skips that reserved name and publication records only the
-target. A file's version is the SHA-256 of its raw bytes, the hub's `hash`;
+target. What an interrupted write left is removed when the vault starts, before
+anything reads or writes the vault: only files with exactly such a name, in this
+vault's own folders, never through a link. Files that a running plugin write is
+using stay. In folders outside the vault that a plugin may write to, a leftover
+stays until you remove it. A file's version is the SHA-256 of its raw bytes,
+the hub's `hash`;
 note responses compute it from the bytes read with the content
 (`versionOf`, `noteVersion` in `server/hub/merge.ts`).
 
