@@ -15,6 +15,7 @@ export function createSettingsRestartFixture({ initialServer, launch, directory,
   let launches = 1;
   let restarting = null;
   let closed = false;
+  let held = 0;
   const shutdown = new AbortController();
   const replies = `${directory}/proxy-replies.jsonl`;
   Deno.writeTextFileSync(replies, "", { createNew: true });
@@ -32,7 +33,11 @@ export function createSettingsRestartFixture({ initialServer, launch, directory,
   const proxy = Deno.serve({ hostname: bindAddress(), port: 0, onListen() {}, signal: shutdown.signal }, async (request, info) => {
     const url = new URL(request.url), body = ["GET", "HEAD"].includes(request.method) ? undefined : await request.arrayBuffer();
     let answer = await forward(request, url, body, info);
-    if (holdRequests && restarting && answer.reason) { await restarting; answer = await forward(request, url, body, info); }
+    if (holdRequests && restarting && answer.reason) {
+      held++;
+      try { await restarting; } finally { held--; }
+      answer = await forward(request, url, body, info);
+    }
     return answer.reason ? makeUpReply(request, url, answer.reason, answer.body) : answer.response;
   });
   /** The server's `response`, or the `reason` why there is none. */
@@ -58,6 +63,8 @@ export function createSettingsRestartFixture({ initialServer, launch, directory,
   return {
     baseUrl: httpOrigin(proxy.addr.port),
     get pid() { return backend?.pid; },
+    /** How many requests wait for the next server now. */
+    get heldRequests() { return held; },
     async restart() {
       if (closed) throw Error("Owned restart fixture is closed");
       if (restarting) return restarting;

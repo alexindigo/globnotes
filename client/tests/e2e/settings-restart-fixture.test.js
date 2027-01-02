@@ -14,18 +14,18 @@ afterEach(async () => {
 /** A server whose replies the test holds. Ending its process closes its connections. */
 function heldServer(pid) {
   const listener = Deno.listen({ hostname: bindAddress(), port: 0 }), connections = [];
-  let gone = 0;
+  let gone = 0, requests = 0;
   const accepting = (async () => {
     for await (const connection of listener) {
       connections.push(connection);
-      (async () => { const buffer = new Uint8Array(4096); while (await connection.read(buffer) !== null); gone++; })().catch(() => { gone++; });
+      (async () => { const buffer = new Uint8Array(4096); if (await connection.read(buffer) !== null) requests++; while (await connection.read(buffer) !== null); gone++; })().catch(() => { gone++; });
     }
   })().catch(() => {});
   const end = () => { for (const connection of connections) { try { connection.close(); } catch { /* already closed */ } } };
   const server = { pid, baseUrl: `http://${bindAddress()}:${listener.addr.port}`, output: { stdout: `out ${pid}\n`, stderr: `err ${pid}\n` },
     async close() { try { listener.close(); } catch { /* closed before */ } end(); await accepting; } };
   closers.push(server.close);
-  return { server, end, asked: count => reach(() => connections.length >= count, "the server is asked"), left: () => reach(() => gone > 0, "the connection ended"),
+  return { server, end, asked: count => reach(() => requests >= count, "the server is asked"), left: () => reach(() => gone > 0, "the connection ended"),
     reply: text => connections.at(-1).write(answer(text)), replyAll: text => Promise.all(connections.map(connection => connection.write(answer(text)))) };
 }
 const answer = text => new TextEncoder().encode(`HTTP/1.1 200 OK\r\ncontent-length: ${text.length}\r\n\r\n${text}`);
@@ -85,7 +85,7 @@ it("answers 503 while no server runs and keeps the output of every server", asyn
 it("holdRequests: a request cut off by the restart, and one during it, are asked again at the next server", async () => {
   const first = heldServer(1), second = heldServer(2), asking = [];
   const ask = path => asking.push(fetch(`${proxy.baseUrl}${path}`, { method: "POST", body: "text" }).then(async response => [response.status, await response.text()]));
-  const proxy = fixture(first.server, async () => { ask("/during"); return second.server; }, { holdRequests: true });
+  const proxy = fixture(first.server, async () => { ask("/during"); await reach(() => proxy.heldRequests === 2, "both requests wait"); return second.server; }, { holdRequests: true });
   ask("/before"); await first.asked(1);
   await proxy.restart(); await second.asked(2); await second.replyAll("next");
   expect([await Promise.all(asking), records()]).toEqual([[[200, "next"], [200, "next"]], []]);
