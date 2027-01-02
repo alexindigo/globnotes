@@ -81,14 +81,18 @@ function highlightLines() {
   }
 }
 
+function showMessage(html) {
+  viewerElement.value.innerHTML = html;
+  loaded.value = true;
+}
+
 const viewer = createServerViewer({
   getContext: () => ({ title: props.title, root: viewerElement.value }),
   setHtml: html => { viewerElement.value.innerHTML = html; },
-  failed: () => {
-    viewerElement.value.innerHTML =
-      '<p class="render-error">Failed to render this note.</p>';
-    loaded.value = true;
-  },
+  failed: () => showMessage('<p class="render-error">Failed to render this note.</p>'),
+  retrying: () => showMessage(
+    '<p class="render-error" role="status">This note can\'t be shown right now. Trying again...</p>',
+  ),
   busy: value => { busy.value = value; },
   rendered: isCurrent => {
     const root = viewerElement.value;

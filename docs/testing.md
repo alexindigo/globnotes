@@ -154,6 +154,11 @@ Permissions keeps normal-parent flows together and retains dirty-note plus
 guard-interruption as one FIFO proof. The isolated-import leaf verifies its
 actual import consumers even though it has no numbered outcome marker.
 
+`read-retry-native` stops the real server while a request of the open note is on
+its way, starts it again and expects the note in the same page, without a reload.
+The browser keeps one address through a plain TCP pipe, so a stopped server is a
+lost connection, not a reply made up by a proxy.
+
 `plugin-sources-native` covers plugins from a source in Settings: turning on,
 updating, two Admins, lost replies and the layout. Its source is a real git
 repository on a local server that records every request, so the case can prove
