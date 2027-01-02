@@ -130,7 +130,7 @@ export interface VaultConfig {
     sort: string;
     limit: number;
   };
-  plugins: { autoenable: boolean; settings: string };
+  plugins: { autoenable: boolean; autoupdate: boolean; settings: string };
 }
 export const DECLARATION_SCHEMA: Schema = {
   path: { type: "string", valid: (v) => String(v).trim().length > 0 },
@@ -158,5 +158,9 @@ export const VAULT_SCHEMA: Schema = {
     limit: { type: "integer", valid: (v) => Number(v) >= 0 },
   },
   // Address/page/field validation remains owned by the installed plugin schemas.
-  plugins: { autoenable: { type: "boolean" }, settings: { type: "string" } },
+  plugins: {
+    autoenable: { type: "boolean" },
+    autoupdate: { type: "boolean" },
+    settings: { type: "string" },
+  },
 };

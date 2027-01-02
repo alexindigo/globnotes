@@ -23,6 +23,7 @@ import { readPluginControlFile } from "./control_file.ts";
 import { blockingHooks } from "./guards.ts";
 import { isInstalledSourceFingerprint } from "./installed_source.ts";
 import type { InstalledPlugin } from "./inventory.ts";
+import type { PolicyPin } from "../config/consumers.ts";
 import {
   PluginSettingsEnvironment,
   type SettingsContext,
@@ -597,11 +598,15 @@ export class PluginDataStore {
   }
 }
 
+type SwitchSource = "environment" | "toml" | "vault" | "default";
 export interface PluginPolicyMetadata {
   revision: number;
   signature: string;
   effectiveAutoEnable: boolean;
-  autoEnableSource: "environment" | "toml" | "vault" | "default";
+  autoEnableSource: SwitchSource;
+  /** "Update plugins automatically". */
+  effectiveAutoUpdate: boolean;
+  autoUpdateSource: SwitchSource;
 }
 /** The version of a source plugin this vault runs. */
 export interface AcceptedVersion {
@@ -615,6 +620,7 @@ export interface PluginPolicy extends Record<string, unknown> {
   enabled?: string[];
   accepted?: Readonly<Record<string, AcceptedVersion>>;
   autoEnable?: boolean;
+  autoUpdate?: boolean;
   revision?: number;
 }
 export type PolicyEntry = Pick<InstalledPlugin, "id" | "origin">;
@@ -658,6 +664,9 @@ function validatePolicy(value: Record<string, unknown> | null): PluginPolicy {
     if (
       value.autoEnable !== undefined && typeof value.autoEnable !== "boolean"
     ) throw new Error("invalid autoEnable");
+    if (
+      value.autoUpdate !== undefined && typeof value.autoUpdate !== "boolean"
+    ) throw new Error("invalid autoUpdate");
     if (value.accepted !== undefined) validateAccepted(value.accepted);
     if (value.revision !== undefined) revision(value.revision);
     return value as PluginPolicy;
@@ -683,6 +692,26 @@ export function policyEnables(
   if (policy.enabled?.includes(id)) return true;
   return automatic;
 }
+/** What holds for one switch: the operator's pin, else the vault's choice,
+ * else the shipped value. */
+function switchState(
+  baseline: boolean,
+  saved: boolean | undefined,
+  pin: PolicyPin | undefined,
+): { value: boolean; source: SwitchSource } {
+  if (pin) return pin;
+  return saved === undefined
+    ? { value: baseline, source: "default" }
+    : { value: saved, source: "vault" };
+}
+function assertNotPinned(pin: PolicyPin | undefined, name: string): void {
+  if (pin) {
+    stateError(
+      "policy_pinned",
+      `${name} is pinned by deployment configuration`,
+    );
+  }
+}
 export class PluginPolicyStore {
   /** What a vault's stored policy accepted, without opening the vault.
    * Undefined when there is no policy file. */
@@ -701,7 +730,9 @@ export class PluginPolicyStore {
     private readonly adapters: PolicyAdapters,
     private readonly defaults: {
       autoEnable: boolean;
-      pin?: { value: boolean; source: "environment" | "toml" };
+      pin?: PolicyPin;
+      autoUpdate?: boolean;
+      autoUpdatePin?: PolicyPin;
     } = { autoEnable: true },
   ) {
     this.stateRoot = canonicalRoot(path.resolve(stateRoot));
@@ -745,19 +776,26 @@ export class PluginPolicyStore {
     policy: PluginPolicy,
     raw: string | null,
   ): PluginPolicyMetadata {
-    const pin = this.defaults.pin;
+    const { defaults } = this;
+    const enable = switchState(
+      defaults.autoEnable,
+      policy.autoEnable,
+      defaults.pin,
+    );
+    const update = switchState(
+      defaults.autoUpdate ?? false,
+      policy.autoUpdate,
+      defaults.autoUpdatePin,
+    );
     return {
       revision: policy.revision ?? 0,
       signature: sourceDigest(
         raw === null ? "absent-plugin-policy-v1" : `present:${raw}`,
       ),
-      effectiveAutoEnable: pin?.value ?? policy.autoEnable ??
-        this.defaults.autoEnable,
-      autoEnableSource: pin
-        ? pin.source
-        : policy.autoEnable !== undefined
-        ? "vault"
-        : "default",
+      effectiveAutoEnable: enable.value,
+      autoEnableSource: enable.source,
+      effectiveAutoUpdate: update.value,
+      autoUpdateSource: update.source,
     };
   }
   private async snapshot() {
@@ -886,12 +924,7 @@ export class PluginPolicyStore {
       stateError("invalid_plugin_policy", "autoEnable must be a boolean", 422);
     }
     return await this.write(expected, (policy, metadata) => {
-      if (this.defaults.pin !== undefined) {
-        stateError(
-          "policy_pinned",
-          "auto-enable is pinned by deployment configuration",
-        );
-      }
+      assertNotPinned(this.defaults.pin, "auto-enable");
       const enabled = new Set(policy.enabled ?? []);
       const disabled = new Set(policy.disabled ?? []);
       for (const entry of this.adapters.plugins.all()) {
@@ -920,6 +953,21 @@ export class PluginPolicyStore {
         enabled: [...enabled],
         disabled: [...disabled],
       };
+    }, settingsGuard);
+  }
+  /** Whether this vault takes stored updates by itself. Nothing else in the
+   * policy depends on it. */
+  async setAutoUpdate(
+    autoUpdate: boolean,
+    expected: { revision: number; signature: string },
+    settingsGuard?: () => void,
+  ) {
+    if (typeof autoUpdate !== "boolean") {
+      stateError("invalid_plugin_policy", "autoUpdate must be a boolean", 422);
+    }
+    return await this.write(expected, (policy) => {
+      assertNotPinned(this.defaults.autoUpdatePin, "automatic update");
+      return { ...policy, autoUpdate };
     }, settingsGuard);
   }
 }

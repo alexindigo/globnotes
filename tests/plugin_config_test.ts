@@ -138,6 +138,76 @@ Deno.test("plugin config: saved policy wins over baseline; explicit false TOML/e
   }
 });
 
+Deno.test("plugin config: automatic updates are off by default, and a file or environment value pins them", async () => {
+  const fixture = await pluginFixture();
+  const file = `${fixture.statePath}/plugins.json`;
+  const env = "GLOBNOTES_FAMILY_PLUGINS_AUTOUPDATE";
+  const pin = (autoupdate: boolean) => ({ plugins: { autoupdate } });
+  try {
+    for (
+      const { saved, overlay, variables, value, source } of [
+        { value: false, source: "default" },
+        { saved: true, value: true, source: "vault" },
+        { saved: false, overlay: pin(true), value: true, source: "toml" },
+        { saved: true, overlay: pin(false), value: false, source: "toml" },
+        {
+          overlay: pin(true),
+          variables: { [env]: "false" },
+          value: false,
+          source: "environment",
+        },
+        {
+          saved: false,
+          variables: { [env]: "true" },
+          value: true,
+          source: "environment",
+        },
+      ] as {
+        saved?: boolean;
+        overlay?: Record<string, unknown>;
+        variables?: Record<string, string>;
+        value: boolean;
+        source: string;
+      }[]
+    ) {
+      await Deno.writeTextFile(file, JSON.stringify({ autoUpdate: saved }));
+      const before = await Deno.readTextFile(file);
+      const manager = createPluginManager(
+        fixture.vault,
+        undefined,
+        0,
+        fixture.statePath,
+        { settings: resolved(fixture.root, overlay, variables), persistence },
+      );
+      try {
+        const { metadata } = manager.policy.selection();
+        assertEquals(
+          [metadata.effectiveAutoUpdate, metadata.autoUpdateSource],
+          [value, source],
+        );
+        // Neither switch pins the other one.
+        assertEquals(metadata.autoEnableSource, "default");
+        const write = manager.policy.setAutoUpdate(!value, metadata);
+        if (["toml", "environment"].includes(source)) {
+          const error = await assertRejects(() => write, PluginContractError);
+          assertEquals([error.status, error.code], [409, "policy_pinned"]);
+          assertEquals(await Deno.readTextFile(file), before);
+        } else {
+          const { metadata } = await write;
+          assertEquals(
+            [metadata.effectiveAutoUpdate, metadata.autoUpdateSource],
+            [!value, "vault"],
+          );
+        }
+      } finally {
+        manager.stop();
+      }
+    }
+  } finally {
+    await fixture.dispose();
+  }
+});
+
 Deno.test("plugin config: shipped baseline is not a policy pin, including absent saved policy", async () => {
   const fixture = await pluginFixture();
   const manager = createPluginManager(

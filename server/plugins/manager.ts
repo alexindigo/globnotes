@@ -292,6 +292,8 @@ export class PluginManager {
       {
         autoEnable: settings.autoEnable,
         pin: settings.autoEnablePin,
+        autoUpdate: settings.autoUpdate,
+        autoUpdatePin: settings.autoUpdatePin,
       },
     );
     this.installed = new VaultPlugins(

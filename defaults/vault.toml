@@ -20,5 +20,8 @@ limit = 4
 [plugins]
 # Baseline for plugins absent from saved policy, not a pin; GLOBNOTES_N_PLUGINS_AUTOENABLE.
 autoenable = true
+# Take stored updates of source plugins without a review, if they want no more
+# access; off unless a vault Admin turns it on; GLOBNOTES_N_PLUGINS_AUTOUPDATE.
+autoupdate = false
 # Addressed JSON deployment pins, validated by installed plugin schemas; GLOBNOTES_N_PLUGINS_SETTINGS.
 settings = "{}"

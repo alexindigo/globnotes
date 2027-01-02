@@ -39,6 +39,7 @@ Deno.test("config scopes: TOML and env declarations merge by name and leaf witho
         GLOBNOTES_MY__NOTES_BRAND_NAME: "Family",
         GLOBNOTES_WEIRD____VAULT_PATH: `${root}/elsewhere`,
         GLOBNOTES_WEIRD____VAULT_PLUGINS_AUTOENABLE: "false",
+        GLOBNOTES_WEIRD____VAULT_PLUGINS_AUTOUPDATE: "true",
       },
     });
     assertEquals(result.config.vaults.entries.my_notes, {
@@ -49,6 +50,13 @@ Deno.test("config scopes: TOML and env declarations merge by name and leaf witho
     assertEquals(result.config.vaults.entries.weird__vault.admin, "");
     assertEquals(result.vaults.my_notes.config.brand.name, "Family");
     assertEquals(result.vaults.weird__vault.config.plugins.autoenable, false);
+    assertEquals(
+      [result.vaults.weird__vault, result.vaults.my_notes].map((vault) => [
+        vault.config.plugins.autoupdate,
+        vault.provenance["plugins.autoupdate"].layer,
+      ]),
+      [[true, "env"], [false, "defaults"]],
+    );
     assertEquals(
       result.provenance["vaults.entries.my_notes.admin"].source,
       "GLOBNOTES_MY__NOTES_ADMIN",
@@ -131,6 +139,7 @@ Deno.test("config scopes: default vault settings then saved TOML then env includ
     assertEquals(result.provenance["brand.name"].layer, "env");
     assertEquals(result.provenance["brand.accent"].layer, "toml");
     assertEquals(result.provenance["plugins.autoenable"].pinned, false);
+    assertEquals(result.provenance["plugins.autoupdate"].pinned, false);
   }));
 
 Deno.test("config scopes: validate available declared overlays and aggregate errors", () =>
