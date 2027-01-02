@@ -22,8 +22,9 @@ with the same ID, in every vault:
 - `<repo>/plugins/<id>/` - built-ins shipped in the image
 - `<instance metadata>/plugins/<id>/` - folders the operator placed
 
-It can also store versions of source plugins. Each vault runs only the version
-it accepted, and a folder with that ID wins over it.
+It can also store versions of source plugins, which vault Admins
+[install and update](plugin-api.md#installing-and-updating). Each vault runs only
+the version it accepted, and a folder with that ID wins over it.
 
 Each vault keeps its own enablement, settings, private data, and consent.
 Network and import approvals for one fingerprint do not authorize its
