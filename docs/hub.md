@@ -585,6 +585,8 @@ without advancing or suppressing either other domain. Settings -> Sync reads the
 instance API after this fact; local drafts and key-input ownership survive reads.
 Failed list/comparison reads retry independently with bounded backoff, paused
 while the page lifetime is inactive and retired with their account/selection.
+`client/readRetry.js` owns that repeat for every read that uses it, with the
+outcomes and delays of row 2 of the reconnect rule above.
 Definitive authority/identity rejections retain explicit recovery. Read retries
 never resend resolutions or accept a stale pair on the person's behalf.
 

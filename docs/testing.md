@@ -1205,8 +1205,8 @@ through `.devcontainer/run.sh`; browser acceptance uses the HTTP domain above.
 The poll-owner/transport tests also prove unchanged revisions cause no repeated
 healthy list/detail reads, lower revisions invalidate, real reconnects and page
 lifetime resumes refresh, and failed consumer reads recover without a revision
-change. `conflict-read-retry.test.js` covers bounded backoff, hidden-page pauses,
-retirement and definitive read rejection; comparison tests retain draft/review
+change. `read-retry.test.js` covers bounded backoff, hidden-page pauses,
+retirement, and which failures are passing ones as `api.js` reports them; comparison tests retain draft/review
 authority during recovery. The inbox native case counts actual HTTP list/detail
 requests over three unchanged polls with a comparison open, then observes
 metadata-only closure in the comparison and inbox.

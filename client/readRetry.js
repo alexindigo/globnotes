@@ -1,9 +1,21 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { connectionLifetime } from "./connectionLifetime.js";
 
+// How api.js reports a request that got no reply: no connection, dropped, timed out.
+const NO_REPLY = new Set(["ERR_NETWORK", "ECONNABORTED", "ETIMEDOUT"]);
+const isPassingStatus = status => status === 408 || status === 429 || status >= 500;
+
+/** Whether the same read may succeed later: no reply, 408, 429 or 5xx. Another
+ * refusal, a cancelled or retired request and an error of our own are final. */
+export function isPassingReadFailure(error) {
+  const status = error?.response?.status;
+  return status ? isPassingStatus(status) : NO_REPLY.has(error?.code);
+}
+
 /** Failed snapshot reads own their retry; unchanged metadata is not a retry
- * clock. No writes, review acceptance or draft decisions happen here. */
-export function createConflictReadRetry(refresh, { lifetime = connectionLifetime,
+ * clock. No writes, review acceptance or draft decisions happen here.
+ * `repeatUnknown` also repeats an error without a server status. */
+export function createReadRetry(refresh, { lifetime = connectionLifetime, repeatUnknown = false,
   setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = id => clearTimeout(id) } = {}) {
   let active = lifetime.state().active, timer = null, wanted = false, attempts = 0, delay = 0, disposed = false;
   const pause = () => { clearTimer(timer); timer = null; };
@@ -16,12 +28,14 @@ export function createConflictReadRetry(refresh, { lifetime = connectionLifetime
   function reset() { begin(); attempts = 0; }
   return {
     begin, reset,
+    /** True when another try is coming, now or once the page is shown again. */
     failed(error) {
-      const status = error?.response?.status;
       // Rejected authority/identity is not repaired by repeating a read.
-      if (status && status < 500 && status !== 408 && status !== 429) return;
+      const passing = isPassingReadFailure(error) || repeatUnknown && !error?.response?.status;
+      if (disposed || !passing) return false;
       delay = Math.min(30_000, 500 * 2 ** Math.min(attempts++, 6));
       wanted = true; arm();
+      return true;
     },
     dispose() { disposed = true; reset(); stop(); },
   };
