@@ -12,11 +12,16 @@ import { basename, dirname } from "@std/path";
 import { AdmissionRefusal } from "../server/auth/admission_refusal.ts";
 import {
   PublicationRecoveryRequired,
+  StoredConfigConflict,
   StoredConfigDurabilityError,
 } from "../server/config/file_store.ts";
 import { PluginContractError } from "../server/plugins/contracts.ts";
 import { OperationError } from "../server/plugins/errors.ts";
-import type { PluginPackage } from "../server/plugins/source_versions.ts";
+import { installedSource } from "../server/plugins/installed_source.ts";
+import {
+  type PluginPackage,
+  VERSION_FILES,
+} from "../server/plugins/source_versions.ts";
 import { PluginSourceError } from "../server/plugins/sources/errors.ts";
 import {
   directoryNames,
@@ -25,6 +30,7 @@ import {
 import { observeDurability } from "./helpers/durability.ts";
 import { pluginPackage } from "./helpers/plugin_package.ts";
 import {
+  holdFileCall,
   type VersionsFixture,
   withSourceVersions,
 } from "./helpers/source_versions.ts";
@@ -104,12 +110,102 @@ Deno.test("plugin versions: a published version has exactly the package's bytes 
     assertEquals(reopened.reader.get(ID, "0".repeat(64)), undefined);
   }));
 
+Deno.test("plugin versions: a fingerprint does not depend on how the files were read", () =>
+  withSourceVersions(async (f) => {
+    const input = pluginPackage("nested-probe", "1.0.0", {
+      files: {
+        "README.md": "readme",
+        "Zeta.js": "z",
+        "alpha.js": "a",
+        "Beta/one.js": "1",
+        "beta-two.js": "2",
+        "lib/a.js": "la",
+        "lib/B.js": "lb",
+        "lib/deep/C/x.js": "x",
+        "lib/deep/c.js": "c",
+        "lib.js": "l",
+        "lib-x/a.js": "q",
+        "a10.js": "10",
+        "a9.js": "9",
+        "_u.js": "u",
+        "\u00e9t\u00e9.js": "e",
+      },
+    });
+    const versions = f.open();
+    const { fingerprint } = await versions.publish(f.admin(), input, null);
+    // What globnotes computed before it read stored files asynchronously.
+    assertEquals(
+      fingerprint,
+      "90bfceb6cf52247bd313864b4f040ed338a781ad1b97c16840661dcca76a0f71",
+    );
+    const entry = versions.reader.get("nested-probe", fingerprint);
+    assert(entry?.manifest);
+    assertEquals(installedSource(entry.dir).fingerprint, fingerprint);
+  }));
+
+Deno.test("plugin versions: code is on disk, folders last, before the record names it", () =>
+  withSourceVersions(async (f) => {
+    const calls: string[] = [];
+    const short = (file: string) =>
+      file.replace(/^.*\/\.plugin-versions/, "versions")
+        .replace(/[a-f0-9-]{36}/, "new");
+    const versions = f.open({
+      ...VERSION_FILES,
+      async createFile(file, bytes) {
+        await VERSION_FILES.createFile(file, bytes);
+        calls.push(`file ${short(file)}`);
+      },
+      async syncDirectory(dir) {
+        await VERSION_FILES.syncDirectory(dir);
+        calls.push(`sync ${short(dir)}`);
+      },
+      async readFile(file) {
+        const bytes = await VERSION_FILES.readFile(file);
+        calls.push(`read ${short(file)}`);
+        return bytes;
+      },
+    });
+    Deno.mkdirSync(f.folders);
+    const rename = Deno.renameSync;
+    try {
+      Deno.renameSync = (from, to) => {
+        rename(from, to);
+        if (to === f.record) calls.push("record");
+      };
+      // The first record is linked into place, later ones are renamed.
+      await versions.publish(f.admin(), pluginPackage("first", "1.0.0"), null);
+      calls.length = 0;
+      await versions.publish(
+        f.admin(),
+        pluginPackage(ID, "1.0.0", { files: { "lib/deep/x.js": "x" } }),
+        null,
+      );
+    } finally {
+      Deno.renameSync = rename;
+    }
+    const dir = `versions/new/${ID}`;
+    assertEquals(calls, [
+      `file ${dir}/manifest.json`,
+      `file ${dir}/client.js`,
+      `file ${dir}/lib/deep/x.js`,
+      `sync ${dir}/lib/deep`,
+      `sync ${dir}/lib`,
+      `sync ${dir}`,
+      "sync versions/new",
+      "sync versions",
+      `read ${dir}/client.js`,
+      `read ${dir}/lib/deep/x.js`,
+      `read ${dir}/manifest.json`,
+      "record",
+    ]);
+  }));
+
 Deno.test("plugin versions: one owner per instance; reopening confirms the record on disk", () =>
   withSourceVersions(async (f) => {
     const versions = f.open();
     await versions.publish(f.admin(), one, null);
     assertThrows(
-      f.open,
+      () => f.open(),
       Error,
       "Instance already owns its plugin versions",
     );
@@ -117,7 +213,7 @@ Deno.test("plugin versions: one owner per instance; reopening confirms the recor
     observeDurability((events, failSync) => {
       failSync(f.record, "file");
       assertThrows(
-        f.open,
+        () => f.open(),
         StoredConfigDurabilityError,
         "Stored configuration directory durability could not be confirmed.",
       );
@@ -178,7 +274,7 @@ Deno.test("plugin versions: an empty record is valid; a malformed one stops star
     ) {
       Deno.writeTextFileSync(f.record, invalid);
       assertThrows(
-        f.open,
+        () => f.open(),
         Error,
         "Invalid plugin versions record; original bytes retained",
       );
@@ -354,6 +450,223 @@ for (const [name, row] of Object.entries(changes)) {
     }));
 }
 
+/** Facts another publication cannot change, because it waits for its turn. */
+const outside: typeof changes = {
+  "another process changes the record": {
+    first: one,
+    change: (f) => Deno.writeTextFileSync(f.record, "{}"),
+    refused: (work) => assertRejects(() => work, StoredConfigConflict),
+    stored: [[ID, "official", ["1.0.0"]]],
+  },
+};
+for (
+  const [wait, call] of [
+    ["a file is written", "createFile"],
+    ["the last file is read back", "readFile"],
+  ] as const
+) {
+  for (const [name, row] of Object.entries({ ...changes, ...outside })) {
+    const { change, first, refused, stored } = row;
+    if (!change) continue;
+    Deno.test(`plugin versions: a publication is refused when ${name} while ${wait}`, () =>
+      withSourceVersions(async (f) => {
+        if (first) {
+          const before = f.open();
+          await before.publish(f.admin(), first, null);
+          await before.close();
+        }
+        const held = holdFileCall(f.scope, call, "manifest.json");
+        const versions = f.open(held.files);
+        const before = first ? directoryNames(f.folders) : [];
+        const work = versions.publish(
+          f.admin(5),
+          first ? two : one,
+          first ? "1.0.0" : null,
+        );
+        await bounded(held.entered, wait);
+        change(f);
+        const record = first && Deno.readTextFileSync(f.record);
+        held.release();
+        await refused(work);
+        assertEquals(numbers(versions), stored);
+        assertEquals(directoryNames(f.folders), before);
+        assertEquals(first && Deno.readTextFileSync(f.record), record);
+        assertEquals(
+          directoryNames(f.instancePath).includes("plugin-versions.json"),
+          first !== undefined,
+        );
+      }));
+  }
+}
+
+for (
+  const [name, rival] of Object.entries({
+    "another source": {
+      input: pluginPackage(ID, "1.0.0", { sourceId: "lab" }),
+      code: "plugin_source_mismatch",
+    },
+    "the same source": {
+      input: pluginPackage(ID, "1.5.0"),
+      code: "plugin_version_changed",
+    },
+  })
+) {
+  Deno.test(`plugin versions: a publication from ${name} waits until the files of the first are stored, and is refused`, () =>
+    withSourceVersions(async (f) => {
+      const held = holdFileCall(f.scope, "createFile", "client.js");
+      const versions = f.open(held.files);
+      const first = versions.publish(f.admin(), one, null);
+      await bounded(held.entered, "the first file write");
+      const second = refusal(versions.publish(f.admin(), rival.input, null));
+      held.release();
+      assertEquals((await first).state, "committed");
+      assertEquals(await second, rival.code);
+      assertEquals(numbers(versions), [[ID, "official", ["1.0.0"]]]);
+      assertEquals(directoryNames(f.folders).length, 1);
+    }));
+}
+
+Deno.test("plugin versions: a replaced folder is neither published nor deleted", () =>
+  withSourceVersions(async (f) => {
+    const held = holdFileCall(f.scope, "readFile", "manifest.json");
+    const versions = f.open(held.files);
+    const work = versions.publish(f.admin(), one, null);
+    await bounded(held.entered, "the last read-back");
+    const [folder] = directoryNames(f.folders);
+    Deno.renameSync(`${f.folders}/${folder}`, `${f.instancePath}/moved`);
+    Deno.mkdirSync(`${f.folders}/${folder}/${ID}`, { recursive: true });
+    Deno.writeTextFileSync(`${f.folders}/${folder}/${ID}/client.js`, "// x");
+    held.release();
+    const error = await assertRejects(
+      () => work,
+      AggregateError,
+      "Plugin publication failed and staging cleanup was incomplete",
+    );
+    assertEquals(
+      error.errors.map((each) => each instanceof StoredConfigConflict),
+      [true, true],
+    );
+    assertEquals(versions.snapshot(), []);
+    assertEquals(directoryNames(`${f.folders}/${folder}/${ID}`), ["client.js"]);
+  }));
+
+for (
+  const [damage, apply] of Object.entries({
+    "other bytes": (dir: string) =>
+      Deno.writeTextFileSync(`${dir}/client.js`, "// x"),
+    "a file too many": (dir: string) =>
+      Deno.writeTextFileSync(`${dir}/main.js`, "// x"),
+    "a folder too many": (dir: string) => Deno.mkdirSync(`${dir}/endpoints`),
+    "a file missing": (dir: string) => Deno.removeSync(`${dir}/client.js`),
+    "a link instead of a file": (dir: string) => {
+      Deno.renameSync(`${dir}/client.js`, `${dir}/../client.js`);
+      Deno.symlinkSync("../client.js", `${dir}/client.js`);
+    },
+  })
+) {
+  Deno.test(`plugin versions: the read-back refuses ${damage}`, () =>
+    withSourceVersions(async (f) => {
+      const versions = f.open({
+        ...VERSION_FILES,
+        async syncDirectory(dir) {
+          await VERSION_FILES.syncDirectory(dir);
+          // The code folder is synced once, after its last file.
+          if (basename(dir) === ID) apply(dir);
+        },
+      });
+      await assertRejects(
+        () => versions.publish(f.admin(), one, null),
+        StoredConfigConflict,
+      );
+      assertEquals(versions.snapshot(), []);
+      assertEquals(directoryNames(f.folders), []);
+    }));
+}
+
+Deno.test("plugin versions: a file changed between read-back and first use is damaged, and can be repaired", () =>
+  withSourceVersions(async (f) => {
+    const held = holdFileCall(f.scope, "readFile", "manifest.json");
+    const versions = f.open(held.files);
+    const work = versions.publish(f.admin(), one, null);
+    await bounded(held.entered, "the last read-back");
+    const [folder] = directoryNames(f.folders);
+    Deno.writeTextFileSync(`${f.folders}/${folder}/${ID}/client.js`, "// x");
+    held.release();
+    const { state, fingerprint } = await work;
+    assertEquals(state, "committed");
+    const entry = versions.reader.get(ID, fingerprint);
+    assertEquals([entry?.manifest, entry?.fingerprint, entry?.diagnostic], [
+      undefined,
+      undefined,
+      {
+        code: "plugin_manifest_invalid",
+        detail: "Installed code does not match its catalog fingerprint",
+      },
+    ]);
+    await versions.publish(f.admin(), one, "1.0.0");
+    assert(versions.reader.get(ID, fingerprint)?.manifest);
+  }));
+
+Deno.test("plugin versions: a held file write does not hold other requests", () =>
+  withSourceVersions(async (f) => {
+    const before = f.open();
+    const { fingerprint } = await before.publish(f.admin(), one, null);
+    await before.close();
+    const held = holdFileCall(f.scope, "createFile", "client.js");
+    const versions = f.open(held.files);
+    const work = versions.publish(f.admin(), two, "1.0.0");
+    await bounded(held.entered, "the second file write");
+    // Nothing is waiting for the write: reads, and an access change.
+    assert(versions.reader.get(ID, fingerprint)?.manifest);
+    assertEquals(numbers(versions), [[ID, "official", ["1.0.0"]]]);
+    f.level("edit");
+    f.level("admin");
+    held.release();
+    await assertRejects(() => work, OperationError, "Access policy changed");
+  }));
+
+Deno.test("plugin versions: other work runs while the files are stored", () =>
+  withSourceVersions(async (f) => {
+    const versions = f.open();
+    const files = Object.fromEntries(
+      Array.from({ length: 50 }, (_, at) => [`lib/${at}.js`, "export {};"]),
+    );
+    const order: string[] = [];
+    const other = Deno.stat(f.instancePath).then(() => {
+      order.push("other work");
+    });
+    await versions.publish(
+      f.admin(),
+      pluginPackage(ID, "1.0.0", { files }),
+      null,
+    );
+    order.push("stored");
+    await other;
+    assertEquals(order, ["other work", "stored"]);
+  }));
+
+Deno.test("plugin versions: no file or folder of a version is opened synchronously while it is stored", () =>
+  withSourceVersions(async (f) => {
+    const versions = f.open();
+    const open = Deno.openSync;
+    const opened: string[] = [];
+    try {
+      Deno.openSync = (file, options) => {
+        if (String(file).startsWith(f.folders)) opened.push(String(file));
+        return open(file, options);
+      };
+      await versions.publish(
+        f.admin(),
+        pluginPackage(ID, "1.0.0", { files: { "lib/deep/x.js": "x" } }),
+        null,
+      );
+    } finally {
+      Deno.openSync = open;
+    }
+    assertEquals(opened, []);
+    assertEquals(numbers(versions), [[ID, "official", ["1.0.0"]]]);
+  }));
+
 Deno.test("plugin versions: a version must be newer than the newest stored one", () =>
   withSourceVersions(async (f) => {
     const versions = f.open();
@@ -461,23 +774,18 @@ Deno.test("plugin versions: a stored version is read in full once, not on later 
     }
   }));
 
-Deno.test("plugin versions: Admin session expiry during the final read-back refuses the publication", () =>
+Deno.test("plugin versions: Admin session expiry while the record is written refuses the publication", () =>
   withSourceVersions(async (f) => {
     const versions = f.open();
     const before = files(f.instancePath);
-    const read = Deno.readFileSync;
     await observeDurability(async (events) => {
+      const open = Deno.openSync;
       try {
-        Deno.readFileSync = (file) => {
-          const bytes = read(file);
-          // Earlier read-backs run before the record candidate is on disk.
-          if (
-            String(file).startsWith(`${f.folders}/`) &&
-            events.some(({ kind, file }) =>
-              kind === "file" && file.startsWith(`${f.instancePath}/.config-`)
-            )
-          ) f.clock.now = 5;
-          return bytes;
+        Deno.openSync = (file, options) => {
+          if (String(file).startsWith(`${f.instancePath}/.config-`)) {
+            f.clock.now = 5;
+          }
+          return open(file, options);
         };
         const error = await assertRejects(
           () => versions.publish(f.admin(5), one, null),
@@ -486,13 +794,84 @@ Deno.test("plugin versions: Admin session expiry during the final read-back refu
         );
         assertEquals(error.code, "credentials_refused");
       } finally {
-        Deno.readFileSync = read;
+        Deno.openSync = open;
       }
       assertEquals(f.clock.now, 5);
       assertEquals(events.filter(({ file }) => file === f.record), []);
     });
     assertEquals(versions.snapshot(), []);
     assertEquals(files(f.instancePath), before);
+    assertEquals(directoryNames(f.folders), []);
+  }));
+
+/** Ends a publication between two of its files. */
+const ends: Record<string, {
+  end(f: VersionsFixture, versions: Versions): Promise<void> | void;
+  refused(work: Promise<unknown>): Promise<unknown>;
+}> = {
+  "the store closes": {
+    end: (_f, versions) => versions.close(),
+    refused: (work) => assertRejects(() => work, Error, "Owner is retired"),
+  },
+  "the caller's session ends": {
+    end: (f) => void (f.clock.now = 5),
+    refused: (work) => assertRejects(() => work, AdmissionRefusal, "HTTP 401"),
+  },
+};
+for (const call of ["createFile", "readFile"] as const) {
+  for (const [name, { end, refused }] of Object.entries(ends)) {
+    Deno.test(`plugin versions: no further ${call} when ${name}`, () =>
+      withSourceVersions(async (f) => {
+        const held = holdFileCall(f.scope, call, "client.js");
+        const calls: string[] = [];
+        const versions = f.open({
+          ...held.files,
+          createFile(file, bytes) {
+            calls.push(`createFile ${basename(file)}`);
+            return held.files.createFile(file, bytes);
+          },
+          readFile(file) {
+            calls.push(`readFile ${basename(file)}`);
+            return held.files.readFile(file);
+          },
+        });
+        const work = versions.publish(
+          f.admin(5),
+          pluginPackage(ID, "1.0.0", { files: { "late.js": "export {};" } }),
+          null,
+        );
+        await bounded(held.entered, call);
+        const before = [...calls];
+        const ended = end(f, versions);
+        held.release();
+        await refused(work);
+        await bounded(Promise.resolve(ended), name);
+        assertEquals(calls, before);
+        assertEquals(directoryNames(f.folders), []);
+        await versions.close();
+        assertEquals(f.open().snapshot(), []);
+      }));
+  }
+}
+
+Deno.test("plugin versions: the next start removes the folder of a server that ended during a write", () =>
+  withSourceVersions(async (f) => {
+    const held = holdFileCall(f.scope, "createFile", "client.js");
+    const versions = f.open({
+      ...held.files,
+      // The process is gone before it can clean up.
+      removeDirectory: () => Promise.reject(new Error("the server ended")),
+    });
+    const work = versions.publish(f.admin(), one, null);
+    await bounded(held.entered, "the second file write");
+    const closing = versions.close();
+    held.release();
+    await assertRejects(() => work, AggregateError);
+    await bounded(closing, "plugin versions closed");
+    assertEquals(directoryNames(f.folders).length, 1);
+    const reopened = f.open();
+    assertEquals(reopened.snapshot(), []);
+    reopened.removeUnused(new Set());
     assertEquals(directoryNames(f.folders), []);
   }));
 
@@ -514,37 +893,36 @@ Deno.test("plugin versions: closing refuses a waiting publication and releases t
 
 Deno.test("plugin versions: an interrupted publication stores nothing and leaves only an unnamed folder", () =>
   withSourceVersions(async (f) => {
-    const versions = f.open();
-    const mkdir = Deno.mkdirSync;
-    try {
-      Deno.mkdirSync = (file, options) => {
-        if (String(file) === f.folders) {
+    let interrupted: "preparation" | "cleanup" = "preparation";
+    const versions = f.open({
+      ...VERSION_FILES,
+      async createDirectory(dir) {
+        if (interrupted === "preparation" && dir === f.folders) {
           throw new Deno.errors.PermissionDenied("interrupted preparation");
         }
-        mkdir(file, options);
-      };
-      await assertRejects(
-        () => versions.publish(f.admin(), one, null),
-        Deno.errors.PermissionDenied,
-        "interrupted preparation",
-      );
-    } finally {
-      Deno.mkdirSync = mkdir;
-    }
+        await VERSION_FILES.createDirectory(dir);
+      },
+      async removeDirectory(dir) {
+        if (interrupted === "cleanup") {
+          throw new Deno.errors.PermissionDenied("interrupted cleanup");
+        }
+        await VERSION_FILES.removeDirectory(dir);
+      },
+    });
+    await assertRejects(
+      () => versions.publish(f.admin(), one, null),
+      Deno.errors.PermissionDenied,
+      "interrupted preparation",
+    );
+    interrupted = "cleanup";
     // Interrupt after the code was written and keep its folder, as a crash can.
-    const open = Deno.openSync, remove = Deno.removeSync;
+    const open = Deno.openSync;
     try {
       Deno.openSync = (file, options) => {
         if (String(file).startsWith(`${f.instancePath}/.config-`)) {
           throw new Deno.errors.PermissionDenied("interrupted publication");
         }
         return open(file, options);
-      };
-      Deno.removeSync = (file, options) => {
-        if (String(file).startsWith(`${f.folders}/`)) {
-          throw new Deno.errors.PermissionDenied("interrupted cleanup");
-        }
-        remove(file, options);
       };
       const error = await assertRejects(
         () => versions.publish(f.admin(), one, null),
@@ -557,7 +935,6 @@ Deno.test("plugin versions: an interrupted publication stores nothing and leaves
       ]);
     } finally {
       Deno.openSync = open;
-      Deno.removeSync = remove;
     }
     assertEquals(
       directoryTreeFiles(f.folders).map(({ path }) =>

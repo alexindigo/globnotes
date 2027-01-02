@@ -28,8 +28,11 @@ import {
 import { blockingHooks, guardsOf } from "./guards.ts";
 import { assertMayInstallOrUpdate } from "./installation_policy.ts";
 import {
-  installedSource,
+  type CodeFile,
+  codeFingerprint,
+  inCodeOrder,
   isInstalledSourceFingerprint,
+  sourceDigest,
 } from "./installed_source.ts";
 import { type InstalledPlugin, readInstalledPlugin } from "./inventory.ts";
 import { AsyncLock } from "./lifecycle.ts";
@@ -92,6 +95,38 @@ export interface SourceVersionReader {
   /** Called with the plugin's ID after a version was stored. */
   subscribe(observer: (id: string) => void): () => void;
 }
+
+/** The file calls that store a version. None of them holds the server. */
+export interface VersionFiles {
+  createDirectory(dir: string): Promise<void>;
+  /** Creates the file and returns once its bytes are on disk. */
+  createFile(file: string, bytes: Uint8Array): Promise<void>;
+  syncDirectory(dir: string): Promise<void>;
+  entries(dir: string): Promise<Deno.DirEntry[]>;
+  readFile(file: string): Promise<Uint8Array>;
+  /** Removes the folder and everything in it. */
+  removeDirectory(dir: string): Promise<void>;
+}
+
+export const VERSION_FILES: VersionFiles = Object.freeze({
+  createDirectory: (dir: string) => Deno.mkdir(dir, { mode: 0o700 }),
+  async createFile(file: string, bytes: Uint8Array) {
+    const mode = 0o600;
+    using out = await Deno.open(file, { createNew: true, write: true, mode });
+    let offset = 0;
+    while (offset < bytes.length) {
+      offset += await out.write(bytes.subarray(offset));
+    }
+    await out.sync();
+  },
+  async syncDirectory(dir: string) {
+    using handle = await Deno.open(dir, { read: true });
+    await handle.sync();
+  },
+  entries: (dir: string) => Array.fromAsync(Deno.readDir(dir)),
+  readFile: (file: string) => Deno.readFile(file),
+  removeDirectory: (dir: string) => Deno.remove(dir, { recursive: true }),
+});
 
 function refuse(code: string, detail: string): never {
   throw new PluginContractError(409, code, detail);
@@ -181,14 +216,10 @@ function syncDirectory(dir: string): void {
   handle.syncSync();
 }
 
-function createDirectory(dir: string): void {
-  Deno.mkdirSync(dir, { mode: 0o700 });
-}
-
-function ensureDirectory(dir: string): void {
+async function ensureDirectory(dir: string, disk: VersionFiles) {
   if (!lstat(dir)) {
-    createDirectory(dir);
-    syncDirectory(path.dirname(dir));
+    await disk.createDirectory(dir);
+    await disk.syncDirectory(path.dirname(dir));
   }
   plainDirectory(dir);
 }
@@ -233,7 +264,7 @@ function readPackage({ sourceId, commit, files }: PluginPackage) {
       sourceId,
       commit,
       files: new Map(files.map(({ path, data }) => [path, data])),
-      directories: [...foldersOf(names)],
+      directories: foldersOf(names),
       version: pluginVersion(raw.version, "version"),
       guards: guardsOf(hooks),
     };
@@ -247,44 +278,59 @@ function readPackage({ sourceId, commit, files }: PluginPackage) {
 }
 type ReadPackage = ReturnType<typeof readPackage>;
 
-function writeGeneration(dir: string, code: ReadPackage): void {
-  createDirectory(dir);
+/** Writes the code one file at a time. `assertActive` ends it in between. */
+async function writeGeneration(
+  dir: string,
+  code: ReadPackage,
+  disk: VersionFiles,
+  assertActive: () => void,
+): Promise<void> {
+  await disk.createDirectory(dir);
   for (const name of code.directories) {
-    createDirectory(path.join(dir, name));
+    assertActive();
+    await disk.createDirectory(path.join(dir, name));
   }
-  const mode = 0o600;
   for (const [name, bytes] of code.files) {
-    const target = path.join(dir, name);
-    using file = Deno.openSync(target, { createNew: true, write: true, mode });
-    let offset = 0;
-    while (offset < bytes.length) {
-      offset += file.writeSync(bytes.subarray(offset));
-    }
-    file.syncSync();
+    assertActive();
+    await disk.createFile(path.join(dir, name), bytes);
   }
   for (const name of [...code.directories].reverse()) {
-    syncDirectory(path.join(dir, name));
+    assertActive();
+    await disk.syncDirectory(path.join(dir, name));
   }
-  syncDirectory(dir);
-  syncDirectory(path.dirname(dir));
+  await disk.syncDirectory(dir);
+  await disk.syncDirectory(path.dirname(dir));
 }
 
-const sameBytes = (left: Uint8Array, right?: Uint8Array) =>
-  left.length === right?.length && left.every((byte, at) => byte === right[at]);
-
-/** Reads the written code back. Returns its fingerprint only if every file
- * holds exactly the package's bytes. */
-function readBack(dir: string, { files }: ReadPackage): string {
-  const names = new Set<string>();
-  const { fingerprint } = installedSource(dir, {
-    rejectLinks: true,
-    file(name, bytes) {
-      if (!sameBytes(bytes, files.get(name))) throw new StoredConfigConflict();
-      names.add(name);
-    },
-  });
-  if (names.size !== files.size) throw new StoredConfigConflict();
-  return fingerprint;
+/** Reads the written code back. Returns its fingerprint only if the folder
+ * holds exactly the package's files. */
+async function readBack(
+  dir: string,
+  code: ReadPackage,
+  disk: VersionFiles,
+  assertActive: () => void,
+): Promise<string> {
+  const rows: CodeFile[] = [];
+  async function visit(folder: string): Promise<void> {
+    for (
+      const entry of inCodeOrder(await disk.entries(path.join(dir, folder)))
+    ) {
+      const name = folder ? `${folder}/${entry.name}` : entry.name;
+      assertActive();
+      if (entry.isDirectory && code.directories.has(name)) {
+        await visit(name);
+        continue;
+      }
+      const written = entry.isFile ? code.files.get(name) : undefined;
+      if (!written) throw new StoredConfigConflict();
+      const hash = sourceDigest(await disk.readFile(path.join(dir, name)));
+      if (hash !== sourceDigest(written)) throw new StoredConfigConflict();
+      rows.push({ path: name, hash });
+    }
+  }
+  await visit("");
+  if (rows.length !== code.files.size) throw new StoredConfigConflict();
+  return codeFingerprint(rows);
 }
 
 const owners = new Set<string>();
@@ -301,8 +347,11 @@ export function openSourceVersions(options: {
   admission: OperationLease<"live">;
   /** Ends when every vault has drained. */
   reads: OperationLease<"live">;
+  /** Lets a test hold or fail a file call. */
+  files?: VersionFiles;
 }) {
   const { admission, reads, sessions, shared } = options;
+  const disk = options.files ?? VERSION_FILES;
   const root = physicalStateRoot(options.instancePath);
   if (physicalStateRoot(sessions.accounts.root) !== root) {
     throw new Error(
@@ -498,32 +547,33 @@ export function openSourceVersions(options: {
     return failed;
   }
 
-  function commit(
+  /** Has its own turn. Other work runs while the files are stored, so every
+   * condition is checked again in the last step, which does not wait. */
+  async function commit(
     owner: VaultAuthorityLease,
     code: ReadPackage,
     expected: string | null,
-  ): PublishedVersion {
+  ): Promise<PublishedVersion> {
+    function assertActive(): void {
+      admission.assertCurrent();
+      owner.lease.assertCurrent();
+    }
     assertMayPublish(owner, code, expected);
     const folder = createUuid();
     const generation = path.join(folders, folder);
     const dir = path.join(generation, code.id);
-    ensureDirectory(folders);
-    createDirectory(generation);
+    await ensureDirectory(folders, disk);
+    await disk.createDirectory(generation);
     const owned = Deno.lstatSync(generation);
     let committed = false;
     let operation: ReturnType<typeof createOperationLease<"live">> | undefined;
     try {
-      writeGeneration(dir, code);
-      syncDirectory(folders);
-      const fingerprint = readBack(dir, code);
+      await writeGeneration(dir, code, disk, assertActive);
+      await disk.syncDirectory(folders);
+      const fingerprint = await readBack(dir, code, disk, assertActive);
       operation = createOperationLease("live", [() => {
-        assertMayPublish(owner, code, expected, fingerprint);
         assertGeneration(generation, owned);
         plainDirectory(dir);
-        if (readBack(dir, code) !== fingerprint) {
-          throw new StoredConfigConflict();
-        }
-        // Reading back can outlast a fact or the session; check again.
         assertMayPublish(owner, code, expected, fingerprint);
       }], [admission, owner.lease]);
       const outcome = publishRecord(
@@ -544,8 +594,8 @@ export function openSourceVersions(options: {
       if (!committed) {
         try {
           assertGeneration(generation, owned);
-          Deno.removeSync(generation, { recursive: true });
-          syncDirectory(folders);
+          await disk.removeDirectory(generation);
+          await disk.syncDirectory(folders);
         } catch (cleanup) {
           // The folder stays inert: no record names it. Do not remove an
           // externally replaced directory.

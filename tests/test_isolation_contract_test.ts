@@ -291,21 +291,28 @@ const STATE_WRITES_ALLOWED: NonNullable<Rule["allowed"]> = [
   },
   {
     file: "server/plugins/source_versions.ts",
-    line: "Deno.mkdirSync(dir, { mode: 0o700 });",
+    line: "createDirectory: (dir: string) => Deno.mkdir(dir, { mode: 0o700 }),",
     reason:
       "create private stored-version directories in the bound instance metadata root",
   },
   {
     file: "server/plugins/source_versions.ts",
     line:
-      "using file = Deno.openSync(target, { createNew: true, write: true, mode });",
+      "using out = await Deno.open(file, { createNew: true, write: true, mode });",
     reason:
       "exclusively write a plugin version's bytes in its private instance folder",
   },
   {
     file: "server/plugins/source_versions.ts",
-    line: "Deno.removeSync(generation, { recursive: true });",
+    line:
+      "removeDirectory: (dir: string) => Deno.remove(dir, { recursive: true }),",
     reason: "discard only the exact unpublished plugin version folder",
+  },
+  {
+    file: "server/plugins/source_versions.ts",
+    line: "Deno.removeSync(generation, { recursive: true });",
+    reason:
+      "delete plugin version folders no record names, before any vault opens",
   },
   {
     file: "server/plugins/data.ts",
