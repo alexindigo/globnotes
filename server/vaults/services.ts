@@ -412,6 +412,8 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
   readonly index?: Partial<IndexerAdapters>;
   /** Test clock for plugin starts, liveness and retries. */
   readonly scheduler?: PluginManagerOptions["scheduler"];
+  /** Where a test keeps its built-in plugins. */
+  readonly bundledRoot?: string;
   onAccessChanged?(): void;
 }) {
   const {
@@ -438,6 +440,7 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
   ]);
   const sharedPlugins = openSharedPlugins({
     operatorRoot: join(physicalStateRoot(instancePath), "plugins"),
+    bundledRoot: options.bundledRoot,
     admission: codeAdmission.lease,
     reads: codeReads.lease,
   });

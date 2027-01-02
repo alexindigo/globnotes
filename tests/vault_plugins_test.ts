@@ -1485,3 +1485,65 @@ Deno.test("vault plugins: the reader catalog says nothing of sources or stored v
     );
     assertEquals(plugins.some(({ id }) => id === "other"), false);
   }));
+
+Deno.test("vault plugins: an ID that became built in stays so for a vault that accepted no version of it", () => {
+  const builtIn = (root: string) => `${root}/built-in`;
+  return withServerStarts(["alpha", "beta"], [{
+    builtIn,
+    async run(f) {
+      const [alpha, beta] = f.bundles;
+      await f.activate();
+      const first = await f.publish(alpha, probe("1.0.0"));
+      await f.accept(alpha, ID, first.fingerprint);
+      await running(alpha);
+      // As an app upgrade does.
+      const dir = `${builtIn(f.root)}/${ID}`;
+      Deno.mkdirSync(dir, { recursive: true });
+      Deno.writeTextFileSync(
+        `${dir}/manifest.json`,
+        JSON.stringify({ id: ID, version: "0.5.0" }),
+      );
+      Deno.writeTextFileSync(`${dir}/client.js`, "export {};");
+      const second = await f.publish(alpha, probe("2.0.0"), "1.0.0");
+
+      // Nothing is offered to beta, and it can't take what is stored.
+      const listed = await sourceCatalog(beta);
+      assertEquals([listed.plugins, listed.notAccepted], [
+        [{ origin: "built-in", source: undefined }],
+        [],
+      ]);
+      const before = beta.plugins.policy.selection();
+      for (const { fingerprint } of [first, second]) {
+        for (
+          const refused of [
+            () => f.accept(beta, ID, fingerprint),
+            () => beta.pluginSources.reviewStored({ id: ID, fingerprint }),
+          ]
+        ) {
+          const error = await assertRejects(refused, PluginContractError);
+          assertEquals([error.status, error.code], [409, "plugin_built_in"]);
+        }
+      }
+      assertEquals(beta.plugins.policy.selection(), before);
+      assertEquals((await row(beta))?.version, "0.5.0");
+
+      // Alpha keeps its version, off and on, and its updates.
+      await setEnabled(alpha, ID, false);
+      await f.accept(alpha, ID, first.fingerprint);
+      await running(alpha);
+      const { fingerprint } = second;
+      assertEquals(
+        (await sourceCatalog(alpha)).plugins[0].source?.review,
+        { version: "2.0.0", fingerprint },
+      );
+      const reviewed = await alpha.pluginSources.reviewStored({
+        id: ID,
+        fingerprint,
+      });
+      assertEquals([reviewed.runs, reviewed.version], ["1.0.0", "2.0.0"]);
+      await f.accept(alpha, ID, fingerprint);
+      await running(alpha);
+      assertEquals((await row(alpha))?.version, "2.0.0");
+    },
+  }]);
+});

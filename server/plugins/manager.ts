@@ -426,7 +426,13 @@ export class PluginManager {
         "plugin_version_damaged",
         "The stored code of this version is damaged.",
       );
-    if (shared.installed.current(id)?.origin.kind === "folder") {
+    const kind = shared.installed.current(id)?.origin.kind;
+    // An app upgrade can add a built-in plugin with an ID that is installed.
+    // Only a vault that accepted a version before keeps it and its updates.
+    if (kind === "built-in" && !accepted) {
+      refuse("plugin_built_in", `Plugin '${id}' is built in.`);
+    }
+    if (kind === "folder") {
       refuse(
         "plugin_folder_exists",
         `The operator placed a folder for plugin '${id}' on this server.`,

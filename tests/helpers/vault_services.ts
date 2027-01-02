@@ -26,6 +26,7 @@ export function vaultServicesFixture(
     routableAccounts?: true;
     reopen?: true;
     scheduler?: Parameters<typeof createVaultServiceRegistry>[1]["scheduler"];
+    bundledRoot?: string;
     hash?: NonNullable<
       ConstructorParameters<typeof AccountRepository>[2]
     >["hash"];
@@ -105,6 +106,7 @@ export function vaultServicesFixture(
     pathPrefix: (name) => `/${name}`,
     index,
     scheduler: options?.scheduler,
+    bundledRoot: options?.bundledRoot,
   });
   scope.defer(services.close);
   return {

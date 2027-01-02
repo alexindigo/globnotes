@@ -40,7 +40,7 @@ the server: a hand edit in the folder is noticed at the next start.
 | # | Rule | Detail |
 |---|---|---|
 | 1 | Who stores | A live Admin of a vault on this server, from a source the operator allows and gave an address |
-| 2 | Who owns an ID | The source it was first installed from. Another source is refused, and so is an ID that is built in or has a folder. If an app upgrade makes an installed ID built in, its source can still update it |
+| 2 | Who owns an ID | The source it was first installed from. Another source is refused, and so is an ID that is built in or has a folder. If an app upgrade makes an installed ID built in, its source can still update it. Only vaults that accepted a version before keep it and its updates; the others get the built-in plugin |
 | 3 | Version | Exactly `x.y.z`, and higher than the newest stored one. The same number is taken only to replace a missing or damaged copy with the same bytes |
 | 4 | Commit | Only the newest commit this server read from the source since it started. Any other one is refused: browse again. A version the source withdrew can't be installed once the server read a newer commit |
 | 5 | Accepting | A vault records the fingerprint and the blocking hooks in `accepted` in its `plugins.json`. It runs that version until it accepts another one |
