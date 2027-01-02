@@ -231,6 +231,18 @@ describe("a write whose reply is lost", () => {
     expect([f.step(), f.io.readReview.mock.calls.length]).toMatchObject([saidLost, 1]);
     f.server.list = list([plugin()]); await f.controller.check(); expect(f.said()).toEqual(["journal", "status", "The plugin is on."]);
   });
+  it("a list that arrives after the check's wait still answers it", async () => {
+    vi.useFakeTimers(); const f = fixture(), read = Promise.withResolvers(); await f.controller.openReview(turnOn); f.io.accept.mockRejectedValueOnce(lost()); f.io.refreshCatalog.mockReturnValueOnce(read.promise); void f.controller.confirm();
+    await vi.advanceTimersByTimeAsync(5_001); expect(f.step()).toMatchObject({ ...saidLost, waiting: true });
+    f.current.value = list([plugin()]); expect([f.step().name, f.said()]).toEqual(["idle", ["journal", "status", "The plugin is on."]]);
+    read.resolve({ status: "accepted", catalog: f.current.value }); await vi.advanceTimersByTimeAsync(0); expect(f.said()[2]).toBe("The plugin is on.");
+  });
+  it("a reader's list says nothing about versions, so it answers nothing", async () => {
+    const reader = { plugins: [{ id: "journal", name: "Daily journal", enabled: true }], policy: { revision: 4, signature: "n" } };
+    const f = fixture(); await f.unknown(); f.server.list = reader; await f.controller.check(); expect([f.step(), f.notice()]).toMatchObject([saidLost, null]);
+    f.server.list = waiting; await f.controller.check(); const said = f.said(); expect(said[2]).toBe(`The plugin is not on. ${later}`);
+    f.current.value = reader; expect(f.said()).toEqual(said);
+  });
   it("the next list corrects what the check could not confirm", async () => {
     const f = fixture(); await f.unknown(); f.server.list = waiting; await f.controller.check(); expect(f.said()[2]).toBe(`The plugin is not on. ${later}`);
     f.current.value = list(); expect(f.said()[2]).toBe(`This page can't confirm that version 1.1.0 was saved. ${later}`);

@@ -87,12 +87,22 @@ function tickDetail({ now, kinds, scope }, { works }) {
     : "If you leave it unticked, the connection stays blocked.";
 }
 
+/** Unticked addresses that an earlier, wider approval would still allow. The
+ * server ends such an approval. */
+function blockedInside(row, review, ticks) {
+  const allow = allowedBy(review, ticks);
+  return decisions(review, ticks).unticked.filter(({ scope, kinds }) => scopeCovers(row.scope, scope) &&
+    kinds.some(kind => row.kinds.includes(kind) && !scopesCover(allow[kind], scope)));
+}
+
 /** What happens to a connection that has no tick. */
-function settledDetail(row, review, present) {
+function settledDetail(row, review, present, ticks) {
   const kind = reviewKind(review);
   if (row.after === "blocked-until-asked") return "Blocked until the plugin asks again.";
   if (!row.after && !review.facts.serverCode) return review.facts.browserCode ? "Its browser code can connect to any address." : "";
   if (kind === "store-update" && sameVersion(review, present)) return "Your earlier choice for this connection stays.";
+  const inside = row.after ? blockedInside(row, review, ticks) : [];
+  if (inside.length) return `Will be blocked, because it includes ${inside.map(({ scope }) => scopeName(scope)).join(", ")}, which ${inside.length > 1 ? "are" : "is"} not ticked.`;
   if (row.after) return review.shown.allowNetwork ? "Stays allowed." : "Allowed again if you allow any connection here.";
   return kind === "install" ? "Blocked. You choose when you turn the plugin on." : `You choose when you change to ${review.version}.`;
 }
@@ -116,7 +126,7 @@ function connectionLines(review, present, ticks, take) {
     const key = permissionScopeKey(row.scope);
     const line = { text: connectionText(row), ends: row.after === "blocked-until-asked",
       isNew: take(({ kind, scope }) => (kind === "network" || kind === "imports") && permissionScopeKey(scope) === key) };
-    if (!asked.includes(row)) return { ...line, detail: settledDetail(row, review, present) };
+    if (!asked.includes(row)) return { ...line, detail: settledDetail(row, review, present, ticks) };
     const cover = coverOf(row, asked, ticks);
     return { ...line, detail: cover ? `Included in ${scopeName(cover.scope)}.` : tickDetail(row, present),
       tick: { key, on: !!cover || ticks.includes(key), disabled: !!cover, label: "Allow this connection" } };

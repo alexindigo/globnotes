@@ -98,6 +98,13 @@ describe("connections", () => {
     expect(lines(asked(kept))[0][3]).toBe("Stays allowed.");
     expect(lines(asked({ ...kept, shown: { ...shown, allowNetwork: false } }))[0][3]).toBe("Allowed again if you allow any connection here.");
   });
+  it("says when an earlier approval ends because it includes an unticked address", () => {
+    const value = asked({ accepted: "new", runs: "1.3.0", enabled: false, connections: [connection(host("one.test:443"), "blocked"), connection(host("two.test"), "blocked", ["imports"]), connection(all, "blocked", ["network"], { after: "kept" })] });
+    const kept = ticks => lines({ ...value, ticks })[2].slice(1);
+    const text = "Connect to any address, also in your own network";
+    // The server takes it away: it would allow what was left unticked. Code from two.test is not part of it.
+    expect([kept([]), kept(["host:one.test:443"])]).toEqual([[text, null, "Will be blocked, because it includes one.test:443, which is not ticked."], [text, null, "Stays allowed."]]);
+  });
   it("lists the approvals of a damaged copy that the same version replaces", () => {
     const value = { fingerprint: null, version: "1.2.0", connections: [connection(host("one.test"), "blocked")], shown: { allowNetwork: true, network: [host("one.test:8080"), host("two.test")], imports: [host("two.test")] } };
     const extra = ["What it can do", "Connect to two.test and run code from it", null];

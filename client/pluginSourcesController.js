@@ -64,6 +64,10 @@ const isScopes = value => Array.isArray(value?.network) && Array.isArray(value?.
 const isReply = (route, reply) => typeof reply?.accepted === "boolean" && (!reply.accepted || isScopes(reply.allowed)) &&
   (route === "accept" || typeof reply.version === "string" && typeof reply.fingerprint === "string");
 
+/** Only the Admin's list names versions. A reader's answers nothing about them. */
+const namesVersions = catalog => Array.isArray(catalog?.notAccepted);
+const LATE = Object.freeze({ status: "late" });
+
 /** Everything an Admin does with plugin versions in one vault. It is in exactly
  * one step at a time. What is installed, used and on is only in the plugin list,
  * which is read again after every write and after a lost connection. */
@@ -94,7 +98,7 @@ export function createPluginSourcesController({ readReview = (version, options) 
     try { return await Promise.race([promise, new Promise(resolve => { timer = clock.setTimeout(() => resolve(late), ms); })]); }
     finally { clock.clearTimeout(timer); }
   }
-  const refresh = () => within(Promise.resolve().then(() => refreshCatalog()).catch(() => null), timeout, null);
+  const refresh = () => within(Promise.resolve().then(() => refreshCatalog()).catch(() => null), timeout, LATE);
   const pluginOf = (id, catalog = getCatalog()) => catalog?.plugins.find(plugin => plugin.id === id);
 
   // --- Reading a review ----------------------------------------------------
@@ -203,9 +207,9 @@ export function createPluginSourcesController({ readReview = (version, options) 
     if (disposed || !owns(request)) return;
     go("checking", { on: false });
     if (session !== getSession()) return;
-    if (receipt?.status === "accepted") answerFrom(receipt.catalog);
-    // A hidden page reads nothing. Its next list answers.
-    else if (!getCatalog()) go("waiting", { on: true });
+    if (receipt?.status === "accepted") { if (namesVersions(receipt.catalog)) answerFrom(receipt.catalog); }
+    // A hidden page reads nothing, and a slow server still reads: the next list answers.
+    else if (receipt === LATE || !getCatalog()) go("waiting", { on: true });
   }
   /** Check current status. */
   function check() {
@@ -213,7 +217,7 @@ export function createPluginSourcesController({ readReview = (version, options) 
     return checking ??= readState().finally(() => { checking = null; });
   }
   const stopCatalog = watch(getCatalog, catalog => {
-    if (!catalog || disposed) return;
+    if (!namesVersions(catalog) || disposed) return;
     if (step.value.name === "unknown" && step.value.waiting) answerFrom(catalog);
     else if (notice.value?.asked) say(notice.value, checkedText(notice.value.asked, catalog), notice.value.asked);
   }, { flush: "sync" });
