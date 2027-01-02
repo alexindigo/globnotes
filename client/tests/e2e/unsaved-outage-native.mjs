@@ -58,11 +58,11 @@ async function world(scope, build) {
 
 async function open(scope, { baseUrl }) {
   const { value: session } = await scope.acquire(() => nativeSession({ port: Number(Deno.env.get("CDP_PORT") ?? 9335) }), page => page.close());
-  const open = new Set(), held = [], checks = [];
+  const open = new Map(), held = [], checks = [];
   let rule = null;
   session.page.onEvent(({ method, params }) => {
     if (method === "Network.requestWillBeSent" && params.request.url.includes("/_/api/") && !/changes|events/.test(params.request.url)) {
-      open.add(params.requestId); if (isCheck(params.request.url)) checks.push(params.request.url);
+      open.set(params.requestId, params.request.url); if (isCheck(params.request.url)) checks.push(params.request.url);
     }
     if (["Network.loadingFinished", "Network.loadingFailed"].includes(method)) open.delete(params.requestId);
     if (method !== "Fetch.requestPaused") return;
@@ -77,7 +77,7 @@ async function open(scope, { baseUrl }) {
     editor: document.querySelector(${JSON.stringify(editor)}) && [...document.querySelectorAll(${JSON.stringify(editor + " .cm-line")})].map(line => line.textContent).join("\\n"), toasts: window.__toasts ?? [],
   }))()`);
   const page = { session, view, checks,
-    quiet: () => until(() => open.size === 0, "no request is on the way"),
+    quiet: () => waitUntil(() => open.size === 0 ? done() : pending([...open.values()]), { label: "no request is on the way", intervalMs: 25 }),
     /** From here on, `next(url, method)` decides: "drop" loses the request, "hold" keeps it back. */
     async intercept(next) { rule = next; await session.send("Fetch.enable", { patterns: [{ urlPattern: "*/_/api/*", requestStage: "Request" }] }); },
     async clear() { rule = null; await session.send("Fetch.disable"); },
@@ -85,6 +85,7 @@ async function open(scope, { baseUrl }) {
     held: () => waitUntil(() => held.length ? done(held.shift()) : pending(held.length), { label: "a request is held" }),
     shows: text => session.poll(`document.querySelector(".toast-viewer")?.getAttribute("aria-busy") === "false" && document.querySelector(".toast-viewer").innerText.includes(${JSON.stringify(text)})`),
     async load(path, text) {
+      open.clear(); // the requests of the document before this one
       await session.goto(baseUrl + prefix + path);
       if (text) await page.shows(text);
       // Every message as it arrives. Vue measures a toast that moves up with an empty copy of it.
@@ -242,7 +243,7 @@ const typing = {
 
   async "server stopped: Edit, Source, WYSIWYG, Preview, a line link and a heading link work"({ page, stop, start }) {
     await page.load("/alpha/Same", "alphacanary"); page.checks.length = 0;
-    const { session } = page, rich = ".content-column .ProseMirror[contenteditable=true]", mode = name => session.button(name, ".content-column");
+    const { session } = page, mode = name => session.button(name, ".content-column");
     await stop();
     await session.evaluate(`document.querySelector('[data-app-shell] .toast-viewer').insertAdjacentHTML("beforeend", '<a id="to-line" href="#view:L3">line</a><a id="to-part" data-heading-link href="#part">part</a>'); true`);
     await session.click("#to-line"); await session.poll(`location.hash === "#view:L3"`);
@@ -286,11 +287,61 @@ const typing = {
   },
 };
 
+// --- An editor that goes away leaves its text behind --------------------------
+
+const rich = ".content-column .ProseMirror[contenteditable=true]";
+/** Takes the app off the page with everything in it, past the rule that keeps it there. */
+const remove = page => page.session.evaluate(`(async () => {
+  const find = node => node?.component ? node.component.exposed?.setFailed ?? find(node.component.subTree) : Array.isArray(node?.children) ? node.children.reduce((found, child) => found ?? find(child), undefined) : undefined;
+  find(document.querySelector("#app")._vnode)(); await new Promise(requestAnimationFrame);
+  return !document.querySelector("[data-app-shell]");
+})()`);
+const draftOffered = `[...document.querySelectorAll(${JSON.stringify(top)})].some(dialog => dialog.innerText.includes("Draft Detected"))`;
+const drafts = {
+  async "text typed in Source right before the editor is removed is offered after a reload, and saves"({ page, disk }) {
+    await page.load("/alpha/Same", "alphacanary"); await page.source();
+    await page.line("FIRST"); await page.session.type(" NEWEST"); assertEquals(await remove(page), true);
+    await page.load("/alpha/Same", "alphacanary"); await page.session.button("Edit", ".content-column");
+    await page.session.poll(draftOffered); await page.session.button("Resume Draft", top);
+    await page.session.poll(`document.querySelector(${JSON.stringify(editor)})?.innerText.includes("FIRST NEWEST")`);
+    await page.session.button("Save", ".content-column");
+    await until(async () => await disk("Same") === `${SAME}\nFIRST NEWEST`, "the draft is on the disk");
+  },
+
+  async "text typed in WYSIWYG right before the editor is removed is offered after a reload"({ page }) {
+    await page.load("/alpha/Same", "alphacanary"); await page.session.button("Edit", ".content-column"); await page.session.button("WYSIWYG", ".content-column");
+    await page.session.click(rich); await page.session.type("RICH"); assertEquals(await remove(page), true);
+    await page.load("/alpha/Same", "alphacanary"); await page.session.button("Edit", ".content-column");
+    await page.session.poll(draftOffered); await page.session.button("Resume Draft", top);
+    await page.session.poll(`document.querySelector(${JSON.stringify(rich)})?.innerText.includes("RICH")`);
+  },
+
+  async "typing without a pause leaves a draft"({ page }) {
+    await page.load("/alpha/Same", "alphacanary"); await page.source();
+    const stored = () => page.session.evaluate(`Object.keys(sessionStorage).filter(key => key.includes("globnotes:draft") && !key.endsWith(":history")).map(key => JSON.parse(sessionStorage.getItem(key)).value)`);
+    let words = 0, kept = [];
+    await until(async () => { await page.session.type(`word${++words} `); kept = await stored(); return kept.length > 0; }, "a draft while typing goes on");
+    const typed = SAME + Array.from({ length: words }, (_, index) => `word${index + 1} `).join("");
+    assertEquals([kept.length, typed.startsWith(kept[0]), kept[0].startsWith(`${SAME}word1 word2 `)], [1, true, true]);
+  },
+
+  async "nothing is offered after Discard or a full Save"({ page }) {
+    await page.load("/alpha/Same", "alphacanary"); await page.source();
+    await page.session.type("GONE"); await page.session.button("Edit", ".content-column"); await page.answer("Discard");
+    await page.shows("alphacanary"); await page.source(); await page.session.type("SAVED");
+    await page.session.button("Save", ".content-column"); await page.quiet();
+    await until(async () => await page.status() === "" && !await page.session.evaluate("!!window.onbeforeunload"), "the Save is done");
+    await remove(page);
+    await page.load("/alpha/Same", "SAVED"); await page.source();
+    assertEquals([await page.session.evaluate(draftOffered), (await page.view()).editor], [false, `${SAME}SAVED`]);
+  },
+};
+
 const GUEST = new Set(["access withdrawn between the click and its check shows nothing of the new page"]);
 
 // --- The case ---------------------------------------------------------------
 
-const VARIANTS = { pages, typing };
+const VARIANTS = { pages, typing, drafts };
 async function run() {
   const { variant } = parseFixtureArguments("unsaved-outage-native", Deno.args);
   const parent = Deno.env.get("GLOBNOTES_E2E_ARTIFACTS") ?? await Deno.makeTempDir({ prefix: "unsaved-outage-native-" });

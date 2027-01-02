@@ -20,7 +20,7 @@ export const BACKUP_CASES = [
   ...["aliases", "location", "pin", "recovery", "cleanup", "distinct", "retarget", "failure", "settings-lock"].map(kind => ({ label: kind, kind })),
 ];
 // What is open stays open without an answer; one server and browser per scenario.
-export const UNSAVED_OUTAGE_CASES = ["pages", "typing"].map(label => ({ label }));
+export const UNSAVED_OUTAGE_CASES = ["pages", "typing", "drafts"].map(label => ({ label }));
 export const MATRIX_CASES = {
   "plugin-prefix-auth": PREFIX_AUTH_CASES, "plugin-review-repairs": REVIEW_REPAIR_CASES,
   "settings-ui": SETTINGS_UI_CASES, "access-settings": ACCESS_SETTINGS_CASES, "plugin-permissions": PERMISSION_CASES,
