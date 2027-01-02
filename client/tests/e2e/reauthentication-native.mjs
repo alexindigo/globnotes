@@ -71,6 +71,44 @@ async function replace(text) {
   await session.type(text);
   await session.poll(`document.querySelector('.cm-content')?.textContent.includes(${JSON.stringify(text.split("\n")[0])})`);
 }
+async function saveGeometry() {
+  return await session.read(".content-column button", `(()=>{
+    const save=[...document.querySelectorAll('.content-column button')].find(el=>el.textContent.trim()==='Save');
+    const nav=document.querySelector('.content-column nav');
+    return {save:save.getBoundingClientRect().toJSON(),nav:nav?.getBoundingClientRect().toJSON()??null,
+      navigationVisible:!!nav&&getComputedStyle(nav).visibility==='visible',navigationInert:nav?.inert??false};
+  })()`);
+}
+async function retainedHeaderGeometry(text) {
+  let held;
+  const stop=session.page.onEvent(event=>{
+    if(event.method==='Fetch.requestPaused')held=event.params.requestId;
+  });
+  const samples=[];
+  try {
+    await session.send("Fetch.enable",{patterns:[{urlPattern:"*/_/api/config*",requestStage:"Response"}]});
+    await replace(text);
+    await until(()=>!!held,"address check reaches held config response");
+    for(const width of [1280,360]){
+      await session.send("Emulation.setDeviceMetricsOverride",{width,height:900,deviceScaleFactor:1,mobile:false});
+      samples.push({width,before:await saveGeometry()});
+    }
+    await session.send("Fetch.continueResponse",{requestId:held});
+    await session.send("Fetch.disable");
+    await session.poll("!!document.querySelector('.content-column nav:not(.invisible)')");
+    for(const sample of samples){
+      await session.send("Emulation.setDeviceMetricsOverride",{width:sample.width,height:900,deviceScaleFactor:1,mobile:false});
+      sample.after=await saveGeometry();
+    }
+    await Deno.writeTextFile(directory+"/save-geometry.json",JSON.stringify(samples,null,2));
+    for(const sample of samples)assert(JSON.stringify(sample.before.save)===JSON.stringify(sample.after.save)&&
+      !sample.before.navigationVisible&&sample.before.navigationInert&&sample.after.navigationVisible&&!sample.after.navigationInert,
+      `Save moved when the address check restored the navigation: ${JSON.stringify(sample)}`);
+  } finally {
+    stop();await session.send("Fetch.disable");
+    await session.send("Emulation.setDeviceMetricsOverride",{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+  }
+}
 async function capture(name) {
   const { data } = await session.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
   await Deno.writeFile(`${directory}/${name}.png`, Uint8Array.from(atob(data), c => c.charCodeAt(0)));
@@ -156,7 +194,7 @@ try {
   results.push({ case: "automatic-merge", disk: merged, originalBasePreserved: true, sameEditor: true, departurePrompt: false });
 
   const cancelled = "cancelled-sign-in edits stay unsaved\n";
-  await replace(cancelled); await rejectAdmittedSave();
+  await retainedHeaderGeometry(cancelled); await rejectAdmittedSave();
   await session.poll("!!document.querySelector('[data-reauthentication]')");
   await session.button("Cancel", "[data-reauthentication]");
   await session.poll("!document.querySelector('[data-reauthentication]') && document.querySelector('[data-note-save-status]')?.textContent.includes('Not saved')");
