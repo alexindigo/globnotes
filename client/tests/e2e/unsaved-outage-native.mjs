@@ -25,13 +25,17 @@ const until = (predicate, label) => waitUntil(async () => await predicate() ? do
 
 // --- The server, and a browser that reaches it through one fixed address ------
 
-/** Two vaults with notes, and any number of `empty` ones. */
-export async function world(scope, build, { empty = [] } = {}) {
+/** Two vaults with notes, any number of `empty` ones, and more `notes` by path. */
+export async function world(scope, build, { empty = [], notes = {} } = {}) {
   const { value: root } = await scope.acquire(() => Deno.makeTempDir({ prefix: "unsaved-outage-" }), path => Deno.remove(path, { recursive: true }));
   for (const name of ["alpha", "beta", ...empty]) await Deno.mkdir(`${root}/${name}`);
   await Deno.writeTextFile(`${root}/alpha/Same.md`, "# Same\n\nalphacanary\n\n## Part\n\nmore\n");
   await Deno.writeTextFile(`${root}/alpha/Second.md`, "# Second\n\nsecondcanary\n");
   await Deno.writeTextFile(`${root}/beta/Same.md`, "# Same\n\nbetacanary\n");
+  for (const [path, text] of Object.entries(notes)) {
+    await Deno.mkdir(`${root}/${path.slice(0, path.lastIndexOf("/"))}`, { recursive: true });
+    await Deno.writeTextFile(`${root}/${path}.md`, text);
+  }
   const launch = async () => (await scope.acquire(() => bootServer({
     GLOBNOTES__VAULTS_BASEPATH: root, GLOBNOTES_ALPHA_PATH: `${root}/alpha`, GLOBNOTES_BETA_PATH: `${root}/beta`,
     GLOBNOTES_ALPHA_ADMIN: account.login, GLOBNOTES_BETA_ADMIN: account.login,
@@ -51,7 +55,7 @@ export async function world(scope, build, { empty = [] } = {}) {
     } catch { try { connection.close(); } catch { /* already closed */ } }
   }
   (async () => { for await (const connection of listener) void pipe(connection); })().catch(() => {});
-  return { root, prefix, baseUrl: httpOrigin(listener.addr.port),
+  return { root, baseUrl: httpOrigin(listener.addr.port),
     disk: (path, vault = "alpha") => Deno.readTextFile(`${root}/${vault}/${path}.md`),
     async stop() { target = null; await server.close(); },
     async start() { server = await launch(); target = { hostname: bindAddress(), port: server.port }; },
@@ -90,10 +94,13 @@ export async function open(scope, { baseUrl }) {
     /** Lets everything go that is kept back, and keeps nothing more. */
     async release() { rule = () => null; for (const go of held.splice(0)) await go(); },
     shows: text => session.poll(`document.querySelector(".toast-viewer")?.getAttribute("aria-busy") === "false" && document.querySelector(".toast-viewer").innerText.includes(${JSON.stringify(text)})`),
-    async load(path, text) {
+    async visit(path, text) {
       open.clear(); // the requests of the document before this one
       await session.goto(baseUrl + prefix + path);
       if (text) await page.shows(text);
+    },
+    async load(path, text) {
+      await page.visit(path, text);
       // Every message as it arrives. Vue measures a toast that moves up with an empty copy of it.
       await session.evaluate(`window.__toasts = []; new MutationObserver(records => { for (const { addedNodes } of records) for (const node of addedNodes)
         for (const toast of node.matches?.("[role=alert]") ? [node] : node.querySelectorAll?.("[role=alert]") ?? []) if (toast.textContent.trim()) window.__toasts.push(toast.textContent.trim()); }).observe(document.body, { childList: true, subtree: true }); true`);

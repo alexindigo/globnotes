@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ref } from "vue";
 
 vi.mock("../api.js", async original => ({ ...await original(), getTree: vi.fn(), getNotes: vi.fn() }));
@@ -10,6 +10,8 @@ import { createSidebarTree } from "../sidebarTree.js";
 
 const empty = () => ({ folders: [], notes: [] });
 const folder = path => ({ name: path.split("/").at(-1), path });
+const lost = () => Object.assign(Error("no reply"), { code: "ERR_NETWORK" });
+const rows = sidebar => sidebar.snapshot().visibleRows.map(row => [row.key, row.expanded]);
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 
 function deferred() {
@@ -17,6 +19,9 @@ function deferred() {
   const promise = new Promise((ok, fail) => { resolve = ok; reject = fail; });
   return { promise, resolve, reject };
 }
+
+const controllers = [];
+afterEach(() => { for (const controller of controllers.splice(0)) controller.dispose(); });
 
 function fixture({ expanded = [], recent = false, paths = ["Indexed"], index = "ready", ...overrides } = {}) {
   const preferences = {
@@ -38,6 +43,7 @@ function fixture({ expanded = [], recent = false, paths = ["Indexed"], index = "
   const controller = createSidebarTree({
     preferences, notePaths: () => titles.value, indexStatus: () => indexStatus.value, subscribe, loadTree, loadNotes, refreshIndex, ...overrides,
   });
+  controllers.push(controller);
   return { ...controller, preferences, titles, indexStatus, listeners, subscribe, loadTree, loadNotes, refreshIndex };
 }
 
@@ -109,19 +115,6 @@ describe("sidebar tree controller", () => {
     expect(sidebar.snapshot().visibleRows.map(row => row.key)).toEqual(["f:A"]);
     await sidebar.toggleFolder("A");
     expect(sidebar.loadTree.mock.calls).toEqual([[""], ["A"]]);
-  });
-
-  it("caches a failed level as empty until invalidation", async () => {
-    const sidebar = fixture();
-    sidebar.loadTree.mockRejectedValue(Error("offline"));
-    sidebar.visibilityChanged(true);
-    await flush();
-    sidebar.visibilityChanged(true);
-    expect(sidebar.loadTree).toHaveBeenCalledOnce();
-    expect(sidebar.snapshot().visibleRows).toEqual([]);
-    sidebar.listeners.get(TOPICS.NOTE_CREATE)({ path: "Created" });
-    expect(sidebar.loadTree).toHaveBeenCalledTimes(2);
-    await flush();
   });
 
   it("filters the full index case-insensitively by whole path and forces ancestor expansion", () => {
@@ -210,11 +203,18 @@ describe("sidebar tree controller", () => {
     expect(sidebar.loadTree).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps an ancestor expanded when its level fails", async () => {
+  it("remembers an ancestor as expanded when its level fails, and shows it open once the level is there", async () => {
+    vi.useFakeTimers();
     const sidebar = fixture();
-    sidebar.loadTree.mockRejectedValue(Error("offline"));
-    await sidebar.setActivePath("A/Note");
-    expect([...sidebar.preferences.expandedFolders.value]).toEqual(["A"]);
+    sidebar.loadTree.mockImplementation(async path => path === "" ? { folders: [folder("A")], notes: [] } : Promise.reject(lost()));
+    try {
+      sidebar.visibilityChanged(true);
+      await sidebar.setActivePath("A/Note");
+      expect([[...sidebar.preferences.expandedFolders.value], rows(sidebar)]).toEqual([["A"], [["f:A", false]]]);
+      sidebar.loadTree.mockImplementation(async () => ({ folders: [], notes: ["A/Note"] }));
+      await vi.advanceTimersToNextTimerAsync();
+      expect(rows(sidebar)).toEqual([["f:A", true], ["n:A/Note", undefined]]);
+    } finally { sidebar.dispose(); vi.useRealTimers(); }
   });
 
   it("sorts Recent by last modification, limits to five and uses filenames", async () => {
@@ -243,17 +243,6 @@ describe("sidebar tree controller", () => {
     expect(sidebar.snapshot()).toMatchObject({ recentEnabled: false, showSectionTitles: false, recentNotes: [{ path: "A/Recent", name: "Recent" }] });
   });
 
-  it("clears Recent after a failed read", async () => {
-    const sidebar = fixture({ recent: true });
-    sidebar.loadNotes.mockResolvedValueOnce([{ path: "Old", lastModified: 1 }]).mockRejectedValueOnce(Error("offline"));
-    sidebar.visibilityChanged(true);
-    await flush();
-    expect(sidebar.snapshot().recentNotes).toHaveLength(1);
-    sidebar.visibilityChanged(true);
-    await flush();
-    expect(sidebar.snapshot().recentNotes).toEqual([]);
-  });
-
   it.each([TOPICS.NOTE_CREATE, TOPICS.NOTE_RENAME, TOPICS.NOTE_DELETE])(
     "invalidates root and all expanded levels on %s, retaining expansion and refreshing Recent", async topic => {
       const sidebar = fixture({ expanded: ["A"], recent: true });
@@ -262,7 +251,8 @@ describe("sidebar tree controller", () => {
       await flush();
       sidebar.loadTree.mockResolvedValue({ folders: [], notes: ["New"] });
       sidebar.listeners.get(topic)({ path: "changed" });
-      expect(sidebar.snapshot().visibleRows).toEqual([]);
+      // What is shown stays until the new levels are there.
+      expect(sidebar.snapshot().visibleRows.map(row => row.key)).toEqual(["n:Old"]);
       expect(sidebar.loadTree.mock.calls).toEqual([[""], ["A"], [""], ["A"]]);
       await flush();
       expect(sidebar.snapshot().visibleRows.map(row => row.key)).toEqual(["n:New"]);
@@ -335,15 +325,14 @@ describe("sidebar tree controller", () => {
       }
     }
 
-    it.each(["open", "folder", "ancestor"])("accepts only the latest same-path request from %s", async origin => {
+    it.each(["open", "ancestor"])("accepts only the latest same-path request from %s", async origin => {
       const old = deferred(), fresh = deferred();
       const path = origin === "open" ? "" : "A";
       let calls = 0;
       const sidebar = fixture({ loadTree: requested => requested === path
         ? (++calls === 1 ? old.promise : fresh.promise)
         : Promise.resolve({ folders: [folder("A")], notes: [] }) });
-      const request = () => origin === "open" ? sidebar.visibilityChanged(true)
-        : origin === "folder" ? sidebar.toggleFolder("A") : sidebar.setActivePath("A/Note");
+      const request = () => origin === "open" ? sidebar.visibilityChanged(true) : sidebar.setActivePath("A/Note");
       if (origin !== "open") { sidebar.visibilityChanged(true); await flush(); }
       const first = request(), second = request();
       fresh.resolve({ folders: [], notes: ["New"] }); await second; await flush();

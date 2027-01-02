@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { noteIndexText, switcherEmptyText } from "../listTexts.js";
+import { noteIndexText, sidebarText, switcherEmptyText } from "../listTexts.js";
 
 it.each([
   ["loading", "Loading the list of notes..."],
@@ -19,3 +19,10 @@ it.each([
   ["failed", "word", 0, "The list of notes could not be loaded."],
 ])("the quick switcher with a %s index, %j and %i results says %s", (status, query, results, text) =>
   expect(switcherEmptyText(status, query, results)).toBe(text));
+
+it.each([
+  ["loading", null],
+  ["retrying", "Your notes can't be loaded right now. Trying again..."],
+  ["failed", "Your notes could not be loaded."],
+  ["ready", null],
+])("says in a sidebar that is %s: %s", (status, text) => expect(sidebarText(status)).toBe(text));

@@ -85,6 +85,7 @@
         >
           Recent
         </p>
+        <p v-if="state.recentText" role="status" class="px-1 py-0.5 text-theme-text-muted">{{ state.recentText }}</p>
         <RouterLink
           v-for="note in state.recentNotes"
           :key="note.path"
@@ -195,7 +196,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, watch } from "vue";
+import { computed, inject, onBeforeUnmount, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 
 import Icon from "../components/Icon.vue";
@@ -215,13 +216,15 @@ import {
 import CustomButton from "../components/CustomButton.vue";
 import TextInput from "../components/TextInput.vue";
 import { TOPICS } from "../bus/index.js";
-import { createSidebarTree } from "../sidebarTree.js";
+import { createIdentitySidebarTree } from "../sidebarTree.js";
 import { dispatchAction } from "../keybindings/dispatcher.js";
 import { folderSearchTarget, notePath } from "../notePath.js";
+import { IDENTITY_APPLICATION } from "../identityApplication.js";
 
 const route = useRoute();
 const props = defineProps({ showNotes: { type: Boolean, default: true } });
-const sidebar = createSidebarTree({ canBrowse: () => props.showNotes });
+const session = inject(IDENTITY_APPLICATION, null)?.session;
+const sidebar = createIdentitySidebarTree({ session, canBrowse: () => props.showNotes });
 const state = computed(sidebar.snapshot);
 
 watch(() => props.showNotes, sidebar.browsingChanged, { flush: "sync" });

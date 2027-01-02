@@ -602,6 +602,12 @@ was found. Another session or vault clears the list at once. The note index
 the sidebar's filter, which search it, take their text from there
 (`client/listTexts.js`).
 
+The sidebar's folders are one list with a level per folder
+(`client/sidebarTree.js`), with the same rule and one repeat for all lost levels.
+After a change each level stays until its new one arrives. A folder without its
+level is shown closed: opening one whose level is lost opens it once the level is
+there, unless the user closed it again. Recent is a list of its own.
+
 Definitive authority/identity rejections retain explicit recovery. Read retries
 never resend resolutions or accept a stale pair on the person's behalf.
 

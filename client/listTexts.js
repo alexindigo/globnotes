@@ -8,6 +8,14 @@ const NOTE_INDEX = {
   failed: "The list of notes could not be loaded.",
 };
 
+const SIDEBAR = {
+  retrying: "Your notes can't be loaded right now. Trying again...",
+  failed: "Your notes could not be loaded.",
+};
+
+/** For the folders and Recent in the sidebar. */
+export const sidebarText = status => SIDEBAR[status] ?? null;
+
 /** For the lists that search the note index. */
 export const noteIndexText = status => NOTE_INDEX[status] ?? null;
 
