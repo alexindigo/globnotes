@@ -33,8 +33,8 @@ export function createSourceLists({ browse, getCatalog, getSession, refresh }) {
   }
   /** Returns the new state, also if a newer read brought it, or null after `stop`. */
   function read(source) {
-    reads.get(source)?.abort.abort();
-    const own = { abort: new AbortController() };
+    const own = { abort: new AbortController(), newer: null }, older = reads.get(source);
+    if (older) { older.newer = own; older.abort.abort(); }
     reads.set(source, own);
     return own.done = finish(source, own);
   }
@@ -42,8 +42,8 @@ export function createSourceLists({ browse, getCatalog, getSession, refresh }) {
     const session = getSession(), current = () => reads.get(source) === own && session === getSession();
     const before = getCatalog();
     set(source, { name: "reading", last: lastOf(source) });
-    const state = await readList(source, own.abort.signal, current, before), newest = reads.get(source);
-    if (newest && newest !== own) return await newest.done;
+    const state = await readList(source, own.abort.signal, current, before);
+    if (own.newer) return await own.newer.done;
     if (!current()) return null;
     reads.delete(source);
     set(source, state);

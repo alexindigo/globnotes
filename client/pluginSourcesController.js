@@ -71,6 +71,7 @@ export function createPluginSourcesController({ readReview = (version, options) 
   const step = shallowRef(IDLE), notice = shallowRef(null);
   // `checked` is "running" or "done" after Check for updates, until Settings closes.
   const browsing = shallowRef(false), checked = shallowRef("none");
+  let latestCheck = null;
   let reading = null, sending = null, checking = null, disposed = false;
 
   function go(type, details) {
@@ -103,16 +104,21 @@ export function createPluginSourcesController({ readReview = (version, options) 
 
   const canRead = () => !disposed && writable() && getSession() != null;
   const readAll = () => Promise.all((getCatalog()?.sources ?? []).filter(({ usable }) => usable).map(({ id }) => lists.read(id)));
+  /** Between Plugins and Browse: a review must not open on the other page. */
+  function dropOpening() { if (step.value.name === "opening" && !step.value.asked) drop(); }
   async function openBrowse() {
     if (!canRead()) return;
+    dropOpening();
     browsing.value = true; checked.value = "none";
     await readAll();
   }
   async function checkForUpdates() {
     if (!canRead() || checked.value === "running") return;
+    const own = latestCheck = {};
     checked.value = "running";
-    const reads = await readAll();
-    if (checked.value === "running" && !reads.includes(null)) checked.value = "done";
+    await readAll();
+    // Leaving ends it, and only the newest one says that it is done.
+    if (latestCheck === own && checked.value === "running") checked.value = "done";
   }
   async function retrySource(source) { if (canRead()) await lists.read(source); }
   function stopReading() {
@@ -121,6 +127,7 @@ export function createPluginSourcesController({ readReview = (version, options) 
   }
   function closeBrowse() {
     if (!browsing.value) return;
+    dropOpening();
     browsing.value = false; stopReading();
   }
   /** The list a review came from is out of date. Its text is already there. */

@@ -386,6 +386,21 @@ describe("reading sources", () => {
     again.resolve(from("official")); await checking; expect([checked(), f.lists().official.commit]).toEqual(["done", "c-official"]);
     await f.controller.checkForUpdates(); expect(asked(f).length).toBe(5);
   });
+  it("also if the newer read ends first; an older check never ends a newer one", async () => {
+    const f = ready(), held = Promise.withResolvers(), checked = () => f.controller.snapshot().checked; f.io.browse.mockReturnValueOnce(held.promise);
+    const checking = f.controller.checkForUpdates(); await f.controller.retrySource("official"); await flush(); expect(checked()).toBe("running");
+    held.resolve(from("late")); await checking; expect([checked(), f.lists().official.commit]).toEqual(["done", "c-official"]);
+    const [old, next] = [Promise.withResolvers(), Promise.withResolvers()]; f.io.browse.mockReturnValueOnce(old.promise); const first = f.controller.checkForUpdates(); await f.controller.resolveDeparture();
+    f.io.browse.mockReturnValueOnce(next.promise); const second = f.controller.checkForUpdates(); old.resolve(from("late")); await first; expect(checked()).toBe("running");
+    next.resolve(from("official")); await second; expect(checked()).toBe("done");
+  });
+  it.each([
+    ["Back", f => f.controller.openBrowse(), { ...download, browsing: "official" }, f => f.controller.closeBrowse()],
+    ["Browse", async () => {}, turnOn, f => f.controller.openBrowse()],
+  ])("%s ends a review that still opens: no dialog on the other page", async (_name, before, target, leave) => {
+    const f = ready(), held = Promise.withResolvers(); await before(f); const answer = await f.io.readReview(target, {}); f.io.readReview.mockReturnValueOnce(held.promise); const opening = f.controller.openReview(target); expect(f.step().name).toBe("opening");
+    await leave(f); held.resolve(answer); await opening; expect([f.step().name, f.io.readReview.mock.calls.at(-1)[1].signal.aborted]).toEqual(["idle", true]);
+  });
   it("what is said keeps the section it came from", async () => {
     const f = ready(); f.io.readReview.mockRejectedValueOnce(lost()); await f.controller.openReview({ ...download, browsing: "homelab" }); expect(f.notice().browsing).toBe("homelab");
     f.io.readReview.mockRejectedValueOnce(fails(409, { code: "unknown-commit", detail: "x", source: "official" })); f.io.browse.mockRejectedValueOnce(lost());
