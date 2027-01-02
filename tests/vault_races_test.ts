@@ -553,7 +553,7 @@ async function serveCompetingCreation(
   beforeOpen: () => Promise<void> | undefined,
 ) {
   const { registry, services, sessions, lifetime, config, env } =
-    vaultServicesFixture(root, scope, undefined, {}, undefined, {
+    vaultServicesFixture(root, scope, undefined, {}, {
       routableAccounts: true,
     });
   const bootstrap = new IdentityBootstrap(sessions.accounts, sessions, {

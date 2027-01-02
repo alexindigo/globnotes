@@ -9,29 +9,63 @@ browser preferences.
 
 ## Shared installed code
 
-The shared catalog reads bundled application code and instance overrides in
-`<instance metadata>/plugins/<id>/`. A versioned `plugin-catalog.json` selects
-the installed generation for published sources from a private depot outside
-manual discovery. Unpublished generations never change which code is selected.
-Browser code is identified by its installed fingerprint across server restarts.
-Manual overrides are not labeled `official`; invalid overrides do not fall back
-to a different source.
-There is no automatic move from vault-local plugin folders, installation
-endpoint, button, or fetch on startup or list.
+Each vault has its own plugin list. For one plugin ID it holds the first of:
 
-Future installation code supplies a trusted source producer that verifies a
-stage and supplies its fingerprint. The catalog rechecks the bytes and requires
-both live Admin authority on the initiating vault and operator source permission
-at admission and publication. Publication changes code only; it does not edit
-another vault's enablement, settings, data, or approvals. Prior generations are
-not selected by discovery. Superseded generations in the private depot are
-reclaimed on catalog reopen after the catalog record is confirmed durable and
-no live Worker holds the old code. Source locations and download formats are
-not yet specified.
+| # | Code | Applies to |
+|---|---|---|
+| 1 | The operator's folder `<instance metadata>/plugins/<id>/` | Every vault |
+| 2 | The version of a source plugin this vault accepted | This vault |
+| 3 | The built-in plugin | Every vault |
 
-The instance-scoped catalog does not block updates on unrelated or offline vaults' pins.
-`validateConfiguration()` checks each vault's TOML and environment pins; a pin to a removed setting makes only that vault report `open_failed` with a pin error.
-Sibling vaults keep serving while the operator updates or removes the stale pin.
+Code that is not in a vault's list has no hooks, settings page, commands,
+endpoints, sync driver or browser files there. An invalid folder, or an accepted
+version that is missing or damaged, stays in the list as a failed plugin. It
+never falls back to other code, and its blocking hooks still refuse saves.
+
+Built-in plugins and folders are checked on every read. A change reaches every
+vault, whichever vault noticed it. Browser code is identified by its installed
+fingerprint across server restarts.
+
+There is no installation endpoint or button yet, no fetch on startup or list,
+and no automatic move from vault-local plugin folders.
+
+### Source plugins
+
+A source plugin comes from a [plugin source](configuration.md#plugin-installation-source-policy).
+The server can store several versions of one; storing a version turns on
+nothing. `plugin-versions.json` in the instance metadata names each plugin's
+source and versions, and `.plugin-versions/` holds their code. Both belong to
+the server: a hand edit in the folder is noticed at the next start.
+
+| # | Rule | Detail |
+|---|---|---|
+| 1 | Who stores | A live Admin of a vault on this server, from a source the operator allows and gave an address |
+| 2 | Who owns an ID | The source it was first installed from. Another source is refused, and so is an ID that is built in or has a folder. If an app upgrade makes an installed ID built in, its source can still update it |
+| 3 | Version | Exactly `x.y.z`, and higher than the newest stored one. The same number is taken only to replace a missing or damaged copy with the same bytes |
+| 4 | Accepting | A vault records the fingerprint and the blocking hooks in `accepted` in its `plugins.json`. It runs that version until it accepts another one |
+| 5 | On or off | On unless the vault turned it off. The automatic switch, its pin and `enabled` do not count |
+| 6 | Cleanup | At start, before any vault opens, versions no vault accepted are deleted, except the newest of each plugin. Nothing is deleted while the choices of one registered vault cannot be read; the log names that vault. Without a `plugins.json`, the vault's own `access.json` must be there: an empty folder can be the mount point of a missing disk |
+
+Two vaults can run two versions of one plugin at the same time. Plugin authors:
+a file outside the vaults that your plugin shares must stay readable by both.
+
+After a write that could not be confirmed on disk, storing and accepting are
+refused until the server restarts. Running plugins go on.
+
+### Pinned settings
+
+A pin for a plugin the vault does not have, or whose accepted version is missing
+or damaged, is named in the log without its value and ignored. A mistyped plugin
+ID counts as one the vault does not have. Every other pin must fit the code the
+vault runs; if one does not, only that vault stays closed (`open_failed`) and the
+log names the setting. The container's launch check looks at the form of
+`plugins.settings` only.
+
+**Downgrade to v3.1.3 or older:** those versions ignore stored source plugins
+and keep `accepted`. Remove pinned settings of source plugins first: there, a pin
+for an unknown plugin stops the whole container.
+
+### New code needs new consent
 
 Changing the code fingerprint requires each vault's
 Admin to approve network and remote imports again. Old consent is retained as
@@ -1113,13 +1147,14 @@ replacement can safely reject an in-flight action; that is not saved success.
 
 ## Guarantees and limits
 
-Installed inventory and source identity have one host owner shared by catalogue,
+A vault's plugin list and source identity have one owner per vault, shared by catalogue,
 settings, permissions, service, render and driver consumers. Complete discovery
-refreshes at outer read/reconciliation boundaries; nested lookups use that owner's
-entries or fresh per-ID source leases. A real selection/content/topology change
-invalidates the source revision; unchanged refreshes and policy-only changes do
-not reparse manifests. A malformed vault override stays the failed selected
-source, never silently exposing a built-in underneath it.
+refreshes at outer read/reconciliation boundaries; nested lookups use the vault's
+list or fresh per-ID source leases. A real selection/content/topology change
+invalidates the source revision, and a lease stays invalid when the same code
+comes back; unchanged refreshes and policy-only changes do not reparse manifests.
+A malformed folder stays the failed selected source, never silently exposing
+other code underneath it.
 
 Cached descriptors and revisions are not authority. Final source checks still
 inspect actual selected paths and installed bytes synchronously after awaits and

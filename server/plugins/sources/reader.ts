@@ -11,11 +11,11 @@ import {
   type Repository,
   type RepositoryFile,
 } from "@alexindigo/gitter";
-import type { InstanceConfig } from "../../config/schema.ts";
 import { type ObservedClock, processClock } from "../../observed_time.ts";
 import { readAppVersion } from "../../version.ts";
 import { AsyncLock } from "../lifecycle.ts";
 import type { PluginManifest } from "../manifest.ts";
+import { sourceAddress, type SourceAddresses } from "./address.ts";
 import { fromGitter, PluginSourceError } from "./errors.ts";
 import {
   parseRegistry,
@@ -151,10 +151,7 @@ function assertPluginSize(
 
 /** One reader serves the whole server: it owns the turn and the commits. */
 export function createPluginSourceReader(
-  { allowedsources, sources }: Pick<
-    InstanceConfig["plugins"],
-    "allowedsources" | "sources"
-  >,
+  { allowedsources, sources }: SourceAddresses,
   {
     appVersion = readAppVersion().version,
     clock = processClock,
@@ -163,23 +160,8 @@ export function createPluginSourceReader(
   const turns = new AsyncLock();
   const commits = new ResolvedCommits();
 
-  function addressOf(source: string): string {
-    if (!allowedsources.includes(source)) {
-      throw new PluginSourceError(
-        "not-allowed",
-        source,
-        "This plugin source is not allowed.",
-      );
-    }
-    if (!Object.hasOwn(sources, source)) {
-      throw new PluginSourceError(
-        "no-address",
-        source,
-        "This plugin source has no address.",
-      );
-    }
-    return sources[source].url;
-  }
+  const addressOf = (source: string) =>
+    sourceAddress({ allowedsources, sources }, source);
 
   /** The time limit starts with the step's turn, not while it waits. */
   async function step<T>(

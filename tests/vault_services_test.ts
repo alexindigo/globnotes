@@ -268,7 +268,7 @@ Deno.test("registry shutdown drains driver startup before retiring its installed
       assertStrictEquals(services.close(), closing);
       assertEquals(services.activeBundle(a.id), undefined);
       assertEquals(bundle.hub.store.db.isOpen, true);
-      assertThrows(services.pluginCatalog.snapshot, Error, "Owner is retired");
+      assertThrows(services.sourceVersions.snapshot, Error, "Owner is retired");
       release.resolve();
       await bounded(
         closing,
@@ -277,7 +277,7 @@ Deno.test("registry shutdown drains driver startup before retiring its installed
       assertEquals(trace, ["starting", "source read"]);
       assertEquals(bundle.hub.store.db.isOpen, false);
       assertThrows(
-        () => services.pluginCatalog.reader.installed.current(plugin),
+        () => services.sharedPlugins.installed.current(plugin),
         Error,
         "Owner is retired",
       );

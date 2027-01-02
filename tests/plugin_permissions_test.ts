@@ -164,7 +164,7 @@ for (const grants of [[], ["z-visible"]]) {
 }
 
 for (const stateInVault of [false, true]) {
-  Deno.test(`review repairs: R12 real render mediated reads exclude ${stateInVault ? "visible in-vault and aliased" : "relocated"} host state while legacy raw authority is separate`, async () => {
+  Deno.test(`review repairs: R12 real render mediated reads exclude ${stateInVault ? "visible in-vault and aliased" : "relocated"} host state, and native reads are denied`, async () => {
     const previous = { ...state };
     const b = await serviceBundle({
       retain: true,
@@ -228,7 +228,7 @@ for (const stateInVault of [false, true]) {
               aliasNote: paths.alias ? await attempt(() => ctx.readNote(paths.alias)) : null,
               list: await ctx.listPaths(), search: await ctx.search('needle'),
               alias: await ctx.resolvePath('PrivateAlias'),
-              raw: Deno.readTextFileSync(paths.raw),
+              raw: await attempt(() => Deno.readTextFileSync(paths.raw)),
             };
           }`,
       });
@@ -266,7 +266,7 @@ for (const stateInVault of [false, true]) {
         list: string[];
         search: { path: string }[];
         alias: string;
-        raw: string;
+        raw: { ok?: string; error?: string };
       };
       console.log(JSON.stringify({
         stateInVault,
@@ -276,7 +276,7 @@ for (const stateInVault of [false, true]) {
         paths: result.list,
         searchPaths: result.search.map((entry) => entry.path),
         alias: result.alias,
-        legacyRawReadRetained: result.raw.includes("PRIVATE CONFIG"),
+        nativeReadDenied: !!result.raw.error,
         retainedRenderReadFixture: b.fixture.root,
       }));
       assertEquals(result.public.content, "# Public\nneedle public consumer\n");
@@ -288,10 +288,8 @@ for (const stateInVault of [false, true]) {
       assertEquals(result.list, ["Public"]);
       assertEquals(result.search.map((entry) => entry.path), ["Public"]);
       assertEquals(result.alias, "PrivateAlias");
-      assert(
-        result.raw.includes("PRIVATE CONFIG"),
-        "explicit legacy raw read is an independent compatibility control",
-      );
+      assertEquals(result.raw.ok, undefined);
+      assert(result.raw.error?.startsWith("Requires read access to"));
     } finally {
       await b.dispose();
       Object.assign(state, previous);

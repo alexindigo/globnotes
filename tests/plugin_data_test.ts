@@ -10,6 +10,7 @@ import {
   PluginDataStore,
   PluginPolicyStore,
   policyEnables,
+  type PolicyEntry,
 } from "../server/plugins/data.ts";
 import { validateSettingsPages } from "../server/plugins/settings.ts";
 import { fixturePage, pluginFixture } from "./helpers/plugin_fixture.ts";
@@ -33,6 +34,15 @@ const settingsPut = (await import(
 )).default;
 
 const writable = { commit: <T>(effect: () => Promise<T>) => effect() };
+const policyAdapters = (entries: readonly PolicyEntry[]) => ({
+  ...writable,
+  plugins: {
+    current: (id: string) => entries.find((entry) => entry.id === id),
+    all: () => entries,
+    stored: () => false,
+  },
+  committed() {},
+});
 
 /** Real service/render owners and both namespace writers share the host gate. */
 async function settingsTransitionFixture(
@@ -928,7 +938,12 @@ Deno.test("plugin persistence: corruption, schema mismatch, symlinks and denied 
 Deno.test("plugin policy: opt-ins, auto-enable materialization, CAS, operator edits and pinned source", async (t) => {
   const fixture = await pluginFixture();
   try {
-    const store = new PluginPolicyStore(fixture.statePath, writable, {
+    const builtIn = (id: string) => ({
+      id,
+      origin: { kind: "built-in" as const },
+    });
+    const adapters = policyAdapters([builtIn("alpha"), builtIn("beta")]);
+    const store = new PluginPolicyStore(fixture.statePath, adapters, {
       autoEnable: true,
     });
     const file = path.join(fixture.statePath, "plugins.json");
@@ -944,17 +959,13 @@ Deno.test("plugin policy: opt-ins, auto-enable materialization, CAS, operator ed
       "changing discovery default preserves current choices and unrelated fields",
       async () => {
         const before = await store.read();
-        const result = await store.setAutoEnable(
-          false,
-          ["alpha", "beta"],
-          before.metadata,
-        );
+        const result = await store.setAutoEnable(false, before.metadata);
         assertEquals(result.policy.operator, { preserve: true });
         assertEquals(result.policy.order, ["beta", "alpha"]);
         assertEquals(
           policyEnables(
             result.policy,
-            "alpha",
+            builtIn("alpha"),
             result.metadata.effectiveAutoEnable,
           ),
           true,
@@ -962,7 +973,7 @@ Deno.test("plugin policy: opt-ins, auto-enable materialization, CAS, operator ed
         assertEquals(
           policyEnables(
             result.policy,
-            "beta",
+            builtIn("beta"),
             result.metadata.effectiveAutoEnable,
           ),
           false,
@@ -970,7 +981,7 @@ Deno.test("plugin policy: opt-ins, auto-enable materialization, CAS, operator ed
         assertEquals(
           policyEnables(
             result.policy,
-            "new",
+            builtIn("new"),
             result.metadata.effectiveAutoEnable,
           ),
           false,
@@ -990,7 +1001,7 @@ Deno.test("plugin policy: opt-ins, auto-enable materialization, CAS, operator ed
           true,
           (await store.read()).metadata,
         );
-        assertEquals(policyEnables(result.policy, "new", false), true);
+        assertEquals(policyEnables(result.policy, builtIn("new"), false), true);
         assert(!result.policy.disabled?.includes("new"));
       },
     );
@@ -1017,7 +1028,7 @@ Deno.test("plugin policy: opt-ins, auto-enable materialization, CAS, operator ed
     await t.step(
       "explicit environment pin wins and cannot be saved over",
       async () => {
-        const pinned = new PluginPolicyStore(fixture.statePath, writable, {
+        const pinned = new PluginPolicyStore(fixture.statePath, adapters, {
           autoEnable: false,
           pin: { value: true, source: "environment" },
         });
@@ -1025,7 +1036,7 @@ Deno.test("plugin policy: opt-ins, auto-enable materialization, CAS, operator ed
         assertEquals(before.metadata.autoEnableSource, "environment");
         assertEquals(before.metadata.effectiveAutoEnable, true);
         await assertRejects(
-          () => pinned.setAutoEnable(false, [], before.metadata),
+          () => pinned.setAutoEnable(false, before.metadata),
           PluginContractError,
           "pinned",
         );
@@ -1047,6 +1058,169 @@ Deno.test("plugin policy: opt-ins, auto-enable materialization, CAS, operator ed
         assertThrows(() => store.selection(), PluginContractError, "malformed");
         assertEquals(await Deno.readTextFile(file), "{bad policy");
       },
+    );
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+const FINGERPRINT = "a".repeat(64);
+const fromSource = {
+  id: "shared",
+  origin: { kind: "source" as const },
+};
+const inFolder = { id: "shared", origin: { kind: "folder" as const } };
+
+Deno.test("on/off rule: a source plugin is on unless turned off; automatic and enabled do not count", () => {
+  for (const automatic of [true, false]) {
+    for (const enabled of [[], ["shared"]]) {
+      assertEquals(
+        [
+          policyEnables({ enabled }, fromSource, automatic),
+          policyEnables(
+            { enabled, disabled: ["shared"] },
+            fromSource,
+            automatic,
+          ),
+        ],
+        [true, false],
+      );
+    }
+    assertEquals(policyEnables({}, inFolder, automatic), automatic);
+  }
+  assertEquals(
+    policyEnables({ enabled: ["shared"] }, inFolder, false),
+    true,
+  );
+});
+
+Deno.test("plugin policy: one synchronous observation reports the revision and signature that listings use", async () => {
+  const fixture = await pluginFixture();
+  try {
+    const store = new PluginPolicyStore(
+      fixture.statePath,
+      policyAdapters([]),
+      { autoEnable: true },
+    );
+    assertEquals(store.selection().metadata, (await store.read()).metadata);
+    await Deno.writeTextFile(
+      `${fixture.statePath}/plugins.json`,
+      JSON.stringify({ revision: 4, autoEnable: false }),
+    );
+    const selection = store.selection();
+    assertEquals(selection.metadata, (await store.read()).metadata);
+    assertEquals(
+      [selection.metadata.revision, selection.metadata.autoEnableSource],
+      [4, "vault"],
+    );
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+Deno.test("plugin policy: accepted versions are validated like their neighbours and the original file is kept", async () => {
+  const fixture = await pluginFixture();
+  try {
+    const store = new PluginPolicyStore(
+      fixture.statePath,
+      policyAdapters([]),
+    );
+    const file = `${fixture.statePath}/plugins.json`;
+    const accepted = {
+      shared: { fingerprint: FINGERPRINT, guards: ["pre-save" as const] },
+    };
+    await Deno.writeTextFile(file, JSON.stringify({ accepted }));
+    assertEquals(store.selection().policy.accepted, accepted);
+    for (
+      const invalid of [
+        [],
+        "shared",
+        { "a/b": accepted.shared },
+        { shared: FINGERPRINT },
+        { shared: { fingerprint: FINGERPRINT } },
+        { shared: { fingerprint: "short", guards: [] } },
+        { shared: { fingerprint: FINGERPRINT, guards: "pre-save" } },
+        { shared: { fingerprint: FINGERPRINT, guards: ["on-save"] } },
+        { shared: { fingerprint: FINGERPRINT, guards: ["pre-saev"] } },
+        {
+          shared: {
+            fingerprint: FINGERPRINT,
+            guards: ["pre-save", "pre-save"],
+          },
+        },
+      ]
+    ) {
+      const raw = JSON.stringify({ accepted: invalid });
+      await Deno.writeTextFile(file, raw);
+      const error = assertThrows(
+        () => store.selection(),
+        PluginContractError,
+        "plugin policy is invalid; original file retained",
+      );
+      assertEquals(error.code, "plugin_policy_corrupt");
+      assertEquals(await Deno.readTextFile(file), raw);
+    }
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+Deno.test("plugin policy: on/off and automatic writes decide by this vault's entries", async () => {
+  const fixture = await pluginFixture();
+  try {
+    const entries: PolicyEntry[] = [
+      fromSource,
+      { id: "local", origin: { kind: "folder" } },
+    ];
+    const store = new PluginPolicyStore(
+      fixture.statePath,
+      policyAdapters(entries),
+    );
+    const accepted = { shared: { fingerprint: FINGERPRINT, guards: [] } };
+    const file = `${fixture.statePath}/plugins.json`;
+    await Deno.writeTextFile(file, JSON.stringify({ accepted }));
+    const lists = async (write: Promise<unknown>) => {
+      await write;
+      const { enabled, disabled, accepted } = store.selection().policy;
+      return { enabled, disabled, accepted };
+    };
+    const now = () => store.selection().metadata;
+    assertEquals(await lists(store.setEnabled("shared", false, now())), {
+      enabled: undefined,
+      disabled: ["shared"],
+      accepted,
+    });
+    assertEquals(await lists(store.setEnabled("shared", true, now())), {
+      enabled: undefined,
+      disabled: [],
+      accepted,
+    });
+    assertEquals(await lists(store.setAutoEnable(false, now())), {
+      enabled: ["local"],
+      disabled: [],
+      accepted,
+    });
+    // A folder may override an accepted version; the switch still leaves its
+    // ID out, so the version comes back on when the folder goes.
+    entries[0] = inFolder;
+    assertEquals(await lists(store.setAutoEnable(true, now())), {
+      enabled: ["local"],
+      disabled: [],
+      accepted,
+    });
+    // The folder is on now. Switching back keeps it on, without a word about
+    // the accepted version.
+    assertEquals(await lists(store.setAutoEnable(false, now())), {
+      enabled: ["local", "shared"],
+      disabled: [],
+      accepted,
+    });
+    const { policy, automatic } = store.selection();
+    assertEquals(
+      [inFolder, fromSource].map((entry) =>
+        policyEnables(policy, entry, automatic)
+      ),
+      [true, true],
     );
   } finally {
     await fixture.dispose();

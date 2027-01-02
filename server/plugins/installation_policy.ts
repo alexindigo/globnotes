@@ -5,13 +5,11 @@ import {
   type VaultAuthorityLease,
 } from "../auth/authority.ts";
 import type { InstanceSessions } from "../auth/sessions.ts";
-import { isPluginSourceId } from "../config/schema.ts";
+import { sourceAddress, type SourceAddresses } from "./sources/address.ts";
 
 export interface PluginInstallationPolicy {
   readonly sessions: InstanceSessions;
-  /** Trusted source producers only. A configured ID does not register one. */
-  known(sourceId: string): boolean;
-  allowed(): readonly string[];
+  sources(): SourceAddresses;
 }
 
 /** One host-only admission/final-effect rule. No generic Edit or outcome lease. */
@@ -26,8 +24,6 @@ export function assertMayInstallOrUpdate(
   ) {
     throw new AdmissionRefusal("operation_not_permitted");
   }
-  if (
-    !isPluginSourceId(sourceId) || !policy.known(sourceId) ||
-    !policy.allowed().includes(sourceId)
-  ) throw new AdmissionRefusal("operation_not_permitted");
+  // Throws unless the operator allows the source and gave it an address.
+  sourceAddress(policy.sources(), sourceId);
 }

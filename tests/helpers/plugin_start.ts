@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 /** Slow and lost Workers in order, on a test clock: real Workers and a real
  * vault, with the start messages of chosen Workers held by the test. */
-import { assert } from "@std/assert";
+import { assertEquals } from "@std/assert";
 import type { HostMessage } from "../../server/plugins/contracts.ts";
 import type { VaultServices } from "../../server/vaults/services.ts";
 import { createUuid } from "../../shared/uuid.ts";
-import type { FixtureScope } from "./fixture_scope.ts";
+import type { PluginPackage } from "../../server/plugins/source_versions.ts";
+import { type FixtureScope, fixtureScope } from "./fixture_scope.ts";
 import { ACCOUNT_A, identityFixture, VAULT_A, VAULT_B } from "./identity.ts";
 import { vaultServicesFixture } from "./vault_services.ts";
 import { LivenessClock, until, WorkerDeliveryGate } from "./worker_liveness.ts";
@@ -129,23 +130,65 @@ export function withStartVaults(
     await body(await startVaults(root, scope, names, prepare))
   );
 }
+/** One start of a server: what happens to its files and configuration before,
+ * and what the test does with it. */
+export interface ServerStart {
+  before?(root: string): void;
+  env?(root: string): Record<string, string>;
+  /** Vaults that are meant to stay closed. */
+  closed?: string[];
+  run(f: StartVaults): Promise<void>;
+}
+/** The same instance and vaults over several server starts. */
+export function withServerStarts(
+  names: string[],
+  starts: (ServerStart | ServerStart["run"])[],
+): Promise<void> {
+  return identityFixture(async (root) => {
+    for (const [index, start] of starts.entries()) {
+      const { before, env, closed, run } = typeof start === "function"
+        ? { run: start } as ServerStart
+        : start;
+      before?.(root);
+      await fixtureScope(async (scope) => {
+        await scope.admit(async () =>
+          await run(
+            await startVaults(root, scope, names, undefined, {
+              env: env?.(root),
+              closed,
+              reopen: index > 0,
+            }),
+          )
+        );
+      });
+    }
+  });
+}
 
 async function startVaults(
   root: string,
   scope: FixtureScope,
   names: string[],
   prepare: (instancePath: string) => void = () => {},
+  { env = {}, closed = [], reopen = false }: {
+    env?: Record<string, string>;
+    closed?: string[];
+    reopen?: boolean;
+  } = {},
 ) {
   const starts = new PluginStarts(scope);
-  const fixture = vaultServicesFixture(root, scope, undefined, {}, undefined, {
-    scheduler: starts.clock,
-  });
-  installPlugin(fixture.instancePath, renderProbe.id, renderProbe.manifest, {
-    "main.js": renderProbe.code(),
-  });
+  const fixture = vaultServicesFixture(root, scope, undefined, {
+    GLOBNOTES__PLUGINS_SOURCES_OFFICIAL_URL: "http://git.test/official",
+    ...env,
+  }, { scheduler: starts.clock, ...(reopen ? { reopen } : {}) });
+  if (!reopen) {
+    installPlugin(fixture.instancePath, renderProbe.id, renderProbe.manifest, {
+      "main.js": renderProbe.code(),
+    });
+  }
   prepare(fixture.instancePath);
   const ids = [VAULT_A, VAULT_B].slice(0, names.length);
-  for (const [index, id] of ids.entries()) {
+  for (const [index, id] of reopen ? [] : ids.entries()) {
     const metadata = `${root}/${names[index]}/.globnotes`;
     Deno.mkdirSync(metadata, { recursive: true });
     Deno.writeTextFileSync(
@@ -163,21 +206,22 @@ async function startVaults(
     fixture.registry.register(
       { id, name: names[index], origin: "adopted" },
       createUuid(),
-      index,
+      fixture.registry.snapshot().revision,
     );
   }
   const bundles: VaultServices[] = [];
-  for (const id of ids) {
+  const opened: string[] = [];
+  for (const [index, id] of ids.entries()) {
     const bundle = await fixture.services.open(id);
-    assert(bundle);
+    assertEquals(bundle === null, closed.includes(names[index]));
+    if (!bundle) continue;
+    opened.push(id);
     bundles.push(bundle);
   }
   const activate = () =>
-    Promise.all(ids.map((id) => fixture.services.activate(id)));
-  /** Approve one network host for a plugin, as its Admin does in Settings. */
-  const approve = async (bundle: VaultServices, id: string, host: string) => {
-    const view = await bundle.pluginNetwork.view(id);
-    const lease = bundle.identity.authority.lease({
+    Promise.all(opened.map((id) => fixture.services.activate(id)));
+  const admin = (bundle: VaultServices) =>
+    bundle.identity.authority.lease({
       kind: "account",
       accountId: ACCOUNT_A,
       credentialRevision: 0,
@@ -185,6 +229,23 @@ async function startVaults(
       expiresAt: Number.MAX_SAFE_INTEGER,
       passwordChangeRequired: false,
     }, "manageVault");
+  /** Store a version, as one vault's Admin does by installing it. */
+  const publish = (
+    bundle: VaultServices,
+    input: PluginPackage,
+    expected: string | null = null,
+  ) => fixture.services.sourceVersions.publish(admin(bundle), input, expected);
+  /** Turn a stored version on in one vault. */
+  const accept = (bundle: VaultServices, id: string, fingerprint: string) =>
+    bundle.plugins.accept(
+      id,
+      fingerprint,
+      bundle.plugins.policy.selection().metadata,
+      admin(bundle).assertCurrent,
+    );
+  /** Approve one network host for a plugin, as its Admin does in Settings. */
+  const approve = async (bundle: VaultServices, id: string, host: string) => {
+    const view = await bundle.pluginNetwork.view(id);
     await bundle.pluginNetwork.controls(
       id,
       {
@@ -197,7 +258,7 @@ async function startVaults(
         approvedImports: [],
       },
       undefined,
-      lease.assertCurrent,
+      admin(bundle).assertCurrent,
     );
   };
   return {
@@ -208,6 +269,9 @@ async function startVaults(
     ids,
     bundles,
     activate,
+    admin,
+    publish,
+    accept,
     approve,
   };
 }

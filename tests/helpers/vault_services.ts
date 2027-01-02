@@ -22,9 +22,6 @@ export function vaultServicesFixture(
   scope: FixtureScope,
   index?: Parameters<typeof createVaultServiceRegistry>[1]["index"],
   overrides: Record<string, string> = {},
-  pluginSources?: Parameters<
-    typeof createVaultServiceRegistry
-  >[1]["pluginSources"],
   options?: {
     routableAccounts?: true;
     reopen?: true;
@@ -107,7 +104,6 @@ export function vaultServicesFixture(
     setupStatus: () => ({ setupRequired: false }),
     pathPrefix: (name) => `/${name}`,
     index,
-    pluginSources,
     scheduler: options?.scheduler,
   });
   scope.defer(services.close);

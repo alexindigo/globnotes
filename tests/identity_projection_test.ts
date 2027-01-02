@@ -133,6 +133,8 @@ Deno.test("identity projections: View config and catalog are allowlisted reader 
       client: false,
       runtime: { client: false },
       rendering: false,
+      sourceGeneration: f.operations.manager.installed.current("projection")
+        ?.fingerprint,
       commands: [{
         id: "write",
         label: "Background write",
@@ -162,17 +164,25 @@ for (const level of ["view", "admin"] as const) {
     withIdentityComposition(async (f) => {
       f.policy(level);
       const { policy } = f.operations.manager;
-      const read = policy.read.bind(policy);
-      const before = await read();
+      const observe = policy.selection.bind(policy);
+      const before = observe();
       let replaced = false;
-      policy.read = async () => {
-        const snapshot = await read();
+      policy.selection = () => {
+        const selection = observe();
         if (!replaced) {
-          // Commit after capture but before the catalog derives its entries.
+          // Replace the file after the one observation of this listing, before
+          // it derives its entries.
           replaced = true;
-          await policy.setEnabled("projection", false, snapshot.metadata);
+          Deno.writeTextFileSync(
+            `${policy.stateRoot}/plugins.json`,
+            JSON.stringify({
+              ...selection.policy,
+              disabled: ["projection"],
+              revision: selection.metadata.revision + 1,
+            }),
+          );
         }
-        return snapshot;
+        return selection;
       };
       const catalog = async () => {
         const { policy, plugins } = await json(

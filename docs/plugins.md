@@ -16,10 +16,14 @@ Instance metadata is `<base>/.globnotes/` by default, or `<metadata>/_/` with
 `GLOBNOTES__METADATA_PATH=<metadata>`. Vault state remains separate:
 `<vault>/.globnotes/` by default or `<metadata>/<vault name>/` with relocation.
 
-The shared catalog discovers two roots (manual instance overrides by ID):
+The server finds plugins in two places. A folder wins over a built-in plugin
+with the same ID, in every vault:
 
 - `<repo>/plugins/<id>/` - built-ins shipped in the image
-- `<instance metadata>/plugins/<id>/` - manually installed plugins
+- `<instance metadata>/plugins/<id>/` - folders the operator placed
+
+It can also store versions of source plugins. Each vault runs only the version
+it accepted, and a folder with that ID wins over it.
 
 Each vault keeps its own enablement, settings, private data, and consent.
 Network and import approvals for one fingerprint do not authorize its
@@ -170,7 +174,9 @@ secret redaction and approval handling; they do not create new saved copies.
 Production startup uses this vocabulary.
 
 `<state dir>/plugins.json` is vault policy: `order`, `disabled`, `enabled`,
-`autoEnable` and `revision`. Explicit disabled wins over explicit enabled,
+`accepted`, `autoEnable` and `revision`. A source plugin is on once the vault
+accepted a version, unless it is in `disabled`. For built-in plugins and folders,
+explicit disabled wins over explicit enabled,
 which wins over the auto-enable default (a stated
 `GLOBNOTES_GLOBNOTES_PLUGINS_AUTOENABLE` pins that default and is shown as such in
 Settings). The host Settings modal (gear, bottom-right) owns
@@ -189,12 +195,14 @@ cleanup. Explicit re-enable rediscovers installed server code and can create
 fresh owners even when the manifest version is unchanged; unrelated plugins keep
 their owners. Render pools stay lazy until rendering is first requested.
 
-The host owns one installed inventory for both roots. Discovery refreshes at
-catalogue, module/style and owner-reconciliation boundaries. Unchanged installed
+Each vault has one plugin list, made from both places and the source plugin
+versions it accepted. Discovery refreshes at catalogue, module/style and
+owner-reconciliation boundaries. Unchanged installed
 sources reuse their parsed descriptors; policy order and enablement do not change
-installed-source revisions. Invalid instance overrides remain visible failures
-instead of falling back to a built-in. Addressed settings pins are validated against the
-whole installed roster, including disabled and failed plugins.
+installed-source revisions. Invalid folders remain visible failures instead of
+falling back to other code. Pinned settings are checked when a vault opens, also
+for disabled plugins; see
+[pinned settings](plugin-api.md#pinned-settings).
 
 Source leases still check current selected paths, bytes and symlink topology at
 effect/disclosure boundaries, even before watcher delivery. These checks do not

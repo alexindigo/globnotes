@@ -19,7 +19,6 @@ export interface InstalledSource extends ManifestSource {
 }
 
 export function installedSource(dir: string, options: {
-  ignoreRootEntry?: string;
   file?(name: string, bytes: Uint8Array): void;
   rejectLinks?: boolean;
 } = {}): InstalledSource {
@@ -44,7 +43,6 @@ export function installedSource(dir: string, options: {
         a.name.localeCompare(b.name)
       )
     ) {
-      if (!relative && entry.name === options.ignoreRootEntry) continue;
       if (entry.isSymlink && options.rejectLinks) {
         throw new Error("Staged plugin code must not contain symbolic links");
       }

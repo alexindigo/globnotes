@@ -26,7 +26,7 @@ export interface ReviewFacts {
 }
 
 /** Every folder above these files. */
-function foldersOf(files: readonly string[]): ReadonlySet<string> {
+export function foldersOf(files: readonly string[]): ReadonlySet<string> {
   const folders = new Set<string>();
   for (const file of files) {
     for (let at = file.indexOf("/"); at >= 0; at = file.indexOf("/", at + 1)) {

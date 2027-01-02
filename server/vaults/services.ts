@@ -7,6 +7,7 @@ import { GlobalConfig } from "../config.ts";
 import { pluginSettings, serviceSettings } from "../config/consumers.ts";
 import { vaultEnvironment } from "../config/loader.ts";
 import type { InstanceConfig } from "../config/schema.ts";
+import { physicalStateRoot } from "../config/state_root.ts";
 import { VaultConfigStore } from "../config/vault.ts";
 import { FileServing } from "../files/file_serving.ts";
 import { DriverSupervisor } from "../hub/drivers/supervisor.ts";
@@ -30,11 +31,7 @@ import {
 } from "../operation_lease.ts";
 import { PluginActions } from "../plugins/actions.ts";
 import { AuxiliaryFilesystem } from "../plugins/auxiliary_fs.ts";
-import {
-  openPluginCatalog,
-  type PluginCatalogReader,
-  type PluginSourceProducer,
-} from "../plugins/catalog.ts";
+import { openSharedPlugins } from "../plugins/catalog.ts";
 import { PluginDataStore } from "../plugins/data.ts";
 import { PluginEndpoints } from "../plugins/endpoints.ts";
 import {
@@ -47,19 +44,22 @@ import {
   type PluginManagerOptions,
 } from "../plugins/manager.ts";
 import { type PluginReads, servicePluginRpc } from "../plugins/rpc.ts";
+import { openSourceVersions } from "../plugins/source_versions.ts";
 import { Fts5Indexer, type IndexerAdapters } from "../search/fts5.ts";
+import { acceptedVersions } from "./accepted_versions.ts";
 import type { VaultRegistry } from "./registry.ts";
 
 /** Shared single-vault and registry preflight. No work or store writes here. */
 export function prepareVaultServices(config: GlobalConfig, options: {
+  /** The code this vault's plugin list is made from. */
+  code: Pick<PluginManagerOptions, "shared" | "versions">;
   reservedRoots?: ReservedRoots;
   foreignVaultRoots?: ForeignVaultRoots;
   protectedRoots?: () => readonly string[];
-  catalog?: PluginCatalogReader;
   pathPrefix?: () => string;
   index?: Partial<IndexerAdapters>;
   scheduler?: PluginManagerOptions["scheduler"];
-} = {}) {
+}) {
   const settings = serviceSettings(config.resolved.instance);
   const vaultPath = config.notesPath, statePath = config.statePath;
   const {
@@ -92,10 +92,10 @@ export function prepareVaultServices(config: GlobalConfig, options: {
     undefined,
     statePath,
     {
+      ...options.code,
       reservedRoots,
       foreignVaultRoots,
       admitted: () => phase === "active",
-      catalog: options.catalog,
       vaultName: config.resolved.vault.name,
       scheduler: options.scheduler,
       renderWritable: () => phase === "active" && !!lifecycle?.writable(),
@@ -390,7 +390,6 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
   setupStatus(): { setupRequired: boolean };
   pathPrefix?(vault: string): string;
   readonly index?: Partial<IndexerAdapters>;
-  readonly pluginSources?: ReadonlyMap<string, PluginSourceProducer>;
   /** Test clock for plugin starts, liveness and retries. */
   readonly scheduler?: PluginManagerOptions["scheduler"];
   onAccessChanged?(): void;
@@ -411,13 +410,26 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
   if (runtimeOwners.has(registry)) {
     throw new Error("Registry already owns vault services");
   }
-  const pluginCatalog = openPluginCatalog({
-    instancePath,
-    lifetime,
-    sessions,
-    allowedSources: () => config.plugins.allowedsources,
-    producers: options.pluginSources,
+  // Installed code accepts nothing new once closing starts, but stays readable
+  // for policy reads and ownership checks until every vault has drained.
+  const codeReads = createOperationLease("live", [() => undefined], [lifetime]);
+  const codeAdmission = createOperationLease("live", [() => undefined], [
+    codeReads.lease,
+  ]);
+  const sharedPlugins = openSharedPlugins({
+    operatorRoot: join(physicalStateRoot(instancePath), "plugins"),
+    admission: codeAdmission.lease,
+    reads: codeReads.lease,
   });
+  const sourceVersions = openSourceVersions({
+    instancePath,
+    sessions,
+    shared: sharedPlugins.reader.installed,
+    sources: () => config.plugins,
+    admission: codeAdmission.lease,
+    reads: codeReads.lease,
+  });
+  removeUnusedVersions();
   runtimeOwners.add(registry);
   const bundles = new Map<string, OwnedVaultServices>();
   const failures = new Map<
@@ -427,6 +439,18 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
   const pending = new Map<string, Promise<VaultServices | null>>();
   const retiring = new Map<string, Promise<void>>();
   let closing: Promise<void> | undefined;
+
+  /** Before any vault opens. */
+  function removeUnusedVersions(): void {
+    const accepted = acceptedVersions(registry.snapshot());
+    if ("fingerprints" in accepted) {
+      sourceVersions.removeUnused(accepted.fingerprints);
+    } else if (sourceVersions.snapshot().length) {
+      logger.warning(
+        `Old plugin versions are kept: the plugin choices of vault '${accepted.unreadable}' cannot be read.`,
+      );
+    }
+  }
 
   function registeredEntry(id: string) {
     return registry.snapshot().active.find(({ record }) => record.id === id);
@@ -488,7 +512,10 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
           reservedRoots: registry.reservedRoots(),
           foreignVaultRoots: () => registry.foreignVaultRoots(id),
           protectedRoots: () => registry.protectedRoots(id),
-          catalog: pluginCatalog.reader,
+          code: {
+            shared: sharedPlugins.reader,
+            versions: sourceVersions.reader,
+          },
           index,
           scheduler: options.scheduler,
           pathPrefix: pathPrefix && (() => pathPrefix(record.name)),
@@ -575,10 +602,10 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
 
   return Object.freeze({
     preflight: registry.preflight,
-    pluginCatalog: Object.freeze({
-      reader: pluginCatalog.reader,
-      snapshot: pluginCatalog.snapshot,
-      installOrUpdate: pluginCatalog.installOrUpdate,
+    sharedPlugins: sharedPlugins.reader,
+    sourceVersions: Object.freeze({
+      snapshot: sourceVersions.snapshot,
+      publish: sourceVersions.publish,
     }),
     open,
     async activate(id: string) {
@@ -645,7 +672,9 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
             );
           }
         });
-        await pluginCatalog.close(consumersClosed);
+        codeAdmission.retire();
+        sharedPlugins.close();
+        await sourceVersions.close(consumersClosed.finally(codeReads.retire));
         runtimeOwners.delete(registry);
       });
     },

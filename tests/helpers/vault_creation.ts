@@ -17,11 +17,11 @@ export async function prepareCreation(
     relocated?: true;
     env?: Record<string, string>;
     index?: Parameters<typeof vaultServicesFixture>[2];
-    hash?: NonNullable<Parameters<typeof vaultServicesFixture>[5]>["hash"];
+    hash?: NonNullable<Parameters<typeof vaultServicesFixture>[4]>["hash"];
     now?: () => number;
     checkpoint?: Parameters<typeof openVaultCreation>[0]["checkpoint"];
     transactionCheckpoint?: NonNullable<
-      Parameters<typeof vaultServicesFixture>[5]
+      Parameters<typeof vaultServicesFixture>[4]
     >["transactionCheckpoint"];
   } = {},
 ) {
@@ -37,7 +37,6 @@ export async function prepareCreation(
           : {}),
         ...options.env,
       },
-      undefined,
       {
         routableAccounts: true,
         reopen: options.reopen,

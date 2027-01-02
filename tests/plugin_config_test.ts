@@ -95,7 +95,6 @@ Deno.test("plugin config: saved policy wins over baseline; explicit false TOML/e
             () =>
               manager.policy.setAutoEnable(
                 scenario.value,
-                [],
                 current.metadata,
               ),
             PluginContractError,
@@ -152,7 +151,7 @@ Deno.test("plugin config: shipped baseline is not a policy pin, including absent
     const initial = await manager.policy.read();
     assertEquals(initial.metadata.autoEnableSource, "default");
     assertEquals(initial.metadata.effectiveAutoEnable, true);
-    await manager.policy.setAutoEnable(false, [], initial.metadata);
+    await manager.policy.setAutoEnable(false, initial.metadata);
     assertEquals(
       (await manager.policy.read()).metadata.autoEnableSource,
       "vault",
@@ -291,7 +290,6 @@ for (const source of ["toml", "environment"] as const) {
     const [index, invalid] of [
       "not-json-SECRET",
       "[]",
-      JSON.stringify({ absent: {} }),
       JSON.stringify({ inactive: { missing: { message: "SECRET" } } }),
       JSON.stringify({ inactive: { preferences: { missing: "SECRET" } } }),
       JSON.stringify({ inactive: { preferences: { limit: 999 } } }),
@@ -302,9 +300,6 @@ for (const source of ["toml", "environment"] as const) {
       const WorkerConstructor = globalThis.Worker;
       let starts = 0;
       let manager: ReturnType<typeof createPluginManager> | undefined;
-      let runtime:
-        | ReturnType<NonNullable<typeof manager>["configureRuntime"]>
-        | undefined;
       try {
         for (const id of ["active", "inactive"]) {
           await fixture.install(id, {
@@ -357,13 +352,6 @@ for (const source of ["toml", "environment"] as const) {
             PluginContractError,
           );
           assertFalse(error.message.includes("SECRET"));
-          assertThrows(() => manager!.start(), PluginContractError);
-          runtime = manager.configureRuntime({
-            operational: () => true,
-            writable: () => true,
-            commit: persistence.commit,
-          });
-          await assertRejects(() => runtime!.reconcile(), PluginContractError);
         }
         assertEquals(starts, 0);
         assertEquals(
@@ -383,7 +371,6 @@ for (const source of ["toml", "environment"] as const) {
       } finally {
         globalThis.Worker = WorkerConstructor;
         manager?.stop();
-        await runtime?.close();
         await fixture.dispose();
       }
     });

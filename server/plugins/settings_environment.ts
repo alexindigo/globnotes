@@ -50,13 +50,24 @@ export function effectiveSourceKey(
     }),
   );
 }
-function invalid(): never {
+/** A setting by its configuration name. Values are never part of an error. */
+const settingName = (path: readonly string[]) =>
+  ["plugins.settings", ...path].join(".");
+function invalid(path: readonly string[] = []): never {
   throw new PluginContractError(
     422,
     "invalid_plugin_settings_environment",
-    "plugins.settings contains malformed, unknown or invalid addressed settings; values are not logged.",
+    path.length
+      ? `${
+        settingName(path)
+      } does not fit this plugin: the setting is unknown or its value is invalid. Values are not logged.`
+      : "plugins.settings contains malformed addressed settings; values are not logged.",
   );
 }
+const keysOf = (value: unknown): string[] =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? Object.keys(value)
+    : [];
 export class PluginSettingsEnvironment {
   readonly #values: JsonValues;
   readonly #source: "environment" | "toml";
@@ -77,8 +88,16 @@ export class PluginSettingsEnvironment {
       invalid();
     }
   }
-  validateInventory(ids: readonly string[]): void {
-    if (Object.keys(this.#values).some((id) => !ids.includes(id))) invalid();
+  /** The pinned settings by plugin ID, each by its configuration name. */
+  pinned(): ReadonlyMap<string, readonly string[]> {
+    return new Map(
+      Object.entries(this.#values).map(([id, pages]) => {
+        const fields = keysOf(pages).flatMap((page) =>
+          keysOf((pages as JsonValues)[page]).map((key) => [id, page, key])
+        );
+        return [id, (fields.length ? fields : [[id]]).map(settingName)];
+      }),
+    );
   }
   fingerprint(id: string): string | undefined {
     return Object.hasOwn(this.#values, id)
@@ -86,25 +105,28 @@ export class PluginSettingsEnvironment {
       : undefined;
   }
   pages(id: string, pages: SettingsPage[]): Record<string, JsonValues> {
+    let at = [id];
     try {
       const selected = Object.hasOwn(this.#values, id)
         ? jsonValues(this.#values[id])
         : {};
       const result: Record<string, JsonValues> = {};
       for (const [pageId, raw] of Object.entries(selected)) {
+        at = [id, pageId];
         const page = pages.find((page) => page.id === pageId);
-        if (!page) invalid();
         const values = jsonValues(raw);
         for (const [key, value] of Object.entries(values)) {
-          const field = page.fields.find((field) => field.key === key);
-          if (!field) invalid();
+          at = [id, pageId, key];
+          const field = page?.fields.find((field) => field.key === key);
+          if (!field) invalid(at);
           validateFieldValue(field, value);
         }
+        if (!page) invalid([id, pageId]);
         result[pageId] = values;
       }
       return result;
     } catch {
-      invalid();
+      invalid(at);
     }
   }
   project(id: string, page: SettingsPage, saved: unknown, pages = [page]) {
