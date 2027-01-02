@@ -18,12 +18,32 @@ export interface InstalledSource extends ManifestSource {
   identity: string;
 }
 
+/** One file of a plugin's code. */
+export interface CodeFile {
+  readonly path: string;
+  readonly hash: string;
+  /** Where a link points. */
+  readonly target?: string;
+}
+
+/** The order in which a folder's entries count towards the fingerprint. */
+export function inCodeOrder(entries: Iterable<Deno.DirEntry>): Deno.DirEntry[] {
+  return [...entries].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The published code digest. Files are listed folder by folder, each in code
+ * order, with a subfolder's files at its own place. */
+export function codeFingerprint(files: readonly CodeFile[]): string {
+  return sourceDigest(JSON.stringify(
+    files.map(({ path, hash, target }) => ({ path, hash, target })),
+  ));
+}
+
 export function installedSource(dir: string, options: {
-  file?(name: string, bytes: Uint8Array): void;
   rejectLinks?: boolean;
 } = {}): InstalledSource {
   const root = Deno.realPathSync(dir);
-  const rows: { path: string; hash: string; target?: string }[] = [];
+  const rows: CodeFile[] = [];
   const files = new Set<string>(), directories = new Set<string>();
   const directoryLinks: { path: string; target: string }[] = [];
   const visited = new Set<string>();
@@ -38,11 +58,7 @@ export function installedSource(dir: string, options: {
       );
     }
     visited.add(directory);
-    for (
-      const entry of [...Deno.readDirSync(directory)].sort((a, b) =>
-        a.name.localeCompare(b.name)
-      )
-    ) {
+    for (const entry of inCodeOrder(Deno.readDirSync(directory))) {
       if (entry.isSymlink && options.rejectLinks) {
         throw new Error("Staged plugin code must not contain symbolic links");
       }
@@ -59,7 +75,6 @@ export function installedSource(dir: string, options: {
         visit(name);
       } else if (info.isFile) {
         const bytes = Deno.readFileSync(file);
-        options.file?.(name, bytes);
         files.add(name);
         if (name === "manifest.json") {
           manifestText = new TextDecoder().decode(bytes);
@@ -84,7 +99,7 @@ export function installedSource(dir: string, options: {
   visit();
   // Keep the published code digest compatible. Empty directories and the selected
   // canonical root additionally affect discovery, not the historical code hash.
-  const fingerprint = sourceDigest(JSON.stringify(rows));
+  const fingerprint = codeFingerprint(rows);
   return {
     root,
     fingerprint,

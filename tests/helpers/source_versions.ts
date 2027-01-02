@@ -13,12 +13,17 @@ import {
 } from "../../server/auth/sessions.ts";
 import { createOperationLease } from "../../server/operation_lease.ts";
 import { openSharedPlugins } from "../../server/plugins/catalog.ts";
-import { openSourceVersions } from "../../server/plugins/source_versions.ts";
+import {
+  openSourceVersions,
+  VERSION_FILES,
+  type VersionFiles,
+} from "../../server/plugins/source_versions.ts";
 import { createUuid } from "../../shared/uuid.ts";
 import {
   importFixtureAccount,
   preparationContext,
 } from "./account_preparation.ts";
+import { fixtureGate } from "./fixture_coordination.ts";
 import type { FixtureScope } from "./fixture_scope.ts";
 import {
   ACCOUNT_B,
@@ -35,6 +40,36 @@ export function withSourceVersions(
   return identityFixture(async (root, scope) =>
     await body(await openFixture(root, scope))
   );
+}
+
+/** The real file calls, with the first one of this kind for a file of this name
+ * held. A read has its bytes by then; a write has not begun. */
+export function holdFileCall(
+  scope: FixtureScope,
+  call: "createFile" | "readFile",
+  name: string,
+) {
+  const entered = fixtureGate(scope), released = fixtureGate(scope);
+  let waiting = true;
+  async function hold(file: string) {
+    if (!waiting || !file.endsWith(`/${name}`)) return;
+    waiting = false;
+    entered.resolve();
+    await released.promise;
+  }
+  const files: VersionFiles = {
+    ...VERSION_FILES,
+    async createFile(file, bytes) {
+      if (call === "createFile") await hold(file);
+      await VERSION_FILES.createFile(file, bytes);
+    },
+    async readFile(file) {
+      const bytes = await VERSION_FILES.readFile(file);
+      if (call === "readFile") await hold(file);
+      return bytes;
+    },
+  };
+  return { files, entered: entered.promise, release: released.resolve };
 }
 
 async function openFixture(root: string, scope: FixtureScope) {
@@ -146,7 +181,7 @@ async function openFixture(root: string, scope: FixtureScope) {
     },
     addBuiltIn: (id: string) => addPlugin(bundledRoot, id),
     addFolder: (id: string) => addPlugin(operatorRoot, id),
-    open() {
+    open(files?: VersionFiles) {
       const reads = createOperationLease("live", [() => undefined], [
         lifetime.lease,
       ]);
@@ -166,6 +201,7 @@ async function openFixture(root: string, scope: FixtureScope) {
         sources: () => sources,
         reads: reads.lease,
         admission: admission.lease,
+        files,
       });
       const opened = {
         ...versions,

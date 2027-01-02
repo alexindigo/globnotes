@@ -131,10 +131,13 @@ Deno.test("vault plugins: publishing turns nothing on, in open, closed and later
     const { bundles: [alpha, beta], services, ids } = f;
     await f.activate();
     await services.closeVault(ids[1]);
-    const notices: string[] = [];
-    alpha.lifecycle.subscribeInvalidation((domain) =>
-      void notices.push(domain)
-    );
+    // Other plugins may still be starting, which sends "catalog" notices of its
+    // own. A change of this vault's list is heard from the list.
+    const notices: unknown[] = [];
+    alpha.plugins.installed.subscribe((ids) => void notices.push(ids));
+    alpha.lifecycle.subscribeInvalidation((domain) => {
+      if (domain === "settings") notices.push(domain);
+    });
     const { fingerprint } = await f.publish(alpha, probe("1.0.0"));
     assertEquals(notices, ["settings"]);
     assertEquals(alpha.plugins.policy.selection().automatic, true);
