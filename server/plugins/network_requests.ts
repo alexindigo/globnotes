@@ -72,6 +72,9 @@ export interface NetworkAdapters extends PersistenceAdapters {
   /** Set while a vault runs a version it updated to by itself. */
   approvalMove?(id: string): ApprovalMove | undefined;
   changed(): void;
+  /** An approval file was written, whatever changed in it. Called inside the
+   * host commit gate. */
+  written?(): void;
   /** Synchronous reduction fencing, then asynchronous replacement of this ID only. */
   revokeReduced(id: string, effective: PermissionDeclaration): void;
   reload(id: string, policy: NetworkPolicy): Promise<void>;
@@ -195,6 +198,7 @@ export class PluginNetworkRequests {
           equalSource(current.source, recovery.source)
         ) recovery.recovery.fence();
         this.adapters.revokeReduced(owner.id, policy);
+        this.adapters.written?.();
       },
     });
   }

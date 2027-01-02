@@ -901,6 +901,107 @@ for (const when of ["before", "while"] as const) {
     ));
 }
 
+/** Version 1.0.0 runs in alpha and may reach ONE; 2.0.0 is at the source and
+ * asks for the same. `updates` counts alpha's version changes. */
+function withAutomaticUpdates(
+  on: boolean,
+  run: (
+    f: Sources & { first: string; updates: string[]; turnOn(): Promise<void> },
+  ) => Promise<void>,
+): Promise<void> {
+  const network = [ONE, TWO];
+  return withSources(sourceOf({ version: "1.0.0", network }), async (f) => {
+    const first = await use(f, hosts(ONE));
+    assertEquals(await reach(f.alpha), ["1.0.0", ONE]);
+    const { plugins } = f.alpha, { policy } = plugins;
+    const updates: string[] = [];
+    const accept = policy.accept.bind(policy);
+    policy.accept = async (...args) => {
+      const written = await accept(...args);
+      updates.push(args[1].fingerprint);
+      return written;
+    };
+    const turnOn = async () => {
+      await policy.setAutoUpdate(true, policy.selection().metadata);
+    };
+    if (on) await turnOn();
+    await f.push(sourceOf({ version: "2.0.0", network }));
+    await run({ ...f, first, updates, turnOn });
+    // Every look for updates has ended by now.
+    await plugins.changeVersion(() => Promise.resolve());
+    assertEquals([updates.length, await reach(f.alpha)], [1, ["2.0.0", TWO]]);
+    assertEquals(
+      (await f.alpha.pluginNetwork.view(ID)).approvedNetwork,
+      hosts(TWO).network,
+    );
+  });
+}
+
+Deno.test("plugin source routes: an automatic update that waits for an Admin's update brings back no connection", () =>
+  withAutomaticUpdates(true, async (f) => {
+    const { commit } = await browse(f);
+    const reviewed = await review(f, { source: "official", commit, id: ID });
+    const { status, body } = await f.post<Json>(
+      "install",
+      installOf(reviewed, hosts(TWO)),
+    );
+    assertEquals(
+      [status, body.accepted, body.allowed, body.dropped],
+      [200, true, hosts(TWO), hosts(ONE)],
+    );
+  }));
+
+Deno.test("plugin source routes: after an automatic update an Admin's older review is refused, and a new one decides on the connections", () =>
+  withAutomaticUpdates(true, async (f) => {
+    const { alpha } = f;
+    const { commit } = await browse(f);
+    const reviewed = await review(f, { source: "official", commit, id: ID });
+    const { fingerprint } = await store(f, "beta");
+    await waitUntil(
+      () => f.updates.length ? done() : pending(f.updates),
+      { label: "the automatic update" },
+    );
+    assertEquals(await reach(alpha), ["2.0.0", ONE]);
+    const before = alpha.plugins.policy.selection();
+    const stale = await f.post("install", installOf(reviewed, hosts(TWO)));
+    assertEquals([stale.status, stale.body.code], [
+      409,
+      "plugin_version_changed",
+    ]);
+    const older = { ...reviewed, fingerprint };
+    const refused = await f.post("accept", acceptOf(older, hosts(TWO)));
+    assertEquals(
+      [refused.status, refused.body.code, refused.body.allowed],
+      [409, "plugin_policy_conflict", hosts(ONE)],
+    );
+    const again = await review(f, { id: ID, fingerprint });
+    assertEquals([again.runs, again.more, again.shown], [
+      "2.0.0",
+      [],
+      approvals(true, ONE),
+    ]);
+    const { status, body } = await f.post<Json>(
+      "accept",
+      acceptOf(again, hosts(TWO)),
+    );
+    assertEquals([status, body.allowed, body.dropped], [
+      200,
+      hosts(TWO),
+      hosts(ONE),
+    ]);
+    assertEquals(alpha.plugins.policy.selection(), before);
+  }));
+
+Deno.test("plugin source routes: an automatic update that comes after an Admin's finds nothing to do", () =>
+  withAutomaticUpdates(false, async (f) => {
+    const { fingerprint } = await store(f, "beta");
+    const reviewed = await review(f, { id: ID, fingerprint });
+    assertEquals(reviewed.accepted, f.first);
+    const { status } = await f.post("accept", acceptOf(reviewed, hosts(TWO)));
+    assertEquals(status, 200);
+    await f.turnOn();
+  }));
+
 Deno.test("plugin source routes: an install that waits to be stored is refused once a newer commit was read", () =>
   withSources(sourceOf({ version: "1.0.0" }), async (f) => {
     const { commit } = await browse(f);

@@ -175,7 +175,7 @@ secret redaction and approval handling; they do not create new saved copies.
 Production startup uses this vocabulary.
 
 `<state dir>/plugins.json` is vault policy: `order`, `disabled`, `enabled`,
-`accepted`, `autoEnable` and `revision`. A source plugin is on once the vault
+`accepted`, `autoEnable`, `autoUpdate` and `revision`. A source plugin is on once the vault
 accepted a version, unless it is in `disabled`. For built-in plugins and folders,
 explicit disabled wins over explicit enabled,
 which wins over the auto-enable default (a stated
@@ -183,7 +183,8 @@ which wins over the auto-enable default (a stated
 Settings). The host Settings modal (gear, bottom-right) owns
 inventory/enablement for every browser of the vault; legacy per-browser
 switches in localStorage remain old preferences only and are never promoted
-into vault policy.
+into vault policy. `autoUpdate` lets a vault take
+[updates of source plugins](plugin-api.md#automatic-updates) without a review.
 
 Vault Admins manage these controls, plugin Settings pages and approvals. Anyone
 who can use an enabled browser or editor plugin can read its runtime settings
