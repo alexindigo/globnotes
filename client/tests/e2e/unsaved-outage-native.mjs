@@ -392,10 +392,10 @@ const session = {
     const { everybody, change } = await admin(baseUrl); await everybody("view");
     await page.load("/alpha/Same", "alphacanary"); let asked = 0;
     await page.session.evaluate(`window.__seen = ""; new MutationObserver(() => { window.__seen += document.body.innerText; }).observe(document.body, { childList: true, subtree: true, characterData: true }); true`);
-    await page.intercept(url => isConfig(url) && ++asked && "503"); await change(); await until(() => asked > 1, "the page asks again");
+    // The second question is kept back: its answer comes after the withdrawal, however long that takes.
+    await page.intercept(url => isConfig(url) && (++asked === 1 ? "503" : "hold")); await change(); await page.asked(isConfig);
     await everybody("none"); await Deno.writeTextFile(`${root}/alpha/Same.md`, "# Same\n\nnewercanary\n");
-    page.checks.length = 0; await page.intercept(() => null);
-    await until(() => page.checks.some(isConfig), "the config is answered"); await page.quiet();
+    await page.release(); await page.quiet(); await page.session.poll(`!document.querySelector('[title="Search"]')`);
     assertEquals(await page.session.evaluate(`[(window.__seen + document.body.innerHTML).includes("newercanary"), document.body.innerText.trim(), !!document.querySelector('[title="Search"]')]`), [false, "", false]);
   },
 };
