@@ -5,7 +5,7 @@ import { ref } from "vue";
 import { createWebHistory } from "vue-router";
 import { createConnectionLifetime } from "../connectionLifetime.js";
 import { createIdentityApplication } from "../identityApplication.js";
-import { createClientRouter } from "../router.js";
+import { createClientRouter, pageCode } from "../router.js";
 import { createIdentityTokenStorage } from "../tokenStorage.js";
 import { writeLastVault } from "../vaultPreferenceScope.js";
 import { accountProjection, identityFixtureIO, instanceProjection } from "./helpers/account-projection.js";
@@ -19,7 +19,7 @@ const rights = { canRead: true, canEdit: true, canManageVault: true }, view = { 
 
 /** The real session, vault state and router, started at `address` like a loaded
  * document. `script` is the server: one function per request, by name. */
-async function start(address, { change = () => {}, token = "alice-token", login = "alice" } = {}) {
+async function start(address, { change = () => {}, note = view, token = "alice-token", login = "alice" } = {}) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const asked = [], messages = [], toasts = [], config = ref({}), lifetime = createConnectionLifetime();
   const tokens = createIdentityTokenStorage({ setCookie() {} }); if (token) tokens.storeToken(token);
@@ -37,7 +37,7 @@ async function start(address, { change = () => {}, token = "alice-token", login 
   window.history.pushState(null, "", address); const entries = window.history.length;
   const history = createWebHistory();
   const router = createClientRouter({ history, session: () => app.session, vaults: () => app.vaults, publishFact() {}, setTitle() {}, checkFailed: (error, to) => app.pageCheckFailed(error, to),
-    routeTable: [{ path: "/", name: "home", component: view }, ...["login", "setup", "account"].map(name => ({ path: `/_/${name}`, name, component: view })), { path: "/:path(.*)", name: "note", component: view }] });
+    routeTable: [{ path: "/", name: "home", component: view }, ...["login", "setup", "account"].map(name => ({ path: `/_/${name}`, name, component: view })), { path: "/:path(.*)", name: "note", component: note }] });
   const app = createIdentityApplication({ config: () => config.value, setConfig: value => { config.value = value; }, tokens, transport: io, vaults: { prefix: "" },
     store: { notePaths: [], noteMeta: [], recentlyOpened: [] }, currentRoute: () => router.currentRoute.value, navigate: target => router.push(target), applyBrand() {}, pageLifetime: lifetime,
     startAddress: () => history.location, toast: { add: toast => toasts.push(toast.detail) }, loaded: () => messages.push("app"), failed: state => messages.push(state),
@@ -95,6 +95,36 @@ it("an instance that still needs its set-up leads there", async () => {
   const f = await start("/a/Note", { ...guest, change(script) { const { status } = script; script.status = () => ({ ...status(), setupRequired: true }); loseOnce("status")(script); } });
   await f.next(); const asked = f.asked.length; await f.next();
   expect([f.page()[0], f.messages.at(-1), f.asked.length]).toEqual(["/_/setup?redirect=/a/Note", "app", asked]);
+});
+
+// --- The code of a page ----------------------------------------------------------
+
+const missing = () => Promise.reject(new TypeError("Failed to fetch dynamically imported module"));
+it("code that is lost on a first load is asked for again, until the page opens", async () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {}); cleanups.push(() => error.mockRestore());
+  let turn = 0; const f = await start("/a/Note", { note: pageCode(() => ++turn < 3 ? missing() : Promise.resolve(view)) });
+  expect(f.messages.at(-1)).toBe("waiting"); await f.next(); expect(f.messages.at(-1)).toBe("waiting"); await f.next();
+  expect([turn, f.page()[0], f.messages.filter(state => state !== "app"), f.messages.at(-1), f.toasts]).toEqual([3, "/a/Note", ["waiting"], "app", []]);
+});
+it("an error of our own while a first page opens is final, and in the console", async () => {
+  const own = new TypeError("x is undefined"), error = vi.spyOn(console, "error").mockImplementation(() => {}); cleanups.push(() => error.mockRestore());
+  const f = await start("/a/Note", { change(script) { script.status = () => ({ ...accountProjection(), get setupRequired() { throw own; } }); } });
+  const before = f.asked.length; await f.next();
+  expect([f.messages.at(-1), f.asked.length]).toEqual(["failed", before]);
+});
+it("code that is missing while another page is open is said, and the page stays", async () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {}); cleanups.push(() => error.mockRestore());
+  const f = await start("/_/account", { note: pageCode(missing) }), before = f.page();
+  await f.router.push("/a/Note").catch(() => {}); await f.idle(); await f.next();
+  expect([f.page(), f.toasts, f.messages, error.mock.calls.length]).toEqual([before, ["That page can't be opened right now. Please try again, or reload this page."], ["app"], 1]);
+});
+it.each([
+  ["a note in a folder", "/a/Home/Backups#source:L2", `"Backups"`], ["a note with its file ending", "/a/Backups.md", `"Backups"`],
+  ["another page", "/_/account", "That page"], ["a vault's home", "/a/", "That page"], ["an unknown vault", "/c/Backups", "That page"],
+])("the message names a note and nothing else: %s", async (_label, address, name) => {
+  const f = await start("/a/Note"); f.script.config = f.script.status = () => { throw lost; };
+  await f.router.push(address); await f.idle();
+  expect(f.toasts).toEqual([`${name} can't be opened right now. Please try again.`]);
 });
 
 it("with the app on screen a refused page is said once and never opened later", async () => {

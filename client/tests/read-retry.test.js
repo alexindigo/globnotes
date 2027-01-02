@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createIdentityApi } from "../api.js";
-import { createReadRetry, isPassingReadFailure } from "../readRetry.js";
+import { createReadRetry, isPassingReadFailure, PAGE_CODE_LOST } from "../readRetry.js";
 import { createConnectionLifetime, HIDDEN_GRACE_MS } from "../connectionLifetime.js";
 import { retiredContext } from "../sessionContext.js";
 
@@ -97,4 +97,7 @@ it("says whether another try is coming and schedules none for a final failure", 
   await vi.advanceTimersByTimeAsync(500); expect(refresh).toHaveBeenCalledTimes(1);
   retry.dispose();
   expect([retry.failed(lost), vi.getTimerCount()]).toEqual([false, 0]);
+});
+it("lost page code may arrive later", () => {
+  expect(isPassingReadFailure(Object.assign(Error("no code"), { code: PAGE_CODE_LOST }))).toBe(true);
 });

@@ -16,6 +16,7 @@ import { onlyFragmentDiffers, takeAddressUpdate } from "./addressUpdates.js";
 import { hasUnsavedWork, noteRouteHasWork, settleRouteDeparture } from "./sessionActions.js";
 import { readLastVault, writeLastVault } from "./vaultPreferenceScope.js";
 import { isReadableVault, resolveLastVaultRedirect } from "./vaultPickerState.js";
+import { PAGE_CODE_LOST } from "./readRetry.js";
 
 const pathPrefix = readPathPrefix();
 
@@ -83,29 +84,34 @@ export async function navigateCreatedVault(router, path, { replace, force, vault
   } finally { stop(); }
 }
 
+/** The code of a page is loaded when it is first opened. */
+export const pageCode = load => () => load().catch(cause => {
+  throw Object.assign(new Error("The code of this page could not be loaded.", { cause }), { code: PAGE_CODE_LOST });
+});
+
 const routes = [
     {
       path: "/",
       name: "home",
-      component: () => import("./views/Home.vue"),
+      component: pageCode(() => import("./views/Home.vue")),
     },
     {
       path: "/_/login",
       name: "login",
-      component: () => import("./views/LogIn.vue"),
+      component: pageCode(() => import("./views/LogIn.vue")),
       props: (route) => ({ redirect: route.query[constants.params.redirect] }),
     },
     {
       path: "/_/new",
       name: "new",
-      component: () => import("./views/Note.vue"),
+      component: pageCode(() => import("./views/Note.vue")),
     },
-    { path: "/_/setup", name: "setup", component: () => import("./views/Setup.vue") },
-    { path: "/_/account", name: "account", component: () => import("./views/Account.vue") },
+    { path: "/_/setup", name: "setup", component: pageCode(() => import("./views/Setup.vue")) },
+    { path: "/_/account", name: "account", component: pageCode(() => import("./views/Account.vue")) },
     {
       path: "/_/search",
       name: "search",
-      component: () => import("./views/SearchResults.vue"),
+      component: pageCode(() => import("./views/SearchResults.vue")),
       props: (route) => ({
         searchTerm: route.query[constants.params.searchTerm],
         sortBy: Number(route.query[constants.params.sortBy]) || undefined,
@@ -115,19 +121,19 @@ const routes = [
     {
       path: "/_/conflicts",
       name: "conflicts",
-      component: () => import("./views/Conflicts.vue"),
+      component: pageCode(() => import("./views/Conflicts.vue")),
     },
     {
       path: "/_/conflicts/:id",
       name: "conflict",
-      component: () => import("./views/Conflicts.vue"),
+      component: pageCode(() => import("./views/Conflicts.vue")),
       props: true,
     },
     {
       // Notes live in the root URL space; paths may contain slashes.
       path: "/:path(.*)",
       name: "note",
-      component: () => import("./views/Note.vue"),
+      component: pageCode(() => import("./views/Note.vue")),
       props: route => ({ path: route.meta.vaultRoute?.path ?? route.params.path }),
     },
 ];
@@ -238,6 +244,12 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
     const normalized = normalizeNoteRoute(to);
     if (normalized) return normalized;
     return identityGuard(to, from);
+  });
+
+  // What a navigation throws: lost page code, or an error of our own.
+  router.onError((error, to) => {
+    console.error(error);
+    if (preparingRoute === to) checkFailed(error, to);
   });
 
   router.afterEach((to, _from, failure) => {

@@ -18,12 +18,13 @@ import { canCreateNote } from "./noteCreation.js";
 import { createVaultState } from "./vaultState.js";
 import { createVaultCreationState } from "./vaultCreationState.js";
 import { bindVaultTransport } from "./api.js";
-import { appRelativePath, bindVaultPaths, notePath, vaultPageTarget } from "./notePath.js";
+import { appRelativePath, basenameOf, bindVaultPaths, notePath, vaultPageTarget } from "./notePath.js";
 import { bindVaultPreferences } from "./vaultPreferenceScope.js";
 import { settingsVaultScopePresentation, showVaultLanding, vaultPickerPresentation, vaultSwitcherPresentation, visibleVaultEntries } from "./vaultPickerState.js";
 import { navigationCommitted } from "./routeCommitChecks.js";
 import { createPageRetry } from "./pageRetry.js";
-import { PAGE_REFUSED } from "./pageTexts.js";
+import { refusedText } from "./pageTexts.js";
+import { PAGE_CODE_LOST } from "./readRetry.js";
 
 export const IDENTITY_APPLICATION = Symbol("identity application");
 
@@ -204,10 +205,16 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
       throw error;
     }
   }
-  /** The check of a page got no usable answer, so it can't be opened. */
+  function noteNameAt(path) {
+    const route = vaults?.locate(`${prefix}${path}`);
+    return route?.kind === "note" ? basenameOf(route.path).replace(/\.md$/i, "") : null;
+  }
+  /** The check of a page got no usable answer, or its code is missing, so it
+   * can't be opened. */
   function pageCheckFailed(error, to) {
     if (pageUnavailable(error, to)) return;
-    toast.add(getToastOptions(PAGE_REFUSED, undefined, "error"));
+    const text = refusedText({ note: to ? noteNameAt(to.fullPath) : null, codeLost: error?.code === PAGE_CODE_LOST });
+    toast.add(getToastOptions(text, undefined, "error"));
   }
   async function loadCurrentRoute() {
     const accepted = await session.load();

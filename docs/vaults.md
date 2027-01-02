@@ -94,8 +94,13 @@ path, query or vault, asks the server each time.
 Before another page opens, the browser asks the server whether it may be
 shown. If that check fails (no reply, or an error such as 403, 404 or 503),
 the page is not opened: the open page, its address and the history position
-stay as they were, and a message says **That page can't be opened right now.
-Please try again.** Nothing of the refused page is shown.
+stay as they were, and a message says so: **"Backups" can't be opened right
+now. Please try again.** for a note, **That page...** for any other page.
+Nothing of the refused page is shown.
+
+The code of a page is loaded when it is first opened. If it is missing, as
+after an upgrade with an old tab open, the message also offers to reload the
+page.
 
 With unsaved work this check comes before the question what to do with it:
 nobody saves or discards for a page that can't open, and the work stays as it
@@ -117,7 +122,7 @@ While the message shows, the wanted page is opened again by itself
 
 | # | The check of the page gets | The message |
 |---|---|---|
-| 1 | No reply, 408, 429 or 5xx | **globnotes can't be reached right now. Trying again...** until the page opens |
+| 1 | No reply, 408, 429 or 5xx, or the code of the page is lost | **globnotes can't be reached right now. Trying again...** until the page opens |
 | 2 | Any other refusal, or an error of the client itself | **Loading Failed**. Nothing is asked again |
 
 Each try is an ordinary navigation with fresh checks, so an ended sign-in leads

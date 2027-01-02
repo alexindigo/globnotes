@@ -83,6 +83,27 @@ const later = {
   },
 };
 
+// --- The code of a page -----------------------------------------------------------
+
+const CODE_MISSING = "That page can't be opened right now. Please try again, or reload this page.";
+const code = {
+  async "code that is missing: the page stays and says so, and the same link works once it is there"({ page }) {
+    await page.load("/alpha/Same", "alphacanary"); const before = await page.view();
+    await page.intercept(url => /SearchResults[^/]*\.js$/.test(url) && "404", "*/assets/*");
+    const search = () => page.push("/_/search?term=secondcanary&vault=alpha"); await search();
+    await waitUntil(async () => (await page.view()).toasts.length ? done() : pending({}), { label: "the refusal is said", intervalMs: 25 });
+    assertEquals(await page.view(), { ...before, toasts: [CODE_MISSING] });
+    await page.clear(); await search();
+    await page.session.poll(`location.pathname.endsWith("/_/search") && document.querySelector(".content-column")?.innerText.includes("Second")`);
+  },
+  async "code that is lost on the first load: the message, then the note in the same document"(f) {
+    const { page } = f; let down = true;
+    await page.intercept(url => down && /Note[^/]*\.js$/.test(url) && "drop", "*/assets/*");
+    await visit(f, "/alpha/Same"); await page.session.poll(says(WAITING)); await mark(page); down = false;
+    await page.shows("alphacanary"); assertEquals(await sameDocument(page), [true, true]);
+  },
+};
+
 // --- The texts ------------------------------------------------------------------
 
 const VIEWS = [["desktop", 1280, 900], ["phone", 360, 740]].flatMap(([device, width, height]) => ["light", "dark"].map(theme => ({ device, width, height, theme })));
@@ -107,6 +128,16 @@ async function look({ page, artifacts }, name, { text, holder, before = async ()
   }
 }
 const texts = {
+  async "what is said about a note, a long name and missing code is complete in every size and theme"(f) {
+    const { page } = f, long = `A "quoted" name ${"withoutanybreak".repeat(8)}`, holder = "[role=alert]";
+    const refuse = address => async () => { await page.session.evaluate(`document.querySelector("#app").__vue_app__.config.globalProperties.$toast.removeAllGroups(); true`); await page.session.poll(`!document.querySelector("${holder}")`); await page.push(address); };
+    await page.load("/alpha/Same", "alphacanary"); await page.intercept(url => isCheck(url) && "drop");
+    await look(f, "note", { text: `"Second" can't be opened right now. Please try again.`, holder, before: refuse("/alpha/Second") });
+    await look(f, "long-name", { text: `"${long}" can't be opened right now. Please try again.`, holder, before: refuse(`/alpha/Folder/${encodeURIComponent(long)}`) });
+    await page.clear(); await page.intercept(url => /SearchResults[^/]*\.js$/.test(url) && "404", "*/assets/*");
+    await look(f, "code", { text: CODE_MISSING, holder, before: refuse("/_/search?term=secondcanary&vault=alpha") });
+  },
+
   async "the first load's message is complete in every size and theme"(f) {
     await f.page.intercept(url => isCheck(url) && "drop");
     await visit(f, "/alpha/Same"); await look(f, "first-load", { text: WAITING, holder: "[role=status]" });
@@ -115,7 +146,7 @@ const texts = {
 
 // --- The case ---------------------------------------------------------------
 
-const VARIANTS = { start, later, texts };
+const VARIANTS = { start, later, code, texts };
 const { variant } = parseFixtureArguments("first-page-native", Deno.args);
 const artifacts = Deno.env.get("GLOBNOTES_E2E_ARTIFACTS") ?? await Deno.makeTempDir({ prefix: "first-page-native-" });
 await Deno.mkdir(artifacts, { recursive: true });

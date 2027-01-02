@@ -24,7 +24,7 @@ export const PLUGIN_SOURCES_CASES = ["turn-on", "two-admins", "lost-reply", "aut
 // What is open stays open without an answer; one server and browser per scenario.
 export const UNSAVED_OUTAGE_CASES = ["pages", "leaving", "typing", "drafts", "session"].map(label => ({ label }));
 // The first page of a document opens by itself once the server answers.
-export const FIRST_PAGE_CASES = ["start", "later", "texts"].map(label => ({ label }));
+export const FIRST_PAGE_CASES = ["start", "later", "code", "texts"].map(label => ({ label }));
 // A list whose reply was lost: it comes back, and what it says until then.
 export const LIST_RETRY_CASES = ["index", "sidebar", "pages", "texts"].map(label => ({ label }));
 export const MATRIX_CASES = {

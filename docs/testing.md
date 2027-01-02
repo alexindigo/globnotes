@@ -179,7 +179,8 @@ hides no other; `result.json` lists them all.
 
 `first-page-native` loads a document whose first checks are lost, or whose server
 stops once the page was sent, and logs out with the server down: the message, then
-the right page in the same document. It uses the server and page of
+the right page in the same document. Its `code` leaf takes the code of a page
+away. It uses the server and page of
 `unsaved-outage-native`; its `texts` leaf saves full working captures.
 
 The generic production aggregate executes the same Settings, prefix and
