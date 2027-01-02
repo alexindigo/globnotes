@@ -25,7 +25,7 @@ const byId = (left: InstalledPlugin, right: InstalledPlugin) =>
   left.id < right.id ? -1 : 1;
 
 /** Which version the vault accepted. IDs are names a source chose. */
-function acceptedVersion(
+export function acceptedVersion(
   { policy: { accepted = {} } }: PolicySelection,
   id: string,
 ): AcceptedVersion | undefined {

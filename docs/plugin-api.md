@@ -26,8 +26,8 @@ Built-in plugins and folders are checked on every read. A change reaches every
 vault, whichever vault noticed it. Browser code is identified by its installed
 fingerprint across server restarts.
 
-There is no installation endpoint or button yet, no fetch on startup or list,
-and no automatic move from vault-local plugin folders.
+Nothing is fetched on startup or when plugins are listed, and vault-local plugin
+folders are not moved by themselves.
 
 ### Source plugins
 
@@ -40,17 +40,67 @@ the server: a hand edit in the folder is noticed at the next start.
 | # | Rule | Detail |
 |---|---|---|
 | 1 | Who stores | A live Admin of a vault on this server, from a source the operator allows and gave an address |
-| 2 | Who owns an ID | The source it was first installed from. Another source is refused, and so is an ID that is built in or has a folder. If an app upgrade makes an installed ID built in, its source can still update it |
+| 2 | Who owns an ID | The source it was first installed from. Another source is refused, and so is an ID that is built in or has a folder. If an app upgrade makes an installed ID built in, its source can still update it. Only vaults that accepted a version before keep it and its updates; the others get the built-in plugin |
 | 3 | Version | Exactly `x.y.z`, and higher than the newest stored one. The same number is taken only to replace a missing or damaged copy with the same bytes |
-| 4 | Accepting | A vault records the fingerprint and the blocking hooks in `accepted` in its `plugins.json`. It runs that version until it accepts another one |
-| 5 | On or off | On unless the vault turned it off. The automatic switch, its pin and `enabled` do not count |
-| 6 | Cleanup | At start, before any vault opens, versions no vault accepted are deleted, except the newest of each plugin. Nothing is deleted while the choices of one registered vault cannot be read; the log names that vault. Without a `plugins.json`, the vault's own `access.json` must be there: an empty folder can be the mount point of a missing disk |
+| 4 | Commit | Only the newest commit this server read from the source since it started. Any other one is refused: browse again. A version the source withdrew can't be installed once the server read a newer commit |
+| 5 | Accepting | A vault records the fingerprint and the blocking hooks in `accepted` in its `plugins.json`. It runs that version until it accepts another one |
+| 6 | Source no longer usable | A source that is not allowed any more, or has no address, brings nothing new: its stored versions are not offered and can't be accepted. What a vault accepted keeps running and can be turned off and on |
+| 7 | On or off | On unless the vault turned it off. The automatic switch, its pin and `enabled` do not count |
+| 8 | Cleanup | At start, before any vault opens, versions no vault accepted are deleted, except the newest of each plugin. Nothing is deleted while the choices of one registered vault cannot be read; the log names that vault. Without a `plugins.json`, the vault's own `access.json` must be there: an empty folder can be the mount point of a missing disk |
 
 Two vaults can run two versions of one plugin at the same time. Plugin authors:
 a file outside the vaults that your plugin shares must stay readable by both.
 
 After a write that could not be confirmed on disk, storing and accepting are
 refused until the server restarts. Running plugins go on.
+
+#### Installing and updating
+
+There are no buttons for this yet. Vault Admins use four routes, all `POST` with
+`?vault=<name>` and `Content-Type: application/json`. The server contacts a
+source only for the first three, one step at a time and for at most 60 seconds.
+
+| # | Route below `/_/api/plugin-sources/` | Body | Reply |
+|---|---|---|---|
+| 1 | `browse` | `source` | `commit`, and for each plugin the registry's fields, the version this vault `runs`, and one `offer` |
+| 2 | `review` | `source, commit, id`, or `id, fingerprint` for a stored version | What the version may do, what of it is new here, and its connections |
+| 3 | `install` | `source, commit, id, expected, accepted, allow, shown` | `version, fingerprint, state, accepted`, and the result of accepting |
+| 4 | `accept` | `id, fingerprint, revision, signature, allow, shown` | The result of accepting, and the new `policy` |
+
+An `offer` is `download`, `stored` (with its `fingerprint`: review and accept it,
+no download), `current`, or `none` with a `reason`.
+
+`expected`, `accepted`, `shown` and the `policy` revision and signature come from
+the review and go back unchanged, so a decision another Admin made meanwhile is
+never overwritten. With `accepted: null`, `install` only stores the version and
+the plugin stays off. Otherwise it is an update: if the vault still runs that
+version and the plugin is on, it changes to the new one.
+
+`allow` lists the addresses that the plugin may connect to, for `network` and
+`imports`, each as `{"type":"host","authority":"example.com"}` or
+`{"type":"all"}`. The manifest must ask for them:
+
+- With new code, exactly these are approved. Nothing comes along from the old
+  version. The reply names what was `dropped`.
+- With code the vault already accepted, they replace the approvals for addresses
+  the manifest covers. Addresses the plugin asked for while it was running stay,
+  unless one would also cover an address that is not allowed here.
+
+A stored version is a result: if accepting it fails, `install` still replies 200,
+with `accepted: false` and a `code`. If only the approvals fail, the plugin runs
+with its connections blocked and the reply has a `code`.
+
+| # | Status | `code` |
+|---|---|---|
+| 1 | 424 | `unreachable`: no usable answer from the source |
+| 2 | 422 | `invalid` or `refused`, with the `file` that is wrong, too large or unsafe |
+| 3 | 409 | `not-allowed`, `no-address`, `unknown-commit`, `needs-newer-app` |
+| 4 | 409 | `plugin_version_changed`, `plugin_policy_conflict`, `plugin_connections_changed`: changed meanwhile, review again |
+| 5 | 503 | `recovery-required`: restart the server |
+
+The Admin plugin list (`GET /_/api/plugin-host`) says where each plugin came from
+(`origin`, `source`), which stored plugins this vault does not use
+(`notAccepted`), and which `sources` can be used.
 
 ### Pinned settings
 
@@ -68,7 +118,8 @@ for an unknown plugin stops the whole container.
 ### New code needs new consent
 
 Changing the code fingerprint requires each vault's
-Admin to approve network and remote imports again. Old consent is retained as
+Admin to approve network and remote imports again. For a source plugin, the
+review of an update asks for both at once. Old consent is retained as
 history, not delegated to the replacement. Render Workers can natively read
 their plugin code and the fixed host-shared modules only. Use `ctx.readNote`
 and `ctx.readFile` for data: the host checks grants against the current vault

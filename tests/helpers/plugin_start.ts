@@ -134,7 +134,10 @@ export function withStartVaults(
  * and what the test does with it. */
 export interface ServerStart {
   before?(root: string): void;
-  env?(root: string): Record<string, string>;
+  /** Undefined takes a default away. */
+  env?(root: string): Record<string, string | undefined>;
+  /** The folder of built-in plugins; the app's own by default. */
+  builtIn?(root: string): string;
   /** Vaults that are meant to stay closed. */
   closed?: string[];
   run(f: StartVaults): Promise<void>;
@@ -146,7 +149,7 @@ export function withServerStarts(
 ): Promise<void> {
   return identityFixture(async (root) => {
     for (const [index, start] of starts.entries()) {
-      const { before, env, closed, run } = typeof start === "function"
+      const { before, builtIn, env, closed, run } = typeof start === "function"
         ? { run: start } as ServerStart
         : start;
       before?.(root);
@@ -155,6 +158,7 @@ export function withServerStarts(
           await run(
             await startVaults(root, scope, names, undefined, {
               env: env?.(root),
+              bundledRoot: builtIn?.(root),
               closed,
               reopen: index > 0,
             }),
@@ -170,17 +174,28 @@ async function startVaults(
   scope: FixtureScope,
   names: string[],
   prepare: (instancePath: string) => void = () => {},
-  { env = {}, closed = [], reopen = false }: {
-    env?: Record<string, string>;
+  { env = {}, closed = [], reopen = false, bundledRoot }: {
+    env?: Record<string, string | undefined>;
     closed?: string[];
     reopen?: boolean;
+    bundledRoot?: string;
   } = {},
 ) {
   const starts = new PluginStarts(scope);
-  const fixture = vaultServicesFixture(root, scope, undefined, {
+  const given: Record<string, string | undefined> = {
     GLOBNOTES__PLUGINS_SOURCES_OFFICIAL_URL: "http://git.test/official",
     ...env,
-  }, { scheduler: starts.clock, ...(reopen ? { reopen } : {}) });
+  };
+  const variables = Object.fromEntries(
+    Object.entries(given).flatMap(([name, value]) =>
+      value === undefined ? [] : [[name, value]]
+    ),
+  );
+  const fixture = vaultServicesFixture(root, scope, undefined, variables, {
+    scheduler: starts.clock,
+    bundledRoot,
+    ...(reopen ? { reopen } : {}),
+  });
   if (!reopen) {
     installPlugin(fixture.instancePath, renderProbe.id, renderProbe.manifest, {
       "main.js": renderProbe.code(),

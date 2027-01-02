@@ -27,6 +27,8 @@ import {
 } from "./network_contracts.ts";
 import { delegableScopes, denoScopes } from "./network_permissions.ts";
 
+export const STYLE_SHEET = "styles.css";
+
 export interface PluginCapabilities {
   filesystem?: { read: FilesystemGrant[]; write: FilesystemGrant[] };
   network: boolean | string[];
@@ -84,6 +86,8 @@ export interface PluginManifest {
   entry?: string;
   clientEntry: string;
   hasClient: boolean;
+  /** `styles.css` is served to every reader of the vault. */
+  hasStyles: boolean;
   runtime: {
     server?: string;
     client?: string;
@@ -253,6 +257,16 @@ function entryExists(
     if (error instanceof Deno.errors.NotFound) {
       throw new Error(`entry '${name}' not found in ${dir}`);
     }
+    throw error;
+  }
+}
+/** A folder with the name is not a style sheet, and is not served as one. */
+function hasStyleSheet(dir: string, source?: ManifestSource): boolean {
+  if (source) return source.files.has(STYLE_SHEET);
+  try {
+    return Deno.statSync(pluginCodePath(dir, STYLE_SHEET)).isFile;
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) return false;
     throw error;
   }
 }
@@ -461,6 +475,7 @@ export function readManifest(
     entry,
     clientEntry,
     hasClient,
+    hasStyles: hasStyleSheet(dir, source),
     runtime,
     ...(driver ? { driver } : {}),
     ...(changes ? { changes } : {}),

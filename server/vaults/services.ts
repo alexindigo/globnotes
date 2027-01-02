@@ -45,6 +45,14 @@ import {
 } from "../plugins/manager.ts";
 import { type PluginReads, servicePluginRpc } from "../plugins/rpc.ts";
 import { openSourceVersions } from "../plugins/source_versions.ts";
+import {
+  createPluginSourceReader,
+  type PluginSourceReader,
+} from "../plugins/sources/reader.ts";
+import {
+  createVaultSources,
+  type VaultSources,
+} from "../plugins/vault_sources.ts";
 import { Fts5Indexer, type IndexerAdapters } from "../search/fts5.ts";
 import { acceptedVersions } from "./accepted_versions.ts";
 import type { VaultRegistry } from "./registry.ts";
@@ -52,7 +60,12 @@ import type { VaultRegistry } from "./registry.ts";
 /** Shared single-vault and registry preflight. No work or store writes here. */
 export function prepareVaultServices(config: GlobalConfig, options: {
   /** The code this vault's plugin list is made from. */
-  code: Pick<PluginManagerOptions, "shared" | "versions">;
+  code: Pick<PluginManagerOptions, "shared" | "versions" | "sources">;
+  /** What is shared by the whole server to read and store more of it. */
+  store: {
+    reader: PluginSourceReader;
+    publish: Parameters<typeof createVaultSources>[0]["publish"];
+  };
   reservedRoots?: ReservedRoots;
   foreignVaultRoots?: ForeignVaultRoots;
   protectedRoots?: () => readonly string[];
@@ -187,6 +200,11 @@ export function prepareVaultServices(config: GlobalConfig, options: {
         effects,
         gate,
       });
+      const pluginSources: VaultSources = createVaultSources({
+        ...options.code,
+        ...options.store,
+        plugins,
+      });
       const pluginEndpoints = new PluginEndpoints(() => plugins.runtime);
       const metadata = new MetadataProjection(hub, { deferred: true });
       custody.defer(() => metadata.stop());
@@ -286,6 +304,7 @@ export function prepareVaultServices(config: GlobalConfig, options: {
           () => indexSubscription?.(),
           () => drivers.close(),
           () => policy.retire(),
+          () => pluginSources.close(),
           () => plugins.close(),
           () => actions.close(),
           () => metadata.stop(),
@@ -335,6 +354,7 @@ export function prepareVaultServices(config: GlobalConfig, options: {
         pluginData,
         filesystem,
         pluginEndpoints,
+        pluginSources,
         pluginNetwork: plugins.network,
         lifecycle: policy,
         metadata,
@@ -392,6 +412,8 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
   readonly index?: Partial<IndexerAdapters>;
   /** Test clock for plugin starts, liveness and retries. */
   readonly scheduler?: PluginManagerOptions["scheduler"];
+  /** Where a test keeps its built-in plugins. */
+  readonly bundledRoot?: string;
   onAccessChanged?(): void;
 }) {
   const {
@@ -418,17 +440,21 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
   ]);
   const sharedPlugins = openSharedPlugins({
     operatorRoot: join(physicalStateRoot(instancePath), "plugins"),
+    bundledRoot: options.bundledRoot,
     admission: codeAdmission.lease,
     reads: codeReads.lease,
   });
+  const sources = () => config.plugins;
   const sourceVersions = openSourceVersions({
     instancePath,
     sessions,
     shared: sharedPlugins.reader.installed,
-    sources: () => config.plugins,
+    sources,
     admission: codeAdmission.lease,
     reads: codeReads.lease,
   });
+  /** Sends nothing by itself: each step is one request of an Admin. */
+  const sourceReader = createPluginSourceReader(config.plugins);
   removeUnusedVersions();
   runtimeOwners.add(registry);
   const bundles = new Map<string, OwnedVaultServices>();
@@ -515,7 +541,9 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
           code: {
             shared: sharedPlugins.reader,
             versions: sourceVersions.reader,
+            sources,
           },
+          store: { reader: sourceReader, publish: sourceVersions.publish },
           index,
           scheduler: options.scheduler,
           pathPrefix: pathPrefix && (() => pathPrefix(record.name)),

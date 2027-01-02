@@ -114,6 +114,10 @@ const ROUTES: Record<HttpOperation, readonly string[]> = {
     "_/api/plugin-host/#id/settings/#page/put.ts",
     "_/api/plugin-host/permission-requests/get.ts",
     "_/api/plugin-host/policy/put.ts",
+    "_/api/plugin-sources/accept/post.ts",
+    "_/api/plugin-sources/browse/post.ts",
+    "_/api/plugin-sources/install/post.ts",
+    "_/api/plugin-sources/review/post.ts",
     "_/api/plugins/get.ts",
   ],
 };

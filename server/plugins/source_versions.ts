@@ -2,6 +2,7 @@
 /** Source plugins on this server: which source owns an ID, and each stored
  * version. It decides nothing about what a vault runs. */
 import * as path from "@std/path";
+import { sourceName } from "../../shared/plugin_source.ts";
 import { createUuid } from "../../shared/uuid.ts";
 import type { VaultAuthorityLease } from "../auth/authority.ts";
 import type { InstanceSessions } from "../auth/sessions.ts";
@@ -24,6 +25,7 @@ import {
   PluginContractError,
   pluginId,
   record,
+  text,
 } from "./contracts.ts";
 import { blockingHooks, guardsOf } from "./guards.ts";
 import { assertMayInstallOrUpdate } from "./installation_policy.ts";
@@ -36,7 +38,7 @@ import {
 } from "./installed_source.ts";
 import { type InstalledPlugin, readInstalledPlugin } from "./inventory.ts";
 import { AsyncLock } from "./lifecycle.ts";
-import { readManifest } from "./manifest.ts";
+import { type PluginManifest, readManifest } from "./manifest.ts";
 import type { SourceAddresses } from "./sources/address.ts";
 import { compareVersions, pluginVersion } from "./sources/registry.ts";
 import { foldersOf, MANIFEST_FILE } from "./sources/review.ts";
@@ -50,6 +52,9 @@ export interface StoredVersion {
   /** Plain `x.y.z`. */
   readonly version: string;
   readonly commit: string;
+  /** From the source's registry, for a review without the source. */
+  readonly author: string;
+  readonly description: string;
   readonly fingerprint: string;
   /** Its own folder below `.plugin-versions/`. */
   readonly folder: string;
@@ -72,6 +77,9 @@ interface VersionsRecord {
 export interface PluginPackage {
   readonly sourceId: string;
   readonly commit: string;
+  /** From the registry. */
+  readonly author: string;
+  readonly description: string;
   readonly files: readonly {
     readonly path: string;
     readonly data: Uint8Array;
@@ -83,6 +91,26 @@ export interface PublishedVersion extends PublicationOutcome {
   readonly fingerprint: string;
 }
 
+/** A stored version whose code is intact. */
+export type StoredEntry = InstalledPlugin & {
+  readonly origin: {
+    readonly kind: "source";
+    readonly stored: {
+      readonly sourceId: string;
+      readonly version: string;
+      readonly commit: string;
+    };
+  };
+  readonly fingerprint: string;
+  readonly manifest: PluginManifest;
+};
+export function isStoredEntry(
+  entry: InstalledPlugin | undefined,
+): entry is StoredEntry {
+  return !!entry?.manifest && !!entry.fingerprint &&
+    entry.origin.kind === "source" && !!entry.origin.stored;
+}
+
 /** What a vault's list needs to know. */
 export interface SourceVersionReader {
   /** Some version of this plugin is stored. */
@@ -90,6 +118,12 @@ export interface SourceVersionReader {
   /** One unchanging entry for a stored version, failed when its code is
    * damaged. */
   get(id: string, fingerprint: string): InstalledPlugin | undefined;
+  /** Every stored plugin. */
+  plugins(): readonly StoredPlugin[];
+  /** The newest version of a plugin whose code is intact. */
+  newest(id: string): StoredEntry | undefined;
+  /** False after a publication that a restart has to settle. */
+  settled(): boolean;
   /** Throws after a publication that a restart has to settle. */
   assertSettled(): void;
   /** Called with the plugin's ID after a version was stored. */
@@ -136,13 +170,15 @@ function decodeVersion(input: unknown): StoredVersion {
   const raw = record(input, "stored version");
   const { version, commit, fingerprint, folder, guards } = raw;
   if (
-    Object.keys(raw).length !== 5 || typeof commit !== "string" ||
+    Object.keys(raw).length !== 7 || typeof commit !== "string" ||
     !COMMIT.test(commit) || !isInstalledSourceFingerprint(fingerprint) ||
     typeof folder !== "string" || !FOLDER.test(folder)
   ) throw new Error("Invalid stored version");
   return Object.freeze({
     version: pluginVersion(version, "version"),
     commit,
+    author: text(raw.author, "author"),
+    description: text(raw.description, "description"),
     fingerprint,
     folder,
     guards: Object.freeze(blockingHooks(guards)),
@@ -239,7 +275,9 @@ function isContainedPath(file: string): boolean {
 }
 
 /** What the package says it is, from its own manifest. Nothing is written. */
-function readPackage({ sourceId, commit, files }: PluginPackage) {
+function readPackage(
+  { sourceId, commit, files, ...about }: PluginPackage,
+) {
   const names = files.map(({ path }) => path);
   if (!COMMIT.test(commit) || !unique(names) || !names.every(isContainedPath)) {
     throw new PluginContractError(
@@ -263,6 +301,8 @@ function readPackage({ sourceId, commit, files }: PluginPackage) {
       id,
       sourceId,
       commit,
+      author: text(about.author, "author"),
+      description: text(about.description, "description"),
       files: new Map(files.map(({ path, data }) => [path, data])),
       directories: foldersOf(names),
       version: pluginVersion(raw.version, "version"),
@@ -331,6 +371,12 @@ async function readBack(
   await visit("");
   if (rows.length !== code.files.size) throw new StoredConfigConflict();
   return codeFingerprint(rows);
+}
+
+/** What the caller of a publication saw, checked again until it is written. */
+interface PublicationTerms {
+  readonly expected: string | null;
+  readonly assertSource: () => void;
 }
 
 const owners = new Set<string>();
@@ -423,6 +469,19 @@ export function openSourceVersions(options: {
       );
       return plugin && version ? entryOf(plugin, version) : undefined;
     },
+    plugins() {
+      reads.assertCurrent();
+      return state.plugins;
+    },
+    newest(id: string) {
+      reads.assertCurrent();
+      const plugin = stored(id);
+      for (const version of plugin?.versions.toReversed() ?? []) {
+        const entry = entryOf(plugin!, version);
+        if (isStoredEntry(entry)) return entry;
+      }
+    },
+    settled: () => !unavailable,
     assertSettled() {
       admission.assertCurrent();
       assertSettled();
@@ -438,17 +497,18 @@ export function openSourceVersions(options: {
   function assertMayPublish(
     owner: VaultAuthorityLease,
     { id, sourceId, version }: ReadPackage,
-    expected: string | null,
+    { expected, assertSource }: PublicationTerms,
     fingerprint?: string,
   ): void {
     admission.assertCurrent();
     assertSettled();
+    assertSource();
     publication.assertUnchanged(saved);
     const plugin = stored(id);
     if (plugin && plugin.sourceId !== sourceId) {
       refuse(
         "plugin_source_mismatch",
-        `Plugin '${id}' was installed from the source '${plugin.sourceId}'.`,
+        `Plugin '${id}' was installed from ${sourceName(plugin.sourceId)}.`,
       );
     }
     const { kind } = shared.current(id)?.origin ?? {};
@@ -490,14 +550,22 @@ export function openSourceVersions(options: {
 
   /** The record with this version added, or its damaged copy replaced. */
   function withVersion(
-    { id, sourceId, version, commit, guards }: ReadPackage,
+    { id, sourceId, version, commit, author, description, guards }: ReadPackage,
     fingerprint: string,
     folder: string,
   ): VersionsRecord {
     const before = stored(id)?.versions ?? [];
     const versions = before.some((row) => row.version === version)
       ? before.map((row) => row.version === version ? { ...row, folder } : row)
-      : [...before, { version, commit, fingerprint, folder, guards }];
+      : [...before, {
+        version,
+        commit,
+        author,
+        description,
+        fingerprint,
+        folder,
+        guards,
+      }];
     return {
       version: 1,
       plugins: [
@@ -552,13 +620,13 @@ export function openSourceVersions(options: {
   async function commit(
     owner: VaultAuthorityLease,
     code: ReadPackage,
-    expected: string | null,
+    terms: PublicationTerms,
   ): Promise<PublishedVersion> {
     function assertActive(): void {
       admission.assertCurrent();
       owner.lease.assertCurrent();
     }
-    assertMayPublish(owner, code, expected);
+    assertMayPublish(owner, code, terms);
     const folder = createUuid();
     const generation = path.join(folders, folder);
     const dir = path.join(generation, code.id);
@@ -574,7 +642,7 @@ export function openSourceVersions(options: {
       operation = createOperationLease("live", [() => {
         assertGeneration(generation, owned);
         plainDirectory(dir);
-        assertMayPublish(owner, code, expected, fingerprint);
+        assertMayPublish(owner, code, terms, fingerprint);
       }], [admission, owner.lease]);
       const outcome = publishRecord(
         withVersion(code, fingerprint, folder),
@@ -613,15 +681,19 @@ export function openSourceVersions(options: {
   }
 
   /** Stores a version. No vault runs it until it accepts it. `expected` is the
-   * newest stored version the caller saw, or null. */
+   * newest stored version the caller saw, or null. `assertSource` refuses what
+   * the source does not offer any more. */
   async function publish(
     owner: VaultAuthorityLease,
     input: PluginPackage,
     expected: string | null,
+    assertSource: () => void = () => {},
   ): Promise<PublishedVersion> {
     assertMayInstallOrUpdate(owner, input.sourceId, policy);
     const code = readPackage(input);
-    return await turns.run(() => commit(owner, code, expected));
+    return await turns.run(() =>
+      commit(owner, code, { expected, assertSource })
+    );
   }
 
   /** Deletes every version folder the record does not name. */

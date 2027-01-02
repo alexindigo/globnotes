@@ -22,6 +22,8 @@ export function pluginPackage(
   return {
     sourceId,
     commit,
+    author: "globnotes",
+    description: "A plugin of a test.",
     files: Object.entries(contents).map(([path, text]) => ({
       path,
       data: new TextEncoder().encode(text),

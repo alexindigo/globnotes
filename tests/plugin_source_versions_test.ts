@@ -95,6 +95,8 @@ Deno.test("plugin versions: a published version has exactly the package's bytes 
     assertEquals(stored, {
       version: "1.0.0",
       commit: input.commit,
+      author: input.author,
+      description: input.description,
       fingerprint: published.fingerprint,
       folder: basename(dirname(entry.dir)),
       guards: ["pre-save"],
@@ -235,6 +237,8 @@ Deno.test("plugin versions: an empty record is valid; a malformed one stops star
     const good = {
       version: "1.0.0",
       commit: "c".repeat(40),
+      author: "globnotes",
+      description: "A plugin of a test.",
       fingerprint: "a".repeat(64),
       folder: "00000000-0000-4000-8000-00000000000a",
       guards: [],
@@ -258,6 +262,8 @@ Deno.test("plugin versions: an empty record is valid; a malformed one stops star
           plugin([{ ...good, folder: "../outside" }]),
           plugin([{ ...good, guards: ["on-save"] }]),
           plugin([{ ...good, extra: true }]),
+          plugin([{ ...good, author: "" }]),
+          plugin([{ ...good, description: undefined }]),
           plugin([good, other]),
           plugin([{ ...good, version: "2.0.0" }, other]),
           plugin([good, { ...good, version: "2.0.0" }]),
@@ -523,6 +529,31 @@ for (
       assertEquals(await second, rival.code);
       assertEquals(numbers(versions), [[ID, "official", ["1.0.0"]]]);
       assertEquals(directoryNames(f.folders).length, 1);
+    }));
+}
+
+for (const call of ["createFile", "readFile"] as const) {
+  Deno.test(`plugin versions: what the source does not offer any more is refused, also when that changes during ${call}`, () =>
+    withSourceVersions(async (f) => {
+      const held = holdFileCall(f.scope, call, "manifest.json");
+      const versions = f.open(held.files);
+      let withdrawn = false;
+      const assertSource = () => {
+        if (withdrawn) {
+          throw new PluginSourceError(
+            "unknown-commit",
+            "official",
+            "Withdrawn.",
+          );
+        }
+      };
+      const work = versions.publish(f.admin(), one, null, assertSource);
+      await bounded(held.entered, call);
+      withdrawn = true;
+      held.release();
+      const error = await assertRejects(() => work, PluginSourceError);
+      assertEquals(error.kind, "unknown-commit");
+      assertEquals([versions.snapshot(), directoryNames(f.folders)], [[], []]);
     }));
 }
 
