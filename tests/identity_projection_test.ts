@@ -133,6 +133,8 @@ Deno.test("identity projections: View config and catalog are allowlisted reader 
       client: false,
       runtime: { client: false },
       rendering: false,
+      sourceGeneration: f.operations.manager.installed.current("projection")
+        ?.fingerprint,
       commands: [{
         id: "write",
         label: "Background write",
