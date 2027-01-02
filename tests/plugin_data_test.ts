@@ -1179,6 +1179,10 @@ Deno.test("plugin policy: accepted versions are validated like their neighbours 
     };
     await Deno.writeTextFile(file, JSON.stringify({ accepted }));
     assertEquals(store.selection().policy.accepted, accepted);
+    const approvalFrom = { fingerprint: "b".repeat(64), revision: 3 };
+    const updated = { shared: { ...accepted.shared, approvalFrom } };
+    await Deno.writeTextFile(file, JSON.stringify({ accepted: updated }));
+    assertEquals(store.selection().policy.accepted, updated);
     for (
       const invalid of [
         [],
@@ -1186,6 +1190,15 @@ Deno.test("plugin policy: accepted versions are validated like their neighbours 
         { "a/b": accepted.shared },
         { shared: FINGERPRINT },
         { shared: { fingerprint: FINGERPRINT } },
+        ...[
+          null,
+          "b".repeat(64),
+          { fingerprint: "short", revision: 3 },
+          { fingerprint: "b".repeat(64) },
+          { fingerprint: "b".repeat(64), revision: -1 },
+        ].map((approvalFrom) => ({
+          shared: { ...accepted.shared, approvalFrom },
+        })),
         { shared: { fingerprint: "short", guards: [] } },
         { shared: { fingerprint: FINGERPRINT, guards: "pre-save" } },
         { shared: { fingerprint: FINGERPRINT, guards: ["on-save"] } },

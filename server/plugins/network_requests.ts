@@ -40,6 +40,7 @@ import {
   type SettingsContext,
 } from "./settings_environment.ts";
 import {
+  type ApprovalMove,
   type NetworkOwner,
   type NetworkRecord,
   PluginNetworkStore,
@@ -68,6 +69,8 @@ export interface NetworkAdapters extends PersistenceAdapters {
   plugins(): NetworkPlugin[];
   plugin?(id: string): NetworkPlugin | undefined;
   installedSource?(id: string): InstalledPluginLease;
+  /** Set while a vault runs a version it updated to by itself. */
+  approvalMove?(id: string): ApprovalMove | undefined;
   changed(): void;
   /** Synchronous reduction fencing, then asynchronous replacement of this ID only. */
   revokeReduced(id: string, effective: PermissionDeclaration): void;
@@ -261,6 +264,7 @@ export class PluginNetworkRequests {
       id,
       staticRequests: () =>
         staticRequests((this.plugin(id) ?? plugin).manifest),
+      approvalMove: () => this.adapters.approvalMove?.(id),
       source: async () => {
         const installed = this.plugin(id);
         if (!installed) {

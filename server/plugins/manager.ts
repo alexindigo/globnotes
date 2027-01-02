@@ -51,6 +51,7 @@ import {
 } from "./contracts.ts";
 import {
   type AcceptedVersion,
+  type ApprovalOrigin,
   type PersistenceAdapters,
   PluginDataStore,
   PluginPolicyStore,
@@ -72,6 +73,7 @@ import {
   type Source,
 } from "./network_contracts.ts";
 import { permissionFingerprint } from "./network_permissions.ts";
+import type { ApprovalMove } from "./network_store.ts";
 import { PluginSettingsEnvironment } from "./settings_environment.ts";
 import type { ViewerAuthority } from "../auth/authority.ts";
 import {
@@ -311,6 +313,7 @@ export class PluginManager {
         return entry ? this.networkPlugin(entry) : undefined;
       },
       installedSource: (id) => this.installed.lease(id),
+      approvalMove: (id) => this.approvalMove(id),
       changed: () => this.inventoryChanged("settings"),
       revokeReduced: (id, effective) => this.revokeReduced(id, effective),
       reload: (id, policy) => this.reloadPermissions(id, policy),
@@ -442,20 +445,35 @@ export class PluginManager {
     this.acceptable(id, fingerprint);
   }
   /** This vault runs exactly this stored version from now on. Its old owners of
-   * the ID are gone before anything else can run. */
+   * the ID are gone before anything else can run. `approvalFrom` is for an
+   * automatic update only: new code starts without approvals otherwise. */
   async accept(
     id: string,
     fingerprint: string,
     expected: { revision: number; signature: string },
     settingsGuard: () => void,
+    approvalFrom?: ApprovalOrigin,
   ) {
-    const version = this.acceptable(id, fingerprint);
+    const version = {
+      ...this.acceptable(id, fingerprint),
+      ...approvalFrom ? { approvalFrom } : {},
+    };
     const result = await this.policy.accept(id, version, expected, () => {
       this.acceptable(id, fingerprint);
       settingsGuard();
     });
     await this.reconcileSources();
     return result;
+  }
+  /** Whether the vault came to the code it runs now by an automatic update. An
+   * operator's folder with the same ID is not that code. */
+  private approvalMove(id: string): ApprovalMove | undefined {
+    const entry = this.installed.current(id);
+    const accepted = acceptedVersion(this.policy.selection(), id);
+    return entry?.origin.kind === "source" && accepted?.approvalFrom &&
+        entry.fingerprint === accepted.fingerprint
+      ? { from: accepted.approvalFrom, to: accepted.fingerprint }
+      : undefined;
   }
   /** Runs one version change of this vault, after any earlier one. Only here can
    * a version be accepted together with its connections, so nothing gets between

@@ -613,6 +613,14 @@ export interface AcceptedVersion {
   readonly fingerprint: string;
   /** Its blocking hooks. They hold while its code is missing. */
   readonly guards: readonly HookName[];
+  /** Only after an update that the vault made by itself. */
+  readonly approvalFrom?: ApprovalOrigin;
+}
+/** The version an automatic update replaced, and the revision its approval file
+ * had. Approvals move to the new version only from exactly there. */
+export interface ApprovalOrigin {
+  readonly fingerprint: string;
+  readonly revision: number;
 }
 export interface PluginPolicy extends Record<string, unknown> {
   order?: string[];
@@ -649,6 +657,13 @@ function validateAccepted(value: unknown): void {
       throw new Error("invalid accepted fingerprint");
     }
     blockingHooks(version.guards);
+    if (version.approvalFrom !== undefined) {
+      const from = record(version.approvalFrom, "approval origin");
+      if (!isInstalledSourceFingerprint(from.fingerprint)) {
+        throw new Error("invalid approval origin");
+      }
+      revision(from.revision);
+    }
   }
 }
 function validatePolicy(value: Record<string, unknown> | null): PluginPolicy {
