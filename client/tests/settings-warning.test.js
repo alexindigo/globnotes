@@ -40,8 +40,8 @@ describe("Settings warning theme contract", () => {
 
   it("keeps blocking text and trusted-browser disclosure at their actual inventory consumers", () => {
     const wrapper = mount(PluginInventorySettingsPage, { props: {
-      rows: [{ id: "warning-fixture", name: "Warning fixture", enabled: true, runsInBrowser: true, hasServer:true, pages:[],
-        attention:[{key:"blocking",text:"Can block: save",tone:"warning"}] }],
+      groups: [{ id: "built-in", rows: [{ id: "warning-fixture", name: "Warning fixture", enabled: true, runsInBrowser: true, hasServer:true, pages:[],
+        attention:[{key:"blocking",text:"Can block: save",tone:"warning"}] }] }],
       onAutoEnable: vi.fn(), onEnabled: vi.fn(), onReview: vi.fn(),
     } });
     expect(wrapper.find(".plugin-row-attention .text-theme-warning").text()).toContain("Can block: save");

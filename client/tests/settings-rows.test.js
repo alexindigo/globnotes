@@ -57,7 +57,7 @@ describe('shared settings rows', () => {
     expect(wrapper.get('.setting-row-control button').text()).toBe('Action');
   });
   it('renders plugin headers and automatic policy through the same row owner without disabled controls', () => {
-    const wrapper=mount(PluginInventorySettingsPage,{props:{autoEnable:{value:true,canToggle:true},rows:[{id:'test',name:'Test plugin',enabled:true,hasServer:true,canToggle:true,pages:[],attention:[]}],onAutoEnable:vi.fn(),onEnabled:vi.fn(),onExpansion:vi.fn()}});
+    const wrapper=mount(PluginInventorySettingsPage,{props:{autoEnable:{value:true,canToggle:true},groups:[{id:'built-in',rows:[{id:'test',name:'Test plugin',enabled:true,hasServer:true,canToggle:true,pages:[],attention:[]}]}],onAutoEnable:vi.fn(),onEnabled:vi.fn(),onExpansion:vi.fn()}});
     expect(wrapper.findAllComponents(SettingRow)).toHaveLength(2);
     expect(wrapper.get('.plugin-row-heading.setting-row').exists()).toBe(true);
     expect(wrapper.get('.plugin-row-heading').classes()).toContain('setting-row-truncate-label');
@@ -65,7 +65,7 @@ describe('shared settings rows', () => {
     expect(wrapper.findAll('[disabled]')).toHaveLength(0);
   });
   it('hides unavailable plugin and policy actions instead of disabling them', () => {
-    const wrapper=mount(PluginInventorySettingsPage,{props:{autoEnable:{value:true,canToggle:false},rows:[{id:'test',name:'Test plugin',enabled:true,hasServer:true,canToggle:false,pages:[],attention:[]}],onExpansion:vi.fn()}});
+    const wrapper=mount(PluginInventorySettingsPage,{props:{autoEnable:{value:true,canToggle:false},groups:[{id:'built-in',rows:[{id:'test',name:'Test plugin',enabled:true,hasServer:true,canToggle:false,pages:[],attention:[]}]}],onExpansion:vi.fn()}});
     expect(wrapper.findAll('[role="switch"],[disabled]')).toHaveLength(0);
   });
   it('renders keybinding values and remapping intents in shared rows', async () => {
