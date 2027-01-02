@@ -196,6 +196,7 @@ async function autoUpdate(f) {
 async function lastCheck(f) {
   const { server, git, result } = f, session = await browser(f, alex), before = git.requests.length;
   await session.send("Emulation.setTimezoneOverride", { timezoneId: "America/Los_Angeles" });
+  await session.send("Emulation.setLocaleOverride", { locale: "en-US" });
   const lines = () => session.evaluate('[...document.querySelectorAll("[data-plugin-source-check]")].map(line => line.textContent.replaceAll("\\u202f", " "))');
   const record = (...sources) => Deno.writeTextFile(`${server.versions}/plugin-source-checks.json`, JSON.stringify({ version: 1, sources: sources.map(([id, at, failure]) => ({ id, at: Date.parse(at), failure })) }));
   const control = '[data-plugin-policy="auto-update"] [role="switch"]', [early, late] = ["2026-12-30T18:05:00Z", "2026-12-31T02:30:00Z"];
