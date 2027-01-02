@@ -95,6 +95,14 @@ function blockedInside(row, review, ticks) {
     kinds.some(kind => row.kinds.includes(kind) && !scopesCover(allow[kind], scope)));
 }
 
+/** The server decides on each kind of an earlier approval. If only one of them
+ * ends, each gets its own line. */
+function byOutcome(row, review, ticks) {
+  const ends = row.kinds.filter(kind => row.after === "kept" && blockedInside({ ...row, kinds: [kind] }, review, ticks).length);
+  return ends.length && ends.length < row.kinds.length
+    ? [{ ...row, kinds: ends }, { ...row, kinds: row.kinds.filter(kind => !ends.includes(kind)) }] : [row];
+}
+
 /** What happens to a connection that has no tick. */
 function settledDetail(row, review, present, ticks) {
   const kind = reviewKind(review);
@@ -122,7 +130,7 @@ function keptRows(review, present) {
 
 function connectionLines(review, present, ticks, take) {
   const asked = askedRows(review);
-  return [...review.connections, ...keptRows(review, present)].map(row => {
+  return [...review.connections, ...keptRows(review, present)].flatMap(row => byOutcome(row, review, ticks)).map(row => {
     const key = permissionScopeKey(row.scope);
     const line = { text: connectionText(row), ends: row.after === "blocked-until-asked",
       isNew: take(({ kind, scope }) => (kind === "network" || kind === "imports") && permissionScopeKey(scope) === key) };
