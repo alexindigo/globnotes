@@ -155,23 +155,33 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
   function openVaultPicker() {
     return navigate({ path: "/", query: { choose: "1" } });
   }
+  /** What this page may do now. Only an answer of the server can change that.
+   * Without one this throws, and the session's recovery asks again. */
   async function readVaultConfig(io, options) {
+    const renewList = async () => { if (!await vaults.refresh(options)) throw new Error("The vault list gave no answer."); };
     const retained = vaults.retainedTarget();
     const current = session.captureCredential(), status = await io.getStatus(options);
     if (!current() || !retained || status.setupRequired || status.principal?.passwordChangeRequired) return status;
     // Renew the registry view before releasing held work under the new login.
     // A committed save may need to publish its canonical URL before navigation.
     const layout = vaults.snapshot().layout;
-    if ((!layout || layout.mode !== status.layout?.mode || layout.revision !== status.layout?.revision) &&
-        !await vaults.refresh(options)) return status;
+    if (!layout || layout.mode !== status.layout?.mode || layout.revision !== status.layout?.revision) await renewList();
     if (!current()) return status;
     const target = vaults.latestTarget();
     if (target?.id !== retained.id) return status;
     try {
       const fresh = await io.bindVault(target, current, { candidate: true }).getConfig(options);
+      if (!fresh?.capabilities) throw new TypeError("Invalid identity projection.");
       return fresh.vaultId === target.id ? fresh : status;
     } catch (error) {
-      if ([404, 503].includes(error.response?.status ?? error.status)) return status;
+      const code = error.response?.status ?? error.status;
+      if (code === 404) return status;
+      // A 503 also comes from a proxy or a server that stops. Only the list says
+      // whether this vault can't be opened.
+      if (code === 503) {
+        await renewList();
+        if (vaults.latestTarget()?.id !== retained.id) return status;
+      }
       throw error;
     }
   }

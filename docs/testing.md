@@ -173,9 +173,9 @@ none. The `auto-update`, `layout` and `browse-layout` leaves save full working
 captures of each state.
 
 `unsaved-outage-native` covers what stays open while the server gives no answer:
-it stops a real server, or loses single replies of a healthy one. Each scenario
-has its own server and browser, so one failure hides no other; `result.json`
-lists them all.
+it stops a real server, loses single replies of a healthy one, or answers one
+with a proxy's 503. Each scenario has its own server and browser, so one failure
+hides no other; `result.json` lists them all.
 
 The generic production aggregate executes the same Settings, prefix and
 Access leaves. Its 300000ms child and 900000ms overall bounds are unchanged.

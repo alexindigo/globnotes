@@ -104,6 +104,21 @@ explicit logout whose next page can't be opened, so that nothing of the vault
 stays visible. Once a page is shown, no other failure removes it, with any
 open editor or Settings form in it.
 
+### When the server gives no answer
+
+An open page checks in the background what it may still do. Only an answer of
+the server changes that. Without one the page holds the vault back, keeps
+unsaved text, and asks again until it has an answer.
+
+| # | The check of the vault's config gets | Meaning |
+|---|---|---|
+| 1 | The config | What the page may do now |
+| 2 | 404 | The vault is not there for this user |
+| 3 | 503, and the vault list says `unavailable` | The vault can't be opened on the server; it is held back without asking again |
+| 4 | Anything else: no reply, 408, 429, any other 5xx or 503, a proxy's page | No answer |
+
+A lost vault list is no answer either. An ended sign-in leads to the sign-in page.
+
 ## Routing
 
 Exactly one active registration named `globnotes` gives root note URLs such

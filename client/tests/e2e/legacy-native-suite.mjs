@@ -171,6 +171,7 @@ export const CASE_DURATION_MS = {
   "unsaved-outage-native": 37317,
   "unsaved-outage-native---variant-typing": 33590,
   "unsaved-outage-native---variant-drafts": 32578,
+  "unsaved-outage-native---variant-session": 35000,
   "conflict-inbox-native": 25671,
   "conflict-inbox-native-narrow-status": 31802,
   "conflict-resolution-native": 30002,
