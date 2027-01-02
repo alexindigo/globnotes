@@ -57,6 +57,7 @@ export async function install(f) {
   result.outcomes.push("an install of another Admin changes the row here, without a request to the source");
 
   await tabTo(session, backButton, { back: true }); await press(session, "Enter"); await session.poll(`document.activeElement === document.querySelector(${JSON.stringify(browseButton)})`);
+  assertEquals(await session.evaluate(`[document.querySelectorAll(".plugin-step-notice-shown").length, ${text(`${row(BOOK)} .plugin-row-offer`)}]`), [0, "Installed, but not used in this vault yet."]);
   const turnOn = `${row(BOOK)} .plugin-row-toggle-lane button`; await openReview(session, turnOn, "Turn on plugin"); await session.click(tick(READWISE)); await session.click(confirm); await said(session, BOOK, "The plugin is on.");
   const written = vault => Deno.readTextFile(`${server.root}/${vault}/Highlights/Dune.md`).catch(() => null);
   await waitUntil(async () => await written("family") ? done() : pending(), { label: "the plugin wrote its note" });

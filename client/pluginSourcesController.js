@@ -86,8 +86,8 @@ export function createPluginSourcesController({ readReview = (version, options) 
     if (!go("closed") || !result) return;
     say(target, result, asked);
   }
-  function say({ id, name, browsing }, { text, tone, provisional }, asked) {
-    notice.value = Object.freeze({ id, name, browsing, text, tone, asked: provisional ? asked : null });
+  function say({ id, name, browsing }, { text, tone, inBrowse, provisional }, asked) {
+    notice.value = Object.freeze({ id, name, browsing, text, tone, inBrowse, asked: provisional ? asked : null });
   }
   /** `promise` or `late`, after at most `ms`. The promise itself goes on. */
   async function within(promise, ms, late) {
@@ -129,6 +129,7 @@ export function createPluginSourcesController({ readReview = (version, options) 
     if (!browsing.value) return;
     dropOpening();
     browsing.value = false; stopReading();
+    if (notice.value?.inBrowse) notice.value = null;
   }
   /** The list a review came from is out of date. Its text is already there. */
   async function readListAgain(source) {
@@ -153,7 +154,7 @@ export function createPluginSourcesController({ readReview = (version, options) 
       if (!read.current()) return;
       reading = null;
       if (review.fingerprint !== null && review.fingerprint === review.accepted && review.enabled) return close(alreadyUses(review.version));
-      const asked = { review, present: getCatalog() ? presentOf(pluginOf(review.id)) : target.present, ticks: startingTicks(review), browsing: !!target.browsing };
+      const asked = { review, present: getCatalog() ? presentOf(pluginOf(review.id)) : target.present, ticks: startingTicks(review) };
       // The same review of a download would only be refused again.
       const stuck = outdated && review.fingerprint === null && review.expected === outdated.review.expected;
       go("reviewed", { asked, ended: !!stuck, note: stuck ? { text: NEWER_DAMAGED, tone: "alert" } : outdated ? { text: `${outdated.text} ${CHECK_AGAIN}`, tone: "alert" } : null });
@@ -188,6 +189,9 @@ export function createPluginSourcesController({ readReview = (version, options) 
     return readVersion(read, fingerprint ? { ...target, fingerprint } : { ...target, fingerprint: undefined, source: review.source, commit: review.commit }, outdated);
   }
 
+  /** What was asked, for a text on the page that is on screen now. */
+  const onThisPage = asked => ({ ...asked, browsing: browsing.value });
+
   // --- Writing -------------------------------------------------------------
 
   const owns = request => ["sending", "unknown"].includes(step.value.name) && step.value.request === request;
@@ -198,7 +202,7 @@ export function createPluginSourcesController({ readReview = (version, options) 
     if (reply.policy && work.owner?.current()) acknowledge(reply.policy, work.owner);
     await refresh();
     if (!owns(work.request)) return;
-    const result = replyText(work.asked, reply);
+    const result = replyText(onThisPage(work.asked), reply);
     if (!result.again || !go("outdated")) return close(result);
     return readAgain(work, result.again, reply.fingerprint);
   }
@@ -238,7 +242,7 @@ export function createPluginSourcesController({ readReview = (version, options) 
 
   // --- After a lost connection ---------------------------------------------
 
-  const answerFrom = catalog => close(checkedText(step.value.asked, catalog));
+  const answerFrom = catalog => close(checkedText(onThisPage(step.value.asked), catalog));
   async function readState() {
     const { request } = step.value;
     go("checking", { on: true });
@@ -258,7 +262,7 @@ export function createPluginSourcesController({ readReview = (version, options) 
   const stopCatalog = watch(getCatalog, catalog => {
     if (!namesVersions(catalog) || disposed) return;
     if (step.value.name === "unknown" && step.value.waiting) answerFrom(catalog);
-    else if (notice.value?.asked) say(notice.value, checkedText(notice.value.asked, catalog), notice.value.asked);
+    else if (notice.value?.asked) say(notice.value, checkedText(onThisPage(notice.value.asked), catalog), notice.value.asked);
   }, { flush: "sync" });
   const stopContext = watch([getSession, writable], () => {
     // Another vault's list must not answer.

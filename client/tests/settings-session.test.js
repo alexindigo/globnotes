@@ -263,7 +263,7 @@ describe("Settings composition and ownership", () => {
   it("shows automatic updates from the catalog, only with a usable source", () => {
     const f = fixture(), view = () => f.session.state.autoUpdateView;
     const show = (policy = {}, usable = true) => { f.catalog.value = { plugins: [], policy: { revision: 0, signature: "p0", effectiveAutoEnable: true, effectiveAutoUpdate: false, autoUpdateSource: "default", ...policy }, sources: [{ id: "official", usable }] }; return view(); };
-    const help = "When on, this vault changes to newer versions of its plugins as soon as they are on this server. An update that wants more access waits for your review.";
+    const help = "When on, globnotes checks the sources of this vault's plugins once a day and installs newer versions. An update that wants more access waits for your review. When off, this vault checks only when you press a button.";
     expect(view()).toBeNull();
     expect(show()).toEqual({ help, value: false, canToggle: true, note: "", recovery: null });
     expect(show({ effectiveAutoUpdate: true, autoUpdateSource: "vault" })).toEqual({ help, value: true, canToggle: true, note: "", recovery: null });

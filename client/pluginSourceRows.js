@@ -6,7 +6,7 @@
 import { sourceName } from "../shared/plugin_source.ts";
 import { pluginFailureText } from "./pluginFailureText.js";
 import { presentOf } from "./pluginReviewText.js";
-import { lostText, NEEDS_RESTART } from "./pluginSourceText.js";
+import { lastCheckText, lostText, NEEDS_RESTART } from "./pluginSourceText.js";
 
 const GROUPS = [
   { id: "source", title: "Installed from sources" },
@@ -63,6 +63,7 @@ export function sourcesSummary(catalog, { lists = {}, checked = "none" } = {}) {
   return { usable: usable.length > 0, restart: catalog.storage === "needs-restart" ? NEEDS_RESTART : "",
     text: usable.length ? `${sentenceList(usable.map(sourceName))}. Set by the server configuration.`
       : "No source is set up on this server yet, so there are no other plugins to browse. Sources are added in the server configuration.",
+    checks: catalog.sources.filter(source => source.lastCheck).map(({ id, lastCheck }) => ({ id, text: lastCheckText(id, { when: new Date(lastCheck.at).toLocaleString(), failure: lastCheck.failure }) })),
     checking: checked === "running", ...checkResult(catalog, usable, lists, checked) };
 }
 function checkResult(catalog, usable, lists, checked) {

@@ -493,8 +493,9 @@ Everything here is in Settings -> Plugins, for Admins of the vault.
   turn it on), the server looks for newer versions of this vault's plugins once a day,
   and the vault changes to them by itself, also to one that another vault installed.
   Nobody looks at the new code first. A version that wants more access than the present
-  one waits for your review, and a plugin that is off stays off. More in
-  [Automatic updates](plugin-api.md#automatic-updates).
+  one waits for your review, and a plugin that is off stays off. Below the names of the
+  sources you see when the last automatic check of each started, and why it failed. More
+  in [Automatic updates](plugin-api.md#automatic-updates).
 - **A plugin that is off.** Updating it from a source first only puts the new version
   on the server. The next **Review update** turns the plugin on with that version, and
   says so.

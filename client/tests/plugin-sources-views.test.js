@@ -68,6 +68,12 @@ describe("the Plugins page", () => {
     expect(wrapper.findAll("[data-inventory-recovery]").map(one => [one.get("p").text(), one.element.previousElementSibling === update().element])).toEqual([["Not known.", true]]);
     await wrapper.setProps({ autoUpdate: null }); expect(labels()).toEqual(["Turn on new plugins automatically", "Plugin sources"]);
   });
+  it("the last checks are below the names of the sources", async () => {
+    const sources = { text: "Official.", restart: "", checks: [{ id: "official", text: "Official: checked." }, { id: "lab", text: "Lab: failed." }] }, wrapper = show([], { sources });
+    const lines = () => wrapper.get("[data-plugin-sources]").findAll("p").map(line => line.text()).filter(Boolean);
+    expect([lines(), wrapper.findAll("[role=alert]").length]).toEqual([["Official.", "Official: checked.", "Lab: failed."], 0]);
+    await wrapper.setProps({ sources: { ...sources, checks: [] } }); expect(lines()).toEqual(["Official."]);
+  });
   it("one group without a heading, and no sources row before the list is read", () => {
     const wrapper = show([{ id: "built-in", rows: [row("mark")] }]); expect([wrapper.findAll("h3").length, wrapper.find("[data-plugin-sources]").exists()]).toEqual([0, false]);
   });

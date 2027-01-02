@@ -164,7 +164,7 @@ async function autoUpdate(f) {
   assertEquals([await policy("family"), await session.evaluate('[...document.querySelectorAll("[data-plugin-inventory] > .setting-row .setting-row-label, [data-plugin-sources] .setting-row-label")].map(label => label.textContent.trim())')],
     [[false, "default"], ["Turn on new plugins automatically", "Update plugins automatically", "Plugin sources"]]);
   assertEquals(await accessible(session, control), ["switch", "Update plugins automatically",
-    "When on, this vault changes to newer versions of its plugins as soon as they are on this server. An update that wants more access waits for your review."]);
+    "When on, globnotes checks the sources of this vault's plugins once a day and installs newer versions. An update that wants more access waits for your review. When off, this vault checks only when you press a button."]);
   await pictures(session, "auto-update-off", f);
   await bring("2.1.0"); await offered(CARDS, "2.1.0", "2.0.1");
   result.outcomes.push("off by default: a newer version waits for its review");
@@ -186,6 +186,37 @@ async function autoUpdate(f) {
   assertEquals(await fresh.evaluate(`[${gone(control)}, ${text(`${line} .setting-row-control`)}, ${text(`${line} [role=note]`)}]`), [true, "On", "Set by the server configuration"]);
   await pictures(fresh, "auto-update-server", f);
   result.outcomes.push("set by the server configuration: its value and who set it, no switch");
+  return session;
+}
+
+// --- The daily check ---------------------------------------------------------------
+
+/** What the server recorded is put in its place: a real check comes 15 minutes
+ * after the start at the earliest. */
+async function lastCheck(f) {
+  const { server, git, result } = f, session = await browser(f, alex), before = git.requests.length;
+  await session.send("Emulation.setTimezoneOverride", { timezoneId: "America/Los_Angeles" });
+  await session.send("Emulation.setLocaleOverride", { locale: "en-US" });
+  const lines = () => session.evaluate('[...document.querySelectorAll("[data-plugin-source-check]")].map(line => line.textContent.replaceAll("\\u202f", " "))');
+  const record = (...sources) => Deno.writeTextFile(`${server.versions}/plugin-source-checks.json`, JSON.stringify({ version: 1, sources: sources.map(([id, at, failure]) => ({ id, at: Date.parse(at), failure })) }));
+  const control = '[data-plugin-policy="auto-update"] [role="switch"]', [early, late] = ["2026-12-30T18:05:00Z", "2026-12-31T02:30:00Z"];
+  const shows = async (name, expected) => { await openVault(session, server, "family"); assertEquals(await lines(), expected); await pictures(session, name, f); };
+
+  await record(["official", early, null]); await openVault(session, server, "family");
+  assertEquals(await lines(), []);
+  await session.click(control); await session.poll('document.querySelectorAll("[data-plugin-source-check]").length === 1');
+  await Deno.remove(`${server.versions}/plugin-source-checks.json`);
+  await shows("last-check-none", []);
+  result.outcomes.push("nothing while the setting is off, or before the first check");
+  await record(["official", early, null], ["homelab", late, null]);
+  await shows("last-check-done", ["Official: the last automatic check started on 12/30/2026, 10:05:00 AM.", "Homelab: the last automatic check started on 12/30/2026, 6:30:00 PM."]);
+  await record(["official", early, null], ["homelab", late, "unreachable"]);
+  await shows("last-check-failed", ["Official: the last automatic check started on 12/30/2026, 10:05:00 AM.",
+    "Homelab: the check on 12/30/2026, 6:30:00 PM failed. Homelab can't be reached right now. The next one is a day later."]);
+  await record(...["official", "homelab"].map(id => [id, late, "postponed"]));
+  await shows("last-check-postponed", ["Official", "Homelab"].map(name => `${name}: not checked on 12/30/2026, 6:30:00 PM, because the saved time of the last check could not be used. The next check is a day later.`));
+  assertEquals(git.requests.slice(before), []);
+  result.outcomes.push("checked, failed and postponed, in the time zone of the browser; showing it contacts no source");
   return session;
 }
 
@@ -223,7 +254,7 @@ async function layout(f) {
 
 // --- The case ---------------------------------------------------------------------
 
-const VARIANTS = { "turn-on": [turnOn], "two-admins": [twoAdmins], "lost-reply": [lostReply], "auto-update": [autoUpdate], layout: [layout],
+const VARIANTS = { "turn-on": [turnOn], "two-admins": [twoAdmins], "lost-reply": [lostReply], "auto-update": [autoUpdate], "last-check": [lastCheck], layout: [layout],
   install: [install], update: [update], meanwhile: [meanwhile], "during-download": [duringDownload], repair: [repair, artifacts => ({ restarts: artifacts })],
   // A folder that the operator placed, for one of the rows.
   "browse-layout": [browseLayout, () => ({ folders: { "house-rules/manifest.json": JSON.stringify({ id: "house-rules", name: "House rules", version: "1.0.0", license: "MIT" }), "house-rules/client.js": "export default () => [];\n" } })] };

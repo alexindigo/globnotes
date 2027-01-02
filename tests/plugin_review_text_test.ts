@@ -8,7 +8,7 @@ import {
   UNDESCRIBED,
 } from "../client/pluginReviewText.js";
 import { scopeCovers } from "../client/pluginScopes.js";
-import { failureText } from "../client/pluginSourceText.js";
+import { failureText, lastCheckText } from "../client/pluginSourceText.js";
 import { type Access, moreAccess } from "../server/plugins/access.ts";
 import { HOOK_NAMES } from "../server/plugins/contracts.ts";
 import {
@@ -407,5 +407,9 @@ Deno.test("plugin source text: every failure of a source has its own text", () =
     assertEquals([code, said.then], [code, next]);
     // An unknown code shows the detail alone.
     assertEquals([code, said.text === "why."], [code, false]);
+    // The record of the daily check has the code alone.
+    const check = (failure: string) =>
+      lastCheckText("official", { when: "12/30/2026, 6:30:00 PM", failure });
+    assertEquals([code, check(code) === check("telepathy")], [code, false]);
   }
 });

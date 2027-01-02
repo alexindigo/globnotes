@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { describe, expect, it } from "vitest";
 import { browseSections, entryOf, pluginGroups, sourceRow, sourcesSummary, stepAtRow, waitingRow } from "../pluginSourceRows.js";
-import { NEEDS_RESTART } from "../pluginSourceText.js";
+import { lastCheckText, NEEDS_RESTART } from "../pluginSourceText.js";
 
 const sources = [{ id: "official", usable: true }, { id: "homelab", usable: false }, { id: "attic", usable: true }];
 const catalog = (changes = {}) => ({ storage: "ready", sources, plugins: [], notAccepted: [], ...changes });
@@ -57,8 +57,14 @@ describe("plugin sources", () => {
     [sources, true, "Official and Attic. Set by the server configuration."],
     [[...sources, { id: "lab", usable: true }], true, "Official, Attic and Lab. Set by the server configuration."],
     [[sources[1]], false, "No source is set up on this server yet, so there are no other plugins to browse. Sources are added in the server configuration."],
-  ])("%j", (list, usable, text) => expect(sourcesSummary(catalog({ sources: list }))).toEqual({ usable, text, restart: "", checking: false, result: "", failures: [] }));
+  ])("%j", (list, usable, text) => expect(sourcesSummary(catalog({ sources: list }))).toEqual({ usable, text, restart: "", checking: false, result: "", failures: [], checks: [] }));
   it("7: the server needs a restart", () => expect(sourcesSummary(catalog({ storage: "needs-restart" })).restart).toBe(NEEDS_RESTART));
+  it("one line for each source that was checked, or should have been, in local time", () => {
+    const at = "2026-12-31T02:30:00.000Z", when = new Date(at).toLocaleString(), checked = (id, lastCheck) => ({ id, usable: true, lastCheck });
+    const list = [checked("official", { at, failure: null }), { id: "attic", usable: true }, checked("lab", null), checked("homelab", { at, failure: "unreachable" })];
+    expect(sourcesSummary(catalog({ sources: list })).checks).toEqual([
+      { id: "official", text: lastCheckText("official", { when, failure: null }) }, { id: "homelab", text: lastCheckText("homelab", { when, failure: "unreachable" }) }]);
+  });
   it("says nothing while the list is not read", () => expect([sourcesSummary(null), sourcesSummary({ plugins: [] })]).toEqual([null, null]));
 });
 

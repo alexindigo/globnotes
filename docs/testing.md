@@ -167,10 +167,10 @@ working captures. It uses the server and page of `unsaved-outage-native`.
 
 `plugin-sources-native` covers plugins from a source in Settings: browsing,
 installing, turning on, updating, two Admins, lost replies, a server restart,
-automatic updates and the layout. Its sources are real git repositories on a
-local server that records every request, so the case can prove that a step sent
-none. The `auto-update`, `layout` and `browse-layout` leaves save full working
-captures of each state.
+automatic updates, the daily check and the layout. Its sources are real git
+repositories on a local server that records every request, so the case can prove
+that a step sent none. The `auto-update`, `last-check`, `layout` and
+`browse-layout` leaves save full working captures of each state.
 
 `unsaved-outage-native` covers what stays open while the server gives no answer:
 it stops a real server, or loses single replies of a healthy one. Each scenario

@@ -7,6 +7,7 @@
         <CustomButton ref="browse" size="settings" type="button" label="Browse" variant="secondary" aria-label="Browse plugins" wrap-label @click="onBrowse()" />
       </div>
     </SettingRow>
+    <p v-for="check in view.checks" :key="check.id" class="settings-help text-theme-text-muted source-result" :data-plugin-source-check="check.id">{{ check.text }}</p>
     <!-- There before its text, so that screen readers say it. -->
     <p role="status" class="settings-help" :class="{ 'source-result': view.result }">{{ view.result }}</p>
     <p v-for="failure in view.failures" :key="failure.id" role="alert" class="settings-help text-theme-danger source-result">{{ failure.text }}</p>
