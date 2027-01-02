@@ -79,7 +79,9 @@
             <!-- Plugins: vault-owned inventory + enablement (the old
              localStorage switches are legacy preferences, shown once). -->
             <PluginInventorySettingsPage v-else-if="currentPage.kind === 'plugins'"
-              :rows="pluginRows" :auto-enable="autoEnableView" :on-expansion="toggleExpansion"
+              :groups="pluginRowGroups" :sources="pluginSources" :step-notice="pluginStepNotice" :reviewing="pluginReview?.id"
+              :on-version-review="target=>session.sources.openReview(target)" :on-version-check="()=>session.sources.check()"
+              :auto-enable="autoEnableView" :on-expansion="toggleExpansion"
               :on-open-page="selectPage" :on-auto-enable="toggleAutoEnable" :on-enabled="togglePluginRow"
               :on-policy-review="session.inventory.review" :on-policy-retry="session.inventory.retry" :on-policy-discard="discardInventoryChoice"
               :on-master="session.togglePermissionMaster" :on-host="session.permissionHostAction"
@@ -96,6 +98,7 @@
       </div>
     </div>
   </Modal>
+  <PluginReviewDialog v-if="isVisible && pluginReview" :view="pluginReview" :on-tick="key=>session.sources.tick(key)" :on-confirm="()=>session.sources.confirm()" :on-cancel="()=>session.sources.cancel()" />
   <ConfirmModal button-size="settings" :model-value="riskVisible" action-layout="grouped" :title="riskTitle" :message="riskMessage" :confirm-button-text="riskConfirmText" :confirm-button-style="riskConfirmStyle" @update:model-value="session.setRiskVisible" @confirm="resolveRisk(true)" @cancel="resolveRisk(false)" />
   <Modal :model-value="!!pathChoice" name="settings-path-choice" anchor="dialog" scroll="content" labelledby="settings-path-title" trap-focus :close-handler-override="closePathChoice">
     <section v-if="pathChoice" class="settings-text flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-6"><h2 id="settings-path-title" class="settings-heading font-semibold">Choose {{ pathChoice.field.type }} in this vault</h2>
@@ -155,6 +158,7 @@ import { tabClose, tabFolder } from "../icons.js";
 import Icon from './Icon.vue';
 import Toggle from "./Toggle.vue";
 import PluginInventorySettingsPage from "./PluginInventorySettingsPage.vue";
+import PluginReviewDialog from "./PluginReviewDialog.vue";
 import SettingsNav from './settings/SettingsNav.vue';
 import SettingsPage from './settings/SettingsPage.vue';
 import AccountSettings from './settings/AccountSettings.vue';
@@ -199,7 +203,7 @@ const { brandingSnapshot, keybindingSnapshot, appearanceSnapshot, driverSnapshot
   riskVisible, riskTitle, riskMessage, riskConfirmText, riskConfirmStyle, pathChoice, pathEntries, pathChoiceError, pathLoading, pathCrumbs,
   departureVisible, departureMessage, departureCanSave, departureConfirmText, departureNotice,
     groupedPages, currentSnapshot, currentPage, currentPageStatus,
-   pluginRows, autoEnableView, pluginPageHeader,
+   pluginRowGroups, pluginSources, pluginStepNotice, pluginReview, autoEnableView, pluginPageHeader,
 } = toRefs(session.state);
 
 function captureKey(event) {

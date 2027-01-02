@@ -8,12 +8,16 @@ import {
 } from "./api.js";
 import { createCoreSettingsAdapters } from "./coreSettingsAdapters.js";
 import { createPluginInventoryController } from "./pluginInventoryController.js";
-import { createPluginPermissionController, permissionScopeKey, permissionAttentionId } from "./pluginPermissionController.js";
+import { createPluginSourcesController } from "./pluginSourcesController.js";
+import { pluginGroups, sourceRow, sourcesSummary, waitingRow } from "./pluginSourceRows.js";
+import { lostText } from "./pluginSourceText.js";
+import { reviewView } from "./pluginReviewText.js";
+import { createPluginPermissionController, permissionAttentionId } from "./pluginPermissionController.js";
+import { permissionScopeKey } from "./pluginScopes.js";
 import {
   pluginCatalog, refreshPluginRuntimeCatalog, capturePluginCatalogOwnership,
   acknowledgePluginPolicy,
 } from "./pluginRuntime.js";
-import { pluginFailureText } from "./pluginFailureText.js";
 import { registerSessionParticipant } from "./sessionActions.js";
 import { createSettingsPageState } from "./settingsPageState.js";
 import { admitsSettingsPage, commitPluginPage, findPage, isPluginSettingsPage, readPluginPage, settingsPages, settingsNavigation } from "./settingsRegistry.js";
@@ -47,7 +51,7 @@ export function createSettingsSession({
   registerParticipant = registerSessionParticipant,
   createCore = createCoreSettingsAdapters, createPages = createSettingsPageState,
    createInventory = createPluginInventoryController, createPermissions = createPluginPermissionController,
-   createDrivers = createDriverSettings, identityControllers = null,
+   createSources = createPluginSourcesController, createDrivers = createDriverSettings, identityControllers = null,
 }) {
   const sessionKey = identityControllers?.sessionKey ?? (() => identitySessionKey(config()));
   const brandVault = () => config()?.vaultId ?? (identityControllers ? null : "settings");
@@ -119,7 +123,7 @@ export function createSettingsSession({
     captureSession: identityControllers?.captureSession,
     captureCredential: identityControllers?.captureCredential,
     canRead: page => !isPluginSettingsPage(page) || sessionKey() != null && canManageVault(), canWrite: writable });
-  // Sync and plugin switches stay with their account and vault.
+  // Sync, plugin switches and plugin versions stay with their account and vault.
   const ownerKey = () => identityOwnerKey(config());
   const sessionOf = isCurrent => () => isCurrent() ? sessionKey() : null;
   const inventories = createOwnerControllers({ ownerKey, create: isCurrent => createInventory({
@@ -132,12 +136,17 @@ export function createSettingsSession({
     confirm: request=>askDeparture({...request,pages:request.pages.map(page=>({...page,page:{...page.page,label:'Plugins'}}))}),
   }) });
   const inventorySnapshot = computed(() => inventories.current.snapshot());
+  const sources = createOwnerControllers({ ownerKey, create: isCurrent => createSources({
+    getCatalog: () => isCurrent() ? catalog.value : null, getSession: sessionOf(isCurrent), writable,
+    captureOwner: capturePluginCatalogOwnership, acknowledge: acknowledgePluginPolicy, refreshCatalog, clock,
+  }) });
+  const sourcesSnapshot = computed(() => sources.current.snapshot());
   const syncs = createOwnerControllers({ ownerKey, create: isCurrent => createDrivers({ writable, getSession:sessionOf(isCurrent), confirm:askDeparture,
     confirmRemove:label => askRisk(`Remove ${label}?`, `Files in this vault and on ${label} stay as they are.`, 'Remove', 'danger') }) });
   const driverSnapshot = computed(() => syncs.current.state);
   let handoffReason = "session handoff";
   const participant = {
-    hasUnsavedChanges: () => !!identityControllers?.hasWork() || syncs.current.hasWork() || inventories.current.hasWork() || pageState.hasWork() || permissions.hasWork() || core.hasWork(),
+    hasUnsavedChanges: () => !!identityControllers?.hasWork() || syncs.current.hasWork() || inventories.current.hasWork() || sources.current.hasWork() || pageState.hasWork() || permissions.hasWork() || core.hasWork(),
     settlePending: action => handOff(action, SETTLE),
     requestDecision: reason => {
       handoffReason = reason;
@@ -161,6 +170,7 @@ export function createSettingsSession({
       ...(identityControllers ? [departureStep(reason => identityControllers.resolveDeparture(reason, ...decision), () => identityControllers.check())] : []),
       departureStep(reason => syncs.current.resolveDeparture(reason, ...decision), () => syncs.current.review(), () => syncs.current.leaveUnconfirmed()),
       departureStep(reason => inventories.current.resolveDeparture(reason, ...decision), () => inventories.current.review(), () => inventories.current.leaveUnconfirmed()),
+      departureStep(() => sources.current.resolveDeparture(), () => sources.current.check(), () => sources.current.leaveUnconfirmed()),
       pageStep(pageIds, ...decision),
       permissionStep(permissionIds, ...decision),
       departureStep(reason => resolveCoreDeparture(reason, ...decision), () => core.reviewBrand(), () => core.leaveUnconfirmed()),
@@ -217,7 +227,9 @@ export function createSettingsSession({
     return state.intent ? { text:state.error || 'Your policy choice is retained.', pendingText:state.unknown ? 'Waiting for the server to confirm…' : state.busy ? 'Saving plugin policy…' : '',
       canReview:state.canReview, canRetry:state.canRetry, canDiscard:state.canDiscard } : null;
   }
-  const autoEnableView = computed(() => ({ value:catalogPolicy.value?.effectiveAutoEnable ?? true,
+  const pluginSources = computed(() => sourcesSummary(catalog.value));
+  const autoEnableView = computed(() => ({ help:pluginSources.value?.usable ? 'For plugins that come with globnotes or were placed on the server by hand. Plugins installed from a source stay off until you turn them on.' : '',
+    value:catalogPolicy.value?.effectiveAutoEnable ?? true,
     canToggle:inventorySnapshot.value.canMutate && !isDeploymentSource(catalogPolicy.value?.autoEnableSource),
     note:isDeploymentSource(catalogPolicy.value?.autoEnableSource) ? 'Set by the server configuration' : !writable() ? 'Plugin changes are unavailable in this read-only session.' : '',
     recovery:inventorySnapshot.value.intent?.type === 'auto-enable' ? policyRecovery() : null }));
@@ -231,7 +243,12 @@ export function createSettingsSession({
     }
     const intent=inventorySnapshot.value.intent;
     if(intent?.type==='enabled'&&!plugins.has(intent.id))plugins.set(intent.id,{...capturedPlugins.get(intent.id),id:intent.id,name:pluginName(intent.id),enabled:false});
+    const { step, notice } = sourcesSnapshot.value;
+    const canOffer = writable() && catalog.value?.storage === 'ready' && step.name !== 'unknown';
+    const waiting = new Map((catalog.value?.notAccepted ?? []).map(item => [item.id, item]));
+    for (const [id, item] of waiting) plugins.set(id, { ...plugins.get(id), ...item, enabled:false });
     return [...plugins.values()].map(plugin => {
+    const source = waiting.has(plugin.id) ? waitingRow(plugin, { canOffer }) : sourceRow(plugin, catalog.value, { canOffer });
     const items=attentionItems.value.filter(item=>item.kind==='plugin-access-request'&&item.owner===plugin.id);
     const projected=permissions.permissionView(plugin.id);
     const requests=projected.requests.flatMap(request=>{const item=items.find(item=>item.id===permissionAttentionId(plugin.id,request.id));return item?[{...request,open:item.open,reviewLabel:`Review request: ${request.label}`}]:[];});
@@ -239,15 +256,34 @@ export function createSettingsSession({
     const attention = [];
     const count = items.length;
     if (count) attention.push({ key:'requests', text:`${count} access request${count === 1 ? '' : 's'}`, tone:'quiet' });
-    const failure = pluginFailureText(plugin);
-    if (failure) attention.push({ key:'failure', text:failure, tone:'danger' });
+    if (source.failure) attention.push({ key:'failure', text:source.failure, tone:'danger' });
     if (plugin.blocking?.actions?.length) attention.push({ key:'blocking', text:`${plugin.blocking.active===false ? 'Can block when on' : 'Can block'}: ${plugin.blocking.actions.join(', ')}`, tone:'warning' });
+    // What its row said about the version may not be true any more.
+    const unknown = step.name === 'unknown' && step.target.id === plugin.id ? { text:lostText(step.target.name), checking:step.checking } : null;
     return { id:plugin.id, name:plugin.name ?? plugin.id, enabled:plugin.enabled, runsInBrowser:!!plugin.runsInBrowser, syncDriver:!!plugin.driver, attention,
       canToggle:!!inventorySnapshot.value.canMutate && catalogPlugins.value.some(item => item.id === plugin.id),
-      toggleNote:catalogPlugins.value.some(item => item.id === plugin.id) ? '' : 'Plugin unavailable. Your choices are retained.',
+      group:source.group, sourceLine:source.sourceLine, sourceNotes:source.notes, offer:unknown ? null : source.offer,
+      opening:step.name === 'opening' && !step.asked && step.target.id === plugin.id,
+      unknown,
+      notice:notice?.id === plugin.id ? notice : null,
+      toggleNote:waiting.has(plugin.id) || catalogPlugins.value.some(item => item.id === plugin.id) ? '' : 'Plugin unavailable. Your choices are retained.',
       hasServer, expanded:hasServer && expandedPluginId.value===plugin.id, openSettingsLabel:`Open ${plugin.name ?? plugin.id} settings`, pages:inventoryPages.value[plugin.id] ?? [], permission,
       recovery:inventorySnapshot.value.intent?.id === plugin.id ? policyRecovery() : null };
     });
+  });
+
+  const pluginRowGroups = computed(() => pluginGroups(pluginRows.value));
+  /** What a version step says about a plugin that has no row any more. */
+  const pluginStepNotice = computed(() => {
+    if (!catalog.value) return null;
+    const { step, notice } = sourcesSnapshot.value, hasRow = id => pluginRows.value.some(row => row.id === id);
+    if (step.name === 'unknown' && !hasRow(step.target.id)) return { unknown:{ text:lostText(step.target.name), checking:step.checking }, notice:null };
+    return notice && !hasRow(notice.id) ? { unknown:null, notice:{ ...notice, text:`${notice.name}: ${notice.text}` } } : null;
+  });
+  const pluginReview = computed(() => {
+    const { step } = sourcesSnapshot.value;
+    return step.asked && step.name !== 'unknown' ? { ...reviewView(step.asked), id:step.target.id, note:step.note ?? null, ended:!!step.ended,
+      sending:step.name === 'sending', rereading:step.name === 'opening' } : null;
   });
 
   const currentPageStatus = computed(() => {
@@ -323,7 +359,7 @@ export function createSettingsSession({
     if (currentPage.value?.kind === 'plugin-page') pageState.open(currentPageId.value);
     if (currentPage.value?.kind === 'sync') syncs.current.open();
     if (currentPage.value?.kind === 'plugins') {
-      inventories.current.open();
+      inventories.current.open(); sources.current.open();
       // A row that waits for its check opens, so its notice can be seen.
       const waiting = permissions.open().find(id => pluginRows.value.some(row => row.id === id && row.hasServer));
       if (waiting !== undefined && !expandedPluginId.value) { expandedPluginId.value = waiting; void permissions.load(waiting); }
@@ -518,7 +554,7 @@ export function createSettingsSession({
   const choosePathEntry = entry => entry.directory ? loadPathChoices(entry.path) : selectPath(entry.path);
   function dispose() {
     departures.stay(); decideDeparture("cancel"); resolveRisk(false); closePathChoice(); disposeParticipant();
-    syncs.dispose(); inventories.dispose(); const pagesClosing = pageState.dispose(); core.dispose(); if (ownsPermissions) permissions.dispose();
+    syncs.dispose(); inventories.dispose(); sources.dispose(); const pagesClosing = pageState.dispose(); core.dispose(); if (ownsPermissions) permissions.dispose();
     stopPages(); stopSync(); stopCatalog(); stopPathSession();
     return Promise.all([pathOwner.dispose(), pagesClosing]);
   }
@@ -527,8 +563,8 @@ export function createSettingsSession({
       riskVisible, riskTitle, riskMessage, riskConfirmText, riskConfirmStyle, pathChoice:pathChoiceView, pathEntries, pathChoiceError, pathCrumbs, pathLoading,
       departureVisible, departureMessage, departureCanSave, departureConfirmText, departureNotice, inventorySnapshot,
         groupedPages, inventoryPages, currentSnapshot, currentPage, currentPageStatus, currentPageIsPlugin, catalogPlugins, catalogPolicy, driverSnapshot,
-      pluginRows, autoEnableView, pluginPageHeader, expandedPluginId })),
-    core, permissions, pageState, get inventory() { return inventories.current; }, get drivers() { return syncs.current; }, identityControllers, confirmDeparture: askDeparture,
+      pluginRows, pluginRowGroups, pluginSources, pluginStepNotice, pluginReview, autoEnableView, pluginPageHeader, expandedPluginId })),
+    core, permissions, pageState, get inventory() { return inventories.current; }, get sources() { return sources.current; }, get drivers() { return syncs.current; }, identityControllers, confirmDeparture: askDeparture,
     setRiskVisible: value => { riskVisible.value = value; },
     setDepartureVisible: value => { departureVisible.value = value; },
     openSettings, selectPage, requestClose, requestCreateVault, requestSelectVault, reloadCurrentPage, decideDeparture,

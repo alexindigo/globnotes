@@ -113,8 +113,9 @@ the configuration leaves them without updates. Removing it from
 
 A source is contacted only when a vault Admin browses it, reviews a plugin in it
 or installs one, never during startup or plugin listing
-([installing and updating](plugin-api.md#installing-and-updating)). There are no
-buttons for it yet.
+([installing and updating](plugin-api.md#installing-and-updating)). Settings ->
+Plugins has no buttons for that yet, only for versions that are on the server
+already.
 
 If a source at home uses `https://` with your own certificate authority, set the
 environment variable `DENO_CERT` to the path of its certificate in PEM format, a

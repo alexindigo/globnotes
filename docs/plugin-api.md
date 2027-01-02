@@ -56,8 +56,13 @@ refused until the server restarts. Running plugins go on.
 
 #### Installing and updating
 
-There are no buttons for this yet. Vault Admins use four routes, all `POST` with
-`?vault=<name>` and `Content-Type: application/json`. The server contacts a
+Settings -> Plugins shows where each plugin comes from. It has buttons for two
+things: turning on a version that is on the server already, and updating to one.
+Both open a review first and never contact a source. Browsing a source and
+installing from it have no buttons yet.
+
+These are the four routes for vault Admins, all `POST` with `?vault=<name>` and
+`Content-Type: application/json`. The server contacts a
 source only for the first three, one step at a time and for at most 60 seconds.
 
 | # | Route below `/_/api/plugin-sources/` | Body | Reply |
