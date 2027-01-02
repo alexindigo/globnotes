@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 /** Browse, review, install and accept through HTTP, against real git. */
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 import type { Approvals } from "../server/plugins/access.ts";
+import { PluginContractError } from "../server/plugins/contracts.ts";
 import type {
   Installed,
   SourceReview,
@@ -715,23 +716,23 @@ Deno.test("plugin source routes: of two installs of one version, the later one i
     const { commit } = await browse(f);
     const reviewed = await review(f, { source: "official", commit, id: ID });
     const held = f.git.hold(f.git.requests.length);
-    const replies = ["alpha", "beta"].map((vault) =>
-      f.post("install", installOf(reviewed), { vault })
-    );
+    const first = f.post("install", installOf(reviewed));
     await bounded(held.reached, "the first download");
     const sent = f.git.requests.length;
-    // The second download has its turn after the first.
+    // A step asked for directly waits from here on, and so does a later one.
+    const between = f.beta.pluginSources.browse(
+      "official",
+      new AbortController().signal,
+    );
+    const second = f.post("install", installOf(reviewed), { vault: "beta" });
     await f.post("accept", bodies(commit).accept);
     assertEquals(f.git.requests.length, sent);
     held.release();
-    const outcomes = (await Promise.all(replies)).map(({ status, body }) => [
-      status,
-      body.code,
-    ]);
-    assertEquals(outcomes.sort(), [[200, undefined], [
-      409,
-      "plugin_version_changed",
-    ]]);
+    await between;
+    const outcomes = (await Promise.all([first, second])).map((
+      { status, body },
+    ) => [status, body.code]);
+    assertEquals(outcomes, [[200, undefined], [409, "plugin_version_changed"]]);
     assertEquals(stored(f), [[ID, "1.0.0"]]);
   }));
 
@@ -762,14 +763,17 @@ Deno.test("plugin source routes: closing a vault cancels its download, and does 
       vault: "beta",
     });
     await bounded(held.reached, "the other vault's download");
-    const waiting = f.post("install", bodies(commit).install);
-    // By the time a later request is answered, this one waits for its turn.
-    await f.post("accept", bodies(commit).accept);
+    // Asked directly, this one waits for its turn from here on.
+    const waiting = assertRejects(
+      () =>
+        f.alpha.pluginSources.browse("official", new AbortController().signal),
+      PluginContractError,
+      "The vault was closed.",
+    );
     await bounded(
       Promise.all([f.services.closeVault(f.vaultIds.alpha), waiting]),
-      "closed vault with a waiting download",
+      "closed vault with a waiting step",
     );
-    assertEquals((await waiting).status, 500);
     held.release();
     assertEquals([(await other).status, stored(f)], [200, [[ID, "1.0.0"]]]);
 
@@ -906,12 +910,14 @@ Deno.test("plugin source routes: an install that waits to be stored is refused o
       await release.promise;
     });
     await entered.promise;
-    const sent = f.git.requests.length;
+    const held = f.git.hold(f.git.requests.length);
     const installing = f.post("install", bodies(commit).install);
-    // Its download ends before the next step at the source has its turn.
+    await bounded(held.reached, "the download");
+    // The browse has its turn at the source once the download has ended.
     await f.push(sourceOf({ version: "1.1.0" }));
-    await browse(f, "beta");
-    assertEquals(f.git.requests.length > sent, true);
+    const newer = browse(f, "beta");
+    held.release();
+    await newer;
     release.resolve();
     await change;
     const { status, body } = await installing;
