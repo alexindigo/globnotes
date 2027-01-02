@@ -61,7 +61,7 @@
         }"
       >
         <NavBar
-          v-if="showNavBar || route.name === 'note'"
+          v-if="showNavBar || route.name === 'note' && (!app.state.hasLiveConfig || globalStore.config.capabilities?.canRead === true)"
           ref="navBar"
           class="shrink-0"
           :class="{ 'print:hidden': route.name == 'note', invisible: !showNavBar }"
