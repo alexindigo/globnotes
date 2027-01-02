@@ -184,7 +184,8 @@ Settings). The host Settings modal (gear, bottom-right) owns
 inventory/enablement for every browser of the vault; legacy per-browser
 switches in localStorage remain old preferences only and are never promoted
 into vault policy. `autoUpdate` lets a vault take
-[updates of source plugins](plugin-api.md#automatic-updates) without a review.
+[updates of source plugins](plugin-api.md#automatic-updates) without a review, and
+the server look for them once a day.
 
 Vault Admins manage these controls, plugin Settings pages and approvals. Anyone
 who can use an enabled browser or editor plugin can read its runtime settings
