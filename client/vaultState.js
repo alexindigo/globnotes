@@ -145,8 +145,10 @@ export function createVaultState({ prefix = readPathPrefix(),
 
   /** Admits an address of the page that is already open (addressUpdates.js).
    * It shows nothing new, so the live session answers instead of the server:
-   * it must still read the accepted vault, and the address must be in it. */
-  function admitAddress(href) {
+   * it must still read the accepted vault, and the address must mean the open
+   * page in it, or the note `path` that was just saved. The same address can
+   * come to mean another note when the layout changes. */
+  function admitAddress(href, path = acceptedRoute?.path) {
     if (disposed) return null;
     const entry = latestRoute = { credential: captureCredential() };
     const opened = selection, route = locate(href), target = route.target ?? null;
@@ -154,8 +156,8 @@ export function createVaultState({ prefix = readPathPrefix(),
       const live = liveProjection();
       if (!owns(entry, () => latestRoute) || !opened || selection !== opened || !live) return null;
       const now = locate(href);
-      if (["invalid", "unavailable"].includes(now.kind) || now.target?.id !== opened.target?.id) return null;
-      return !target || live.vaultId === target.id && live.capabilities?.canRead ? live : null;
+      if (["invalid", "unavailable"].includes(now.kind) || now.target?.id !== opened.target?.id || now.path !== path) return null;
+      return !target || live.vaultId === target.id && live.capabilities?.canRead && !live.principal?.passwordChangeRequired ? live : null;
     }
     const projection = admissible();
     let committed = false;

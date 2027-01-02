@@ -277,7 +277,7 @@ const typing = {
     await page.intercept((url, method) => method === "POST" && /\/_\/api\/notes\?/.test(url) ? "hold" : loseChecks(url));
     await page.session.button("Save", ".content-column");
     const release = await page.held();
-    await page.session.type(" NEWER"); await release();
+    await page.toEnd(); await page.session.type(" NEWER"); await release();
     await page.session.poll(`location.pathname === "${prefix}/alpha/Untitled"`);
     const view = await page.view();
     assertEquals([view.editor, view.toasts, await disk("Untitled"), await page.status()], ["SAVED NEWER", [], "SAVED", ""]);

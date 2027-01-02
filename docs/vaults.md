@@ -84,7 +84,8 @@ the server nothing (`client/addressUpdates.js`):
 | 2 | The address of the note that was just saved | A new note was created, a note was renamed, or a save became a conflict copy. Each save allows one such update |
 
 They show nothing that isn't on screen already. The live session admits them:
-it must still read the open vault, and the address must be in that vault.
+it must still read the open vault, and the address must still mean the open
+page, or the saved note, in that vault.
 Otherwise they are refused without a message. Anything else, including another
 path, query or vault, asks the server each time.
 

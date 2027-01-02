@@ -39,7 +39,7 @@ export function createNoteUrlSync({
       return ownsPublication();
     }
     validators.set(token, ownsPublication);
-    const withdraw = acknowledgement ? announceSavedAddress(router, fullPath, ownsPublication) : null;
+    const withdraw = acknowledgement ? announceSavedAddress(router, { fullPath, path: acknowledgement.path }, ownsPublication) : null;
     let applied = false;
     try {
       const settled = publishNoteRoute(router, fullPath, push, acknowledgement ? bindOrigin : undefined);
