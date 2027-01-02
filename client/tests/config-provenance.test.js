@@ -14,10 +14,10 @@ describe("configuration provenance consumers", () => {
     expect(settingsFieldPresentation({ type:"text" }, "value", { source, readonly:true }).pin).toBe("Set by the server configuration");
     expect(settingsFieldPresentation({ type:"text" }, "value", { source, readonly:false }).pin).toBe("");
   });
-  for (const source of ["toml", "environment"]) it(`rejects ${source} auto-enable intent at the controller`, async () => {
+  for (const source of ["toml", "environment"]) it.each([["setAutoEnable", "autoEnableSource"], ["setAutoUpdate", "autoUpdateSource"]])(`rejects a ${source} pin at the controller: %s`, async (set, pin) => {
     const writePolicy = vi.fn();
-    const inventory = createPluginInventoryController({ getCatalog:()=>({policy:{revision:0,signature:"current",autoEnableSource:source}}), getSession:()=>"session", writable:()=>true, writePolicy });
-    expect(await inventory.setAutoEnable(false)).toBe(false);
+    const inventory = createPluginInventoryController({ getCatalog:()=>({policy:{revision:0,signature:"current",[pin]:source}}), getSession:()=>"session", writable:()=>true, writePolicy });
+    expect(await inventory[set](false)).toBe(false);
     expect(writePolicy).not.toHaveBeenCalled(); expect(inventory.hasWork()).toBe(false); inventory.dispose();
   });
   it("renders only the pinned name as a value and omits it from save/reset payloads", async () => {
