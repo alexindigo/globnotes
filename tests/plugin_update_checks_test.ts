@@ -508,6 +508,34 @@ Deno.test("daily check: a vault whose choices cannot be read wants nothing, and 
     assertEquals(asked(f, before), ["official"]);
   }]));
 
+Deno.test("daily check: a version that is not confirmed on disk is a failure, and nothing more is asked until a restart", () =>
+  withChecks({ official: { first: "1.0.0", second: "1.0.0" } }, [async (f) => {
+    const { bundles: [alpha], clock, git } = f;
+    await f.activate();
+    await use(f, alpha, "first");
+    await use(f, alpha, "second");
+    await automatic(alpha);
+    await f.push({ first: "2.0.0", second: "2.0.0" });
+    await observeDurability(async (_events, failSync) => {
+      failSync(
+        `${Deno.realPathSync(f.instancePath)}/plugin-versions.json`,
+        "file",
+      );
+      await clock.pass(ROUND);
+    });
+    assertEquals(
+      (await sourcesOf(alpha))[0].lastCheck?.failure,
+      "recovery-required",
+    );
+    // The second one could not be stored either, so it was not asked for.
+    assertEquals(warnings(f), [
+      "The daily check of plugin source 'official' failed for plugin 'first': recovery-required",
+    ]);
+    const before = git.requests.length;
+    await clock.pass(2 * DAY);
+    assertEquals(git.requests.length, before);
+  }]));
+
 /** From one attempt to the next. */
 const waits: Record<string, {
   /** What happens right after the first attempt. */

@@ -3,7 +3,10 @@
  * themselves. It only stores new versions: each vault decides what it takes.
  * While no vault wants that, no timer runs and no source is contacted. */
 import * as path from "@std/path";
-import type { StoredConfigSnapshot } from "../config/file_store.ts";
+import {
+  PublicationRecoveryRequired,
+  type StoredConfigSnapshot,
+} from "../config/file_store.ts";
 import { createOwnedPublication } from "../config/owned_publication.ts";
 import { isPluginSourceId } from "../config/schema.ts";
 import { physicalStateRoot } from "../config/state_root.ts";
@@ -157,12 +160,12 @@ export function createUpdateChecks(options: {
   const wantsSource = (source: string) => wantedSources().includes(source);
 
   /** The number of the newest stored version, if the source now has a newer one
-   * that this server can use and a vault wants. */
+   * that this server can store and use and a vault wants. */
   function outdated(
     source: string,
     { id, version, needsNewerApp }: RegistryPlugin,
   ): string | undefined {
-    const plugin = open()
+    const plugin = open() && versions.settled()
       ? versions.plugins().find((row) => row.id === id)
       : undefined;
     if (plugin?.sourceId !== source || needsNewerApp || !wanted(plugin)) {
@@ -281,12 +284,12 @@ export function createUpdateChecks(options: {
   ): Promise<void> {
     const { id } = listed;
     const isWanted = () => outdated(source, listed) !== undefined;
-    await step(isWanted, async (signal) => {
+    const stored = await step(isWanted, async (signal) => {
       const { files, plugin: { author, description } } = await reader
         .readPluginFiles(source, commit, id, signal);
       const expected = outdated(source, listed);
       // An Admin stored it meanwhile.
-      if (expected === undefined) return;
+      if (expected === undefined) return undefined;
       const standing = standingAuthority({
         id,
         sourceId: source,
@@ -301,7 +304,7 @@ export function createUpdateChecks(options: {
         },
       });
       try {
-        await publish(
+        return await publish(
           standing.authority,
           { sourceId: source, commit, author, description, files },
           expected,
@@ -311,6 +314,9 @@ export function createUpdateChecks(options: {
         standing.retire();
       }
     });
+    if (stored?.state === "recovery-required") {
+      throw new PublicationRecoveryRequired(stored);
+    }
   }
 
   /** Stores each new version that is wanted. One that fails does not stop the
