@@ -286,6 +286,12 @@ An unexpected prior exit still rejects close with diagnostics. If native plugin
 readiness already failed, cleanup errors are logged separately and the original
 readiness failure remains the reported error.
 
+`settings-restart-fixture.mjs` keeps one browser address while a case restarts its
+server. A proxied request has no time limit: it ends with the browser, the server
+process or the fixture. In the case's artifact folder, `proxy-replies.jsonl` lists
+every reply the proxy made up, in order (method, path, reason), and
+`backend-output-N.log` holds the output of each server.
+
 `SERIAL_CASES` in `legacy-native-suite.mjs` records exclusive cases and reasons:
 clipboard copy and TOTP use browser-global clipboard state, ownership-control
 observes explicit ownership in the target/context rosters, background-connections changes activation,
