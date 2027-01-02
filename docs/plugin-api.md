@@ -76,14 +76,14 @@ never overwritten. With `accepted: null`, `install` only stores the version and
 the plugin stays off. Otherwise it is an update: if the vault still runs that
 version and the plugin is on, it changes to the new one.
 
-`allow` lists the addresses in the manifest that the plugin may connect to, for
-`network` and `imports`, each as `{"type":"host","authority":"example.com"}` or
-`{"type":"all"}`:
+`allow` lists the addresses that the plugin may connect to, for `network` and
+`imports`, each as `{"type":"host","authority":"example.com"}` or
+`{"type":"all"}`. The manifest must ask for them:
 
 - With new code, exactly these are approved. Nothing comes along from the old
   version. The reply names what was `dropped`.
 - With code the vault already accepted, they replace the approvals for addresses
-  in the manifest. Addresses the plugin asked for while it was running stay,
+  the manifest covers. Addresses the plugin asked for while it was running stay,
   unless one would also cover an address that is not allowed here.
 
 A stored version is a result: if accepting it fails, `install` still replies 200,

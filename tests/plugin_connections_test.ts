@@ -113,6 +113,7 @@ Deno.test("plugin connections: after new code exactly the allowed addresses work
     assertEquals(
       await acceptWith(f, first.fingerprint, hosts(ONE, TWO), approvals(false)),
       {
+        accepted: true,
         changed: true,
         allowed: hosts(ONE, TWO),
         dropped: none,
@@ -141,6 +142,7 @@ Deno.test("plugin connections: after new code exactly the allowed addresses work
     assertEquals(
       await acceptWith(f, second.fingerprint, hosts(THREE, TWO), shown),
       {
+        accepted: true,
         changed: true,
         allowed: hosts(THREE, TWO),
         dropped: hosts(ONE),
@@ -161,6 +163,7 @@ Deno.test("plugin connections: with nothing allowed new code runs without any, a
     assertEquals(
       await acceptWith(f, second.fingerprint, none, approvals(true, ONE)),
       {
+        accepted: true,
         changed: true,
         allowed: none,
         dropped: hosts(ONE),
@@ -172,7 +175,13 @@ Deno.test("plugin connections: with nothing allowed new code runs without any, a
     const before = files(alpha);
     assertEquals(
       await acceptWith(f, second.fingerprint, none, approvals(true)),
-      { changed: false, allowed: none, dropped: none, shown: approvals(true) },
+      {
+        accepted: true,
+        changed: false,
+        allowed: none,
+        dropped: none,
+        shown: approvals(true),
+      },
     );
     assertEquals(files(alpha), before);
   }));
@@ -254,6 +263,7 @@ for (
       network.controls = controls;
       // The plugin is on either way. Without approvals its address is blocked.
       assertEquals(outcome, {
+        accepted: true,
         changed: true,
         allowed: failure ? none : hosts(ONE),
         dropped: none,
@@ -285,11 +295,14 @@ for (const [name, decide] of Object.entries(stale)) {
       await decide(f, fingerprint);
       await reach(alpha);
       const before = files(alpha);
-      const error = await assertRejects(
-        () => acceptAs(f, fingerprint, { ...reviewed, allow: opposite }),
-        PluginContractError,
+      const { accepted, changed, failure } = await acceptAs(f, fingerprint, {
+        ...reviewed,
+        allow: opposite,
+      });
+      assertEquals(
+        [accepted, changed, failure?.code],
+        [true, false, "plugin_policy_conflict"],
       );
-      assertEquals(error.code, "plugin_policy_conflict");
       assertEquals(files(alpha), before);
     }));
 }
@@ -333,6 +346,7 @@ Deno.test("plugin connections: a decision on the permissions page between two at
         approvals(true, ONE),
       ),
       {
+        accepted: true,
         changed: false,
         allowed: none,
         dropped: hosts(ONE),

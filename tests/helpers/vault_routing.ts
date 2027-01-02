@@ -163,6 +163,7 @@ async function prepareRouting(
     new Request(`http://${host}${prefix}${path}`, init);
   return {
     ...fixture,
+    scope,
     /** The Admin of both vaults, and their IDs by name. */
     adminId: ACCOUNT_A,
     vaultIds: { alpha: VAULT_A, beta: VAULT_B },

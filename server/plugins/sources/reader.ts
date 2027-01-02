@@ -73,6 +73,8 @@ export interface PluginSourceReader {
     id: string,
     signal: AbortSignal,
   ): Promise<PluginFiles>;
+  /** Refuses a commit that is not the newest one read from the source. */
+  assertNewest(source: string, commit: string): void;
   /** Waits for the step that runs with this signal to end, also after it was
    * cancelled. The steps of others are not waited for. */
   settle(signal: AbortSignal): Promise<void>;
@@ -164,7 +166,13 @@ export function createPluginSourceReader(
   {
     appVersion = readAppVersion().version,
     clock = processClock,
-  }: { appVersion?: string; clock?: ObservedClock } = {},
+    open = openRepository,
+  }: {
+    appVersion?: string;
+    clock?: ObservedClock;
+    /** Lets a test hold a step open. */
+    open?: typeof openRepository;
+  } = {},
 ): PluginSourceReader {
   const turns = new AsyncLock();
   let running: { caller: AbortSignal; ended: Promise<void> } | undefined;
@@ -239,7 +247,7 @@ export function createPluginSourceReader(
       const repository = await reading(
         source,
         undefined,
-        () => openRepository(address, { commit, signal }),
+        () => open(address, { commit, signal }),
       );
       const plugins = await registryOf(source, repository, signal);
       const plugin = plugins.find((plugin) => plugin.id === id);
@@ -276,6 +284,7 @@ export function createPluginSourceReader(
   }
 
   return {
+    assertNewest: (source, commit) => commits.assertNewest(source, commit),
     settle: (caller) =>
       running?.caller === caller ? running.ended : Promise.resolve(),
     async readRegistry(source, caller) {
@@ -284,7 +293,7 @@ export function createPluginSourceReader(
         const repository = await reading(
           source,
           undefined,
-          () => openRepository(address, { signal }),
+          () => open(address, { signal }),
         );
         const { commit } = repository;
         commits.set(source, commit);

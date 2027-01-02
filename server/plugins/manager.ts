@@ -163,6 +163,8 @@ export interface AcceptRequest {
   readonly shown: Approvals;
 }
 export interface AcceptOutcome {
+  /** The vault runs exactly this version, turned on. */
+  readonly accepted: boolean;
   /** The vault's policy was written. Without it, a failure changed nothing. */
   readonly changed: boolean;
   /** What the plugin may connect to now. */
@@ -181,10 +183,18 @@ export type AcceptWithConnections = (
   /** The Admin's rights, checked at each write. */
   guard: () => void,
 ) => Promise<AcceptOutcome>;
+const CONNECTIONS_CHANGED: Failure = {
+  code: "plugin_connections_changed",
+  detail: "The plugin's connections were changed meanwhile.",
+};
 const NOT_APPROVED: Failure = {
   code: "permission_update_failed",
   detail: "The plugin's connections could not be saved.",
 };
+/** Somebody decided otherwise since the review. */
+const isConflict = (error: unknown) =>
+  error instanceof PluginContractError &&
+  ["plugin_policy_conflict", CONNECTIONS_CHANGED.code].includes(error.code);
 export class PluginManager {
   readonly hosts = new Map<string, PluginHost>();
   readonly policy: PluginPolicyStore;
@@ -463,15 +473,12 @@ export class PluginManager {
     id: string,
   ): Promise<{ now: Approvals; allowed: PermissionDeclaration }> {
     if (this.installed.plugin(id)?.manifest) return await this.approvals(id);
-    const { record } = await this.network.store.read(id);
-    return {
-      now: {
-        allowNetwork: record.allowNetwork,
-        network: record.approvedNetwork,
-        imports: record.approvedImports,
-      },
-      allowed: noConnections(),
-    };
+    return { now: this.storedApprovals(id), allowed: noConnections() };
+  }
+  private storedApprovals(id: string): Approvals {
+    const { allowNetwork, approvedNetwork, approvedImports } = this.network
+      .store.approvals(id);
+    return { allowNetwork, network: approvedNetwork, imports: approvedImports };
   }
   private async approvals(id: string) {
     const view = await this.network.view(id);
@@ -485,6 +492,10 @@ export class PluginManager {
       imports: view.effectiveImports,
     };
     return { view, now, allowed };
+  }
+  private accepted(id: string, fingerprint: string): boolean {
+    const accepted = acceptedVersion(this.policy.selection(), id);
+    return accepted?.fingerprint === fingerprint && this.enabled(id);
   }
   private async acceptWithConnections(
     id: string,
@@ -506,8 +517,30 @@ export class PluginManager {
     const selection = this.policy.selection();
     const newCode = acceptedVersion(selection, id)?.fingerprint !== fingerprint;
     const changed = newCode || !present?.enabled;
-    if (changed) await this.accept(id, fingerprint, policy, guard);
-    else this.policy.assertUnchanged(policy);
+    try {
+      if (changed) {
+        // Accepting new code ends the approvals. So a decision about them since
+        // the review shows only here, right before the policy is written.
+        await this.accept(id, fingerprint, policy, () => {
+          if (!sameApprovals(this.storedApprovals(id), shown)) {
+            const { code, detail } = CONNECTIONS_CHANGED;
+            throw new PluginContractError(409, code, detail);
+          }
+          guard();
+        });
+      } else this.policy.assertUnchanged(policy);
+    } catch (error) {
+      if (!isConflict(error)) throw error;
+      const { now, allowed } = await this.connections(id);
+      return {
+        accepted: this.accepted(id, fingerprint),
+        changed: false,
+        allowed,
+        dropped: uncovered(before, allowed),
+        shown: now,
+        failure: failureOf(error, NOT_APPROVED),
+      };
+    }
     let failure: AcceptOutcome["failure"];
     let after: Pick<
       Awaited<ReturnType<PluginManager["approvals"]>>,
@@ -539,6 +572,7 @@ export class PluginManager {
       failure ??= failureOf(error, NOT_APPROVED);
     }
     return {
+      accepted: this.accepted(id, fingerprint),
       changed,
       allowed: after.allowed,
       dropped: uncovered(before, after.allowed),
@@ -570,10 +604,7 @@ export class PluginManager {
         };
       }
       if (!sameApprovals(now, expected)) {
-        return {
-          code: "plugin_connections_changed",
-          detail: "The plugin's connections were changed meanwhile.",
-        };
+        return CONNECTIONS_CHANGED;
       }
       const next = approvalsWith(now, allow, manifest);
       if (sameApprovals(now, next)) return undefined;

@@ -214,9 +214,9 @@ export const uncovered = (
 export const isNone = ({ network, imports }: PermissionDeclaration) =>
   !network.length && !imports.length;
 
-/** The approvals once an Admin allowed exactly `allow` of the addresses in a
- * manifest. The others, which the plugin asked for while it was running, stay.
- * One of them that also covers an address the Admin did not allow goes. */
+/** The approvals once an Admin allowed exactly `allow` of the addresses that a
+ * manifest covers. The others, which the plugin asked for while it was running,
+ * stay. One of them that also covers an address the Admin did not allow goes. */
 export function approvalsWith(
   now: Approvals,
   allow: PermissionDeclaration,
@@ -228,7 +228,7 @@ export function approvalsWith(
     unionScopes(
       allow[kind],
       now[kind].filter((scope) =>
-        !requested[kind].some((one) => same(one, scope)) &&
+        !scopesCover(requested[kind], scope) &&
         !blocked[kind].some((one) => scopeCovers(scope, one))
       ),
     );

@@ -414,3 +414,32 @@ Deno.test("plugin access: each address of a review says what it may do now, and 
     ]),
   );
 });
+
+Deno.test("plugin access: where the manifest asks for any address, an approved host is one the Admin decides on", () => {
+  const manifest = read(caps({ network: true, imports: false }));
+  const approved = {
+    allowNetwork: true,
+    network: [host("old.test")],
+    imports: [],
+  };
+  const allowing = (...names: string[]) =>
+    approvalsWith(
+      approved,
+      { network: names.map(host), imports: [] },
+      manifest,
+    ).network;
+  assertEquals(
+    [allowing("new.test"), allowing("old.test"), allowing()],
+    [[host("new.test")], [host("old.test")], []],
+  );
+  const given = {
+    now: approved,
+    allowed: { network: approved.network, imports: [] },
+  };
+  for (const sameCode of [true, false]) {
+    assertEquals(connectionRows(manifest, manifest, given, sameCode), [
+      { scope: { type: "all" }, kinds: ["network"], now: "blocked" },
+      { scope: host("old.test"), kinds: ["network"], now: "allowed" },
+    ]);
+  }
+});

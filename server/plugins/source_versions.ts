@@ -373,6 +373,12 @@ async function readBack(
   return codeFingerprint(rows);
 }
 
+/** What the caller of a publication saw, checked again until it is written. */
+interface PublicationTerms {
+  readonly expected: string | null;
+  readonly assertSource: () => void;
+}
+
 const owners = new Set<string>();
 
 /** Open beneath the existing exclusive instance-state owner. Folders are not a
@@ -491,11 +497,12 @@ export function openSourceVersions(options: {
   function assertMayPublish(
     owner: VaultAuthorityLease,
     { id, sourceId, version }: ReadPackage,
-    expected: string | null,
+    { expected, assertSource }: PublicationTerms,
     fingerprint?: string,
   ): void {
     admission.assertCurrent();
     assertSettled();
+    assertSource();
     publication.assertUnchanged(saved);
     const plugin = stored(id);
     if (plugin && plugin.sourceId !== sourceId) {
@@ -613,13 +620,13 @@ export function openSourceVersions(options: {
   async function commit(
     owner: VaultAuthorityLease,
     code: ReadPackage,
-    expected: string | null,
+    terms: PublicationTerms,
   ): Promise<PublishedVersion> {
     function assertActive(): void {
       admission.assertCurrent();
       owner.lease.assertCurrent();
     }
-    assertMayPublish(owner, code, expected);
+    assertMayPublish(owner, code, terms);
     const folder = createUuid();
     const generation = path.join(folders, folder);
     const dir = path.join(generation, code.id);
@@ -635,7 +642,7 @@ export function openSourceVersions(options: {
       operation = createOperationLease("live", [() => {
         assertGeneration(generation, owned);
         plainDirectory(dir);
-        assertMayPublish(owner, code, expected, fingerprint);
+        assertMayPublish(owner, code, terms, fingerprint);
       }], [admission, owner.lease]);
       const outcome = publishRecord(
         withVersion(code, fingerprint, folder),
@@ -674,15 +681,19 @@ export function openSourceVersions(options: {
   }
 
   /** Stores a version. No vault runs it until it accepts it. `expected` is the
-   * newest stored version the caller saw, or null. */
+   * newest stored version the caller saw, or null. `assertSource` refuses what
+   * the source does not offer any more. */
   async function publish(
     owner: VaultAuthorityLease,
     input: PluginPackage,
     expected: string | null,
+    assertSource: () => void = () => {},
   ): Promise<PublishedVersion> {
     assertMayInstallOrUpdate(owner, input.sourceId, policy);
     const code = readPackage(input);
-    return await turns.run(() => commit(owner, code, expected));
+    return await turns.run(() =>
+      commit(owner, code, { expected, assertSource })
+    );
   }
 
   /** Deletes every version folder the record does not name. */

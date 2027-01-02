@@ -72,7 +72,8 @@ export interface ConnectionRow {
   readonly scope: Scope;
   readonly kinds: readonly Kind[];
   readonly now: "allowed" | "blocked" | "new";
-  /** Only for an address the manifest does not name. */
+  /** Only for an address the manifest does not cover. An Admin can allow every
+   * other one. */
   readonly after?: "kept" | "blocked-until-asked";
 }
 
@@ -111,18 +112,14 @@ export interface InstallRequest {
 }
 export type Accepted =
   & Omit<AcceptOutcome, "changed" | "failure">
-  & Partial<NonNullable<AcceptOutcome["failure"]>>
-  & { readonly accepted: true; readonly policy: PluginPolicyMetadata };
+  & Partial<Failure>
+  & { readonly policy: PluginPolicyMetadata };
 export type Installed =
   & Pick<PublishedVersion, "version" | "fingerprint" | "state">
   & (
     | Accepted
-    | {
-      readonly accepted: false;
-      /** Why an update was stored, but not accepted. */
-      readonly code?: string;
-      readonly detail?: string;
-    }
+    /** Only stored. The code says why an update was not accepted. */
+    | { readonly accepted: false } & Partial<Failure>
   );
 
 function refuse(code: string, detail: string, status = 409): never {
@@ -154,7 +151,9 @@ export function connectionRows(
     const named = new Set(asked[kind].map(scopeKey));
     // With new code every approval ends; only what works now is missed.
     for (const scope of sameCode ? now[kind] : allowed[kind]) {
-      if (!named.has(scopeKey(scope))) add(others, scope, kind);
+      if (named.has(scopeKey(scope))) continue;
+      // One host of "any address" is for the Admin to decide on as well.
+      add(scopesCover(asked[kind], scope) ? rows : others, scope, kind);
     }
   }
   const works = ({ scope, kinds }: { scope: Scope; kinds: Kind[] }) =>
@@ -180,11 +179,13 @@ export function createVaultSources(options: {
   plugins: PluginManager;
   shared: SharedPlugins;
   versions: SourceVersionReader;
-  /** Stores a version for the whole server. */
+  /** Stores a version for the whole server. `assertSource` is asked with its
+   * other conditions, also right before it is written. */
   publish(
     owner: VaultAuthorityLease,
     input: PluginPackage,
     expected: string | null,
+    assertSource: () => void,
   ): Promise<PublishedVersion>;
   /** One for the whole server. */
   reader: PluginSourceReader;
@@ -294,7 +295,6 @@ export function createVaultSources(options: {
   const acceptedReply = (
     { changed: _, failure, ...outcome }: AcceptOutcome,
   ): Accepted => ({
-    accepted: true,
     ...outcome,
     ...failure,
     policy: plugins.policy.selection().metadata,
@@ -318,17 +318,17 @@ export function createVaultSources(options: {
       if (!plugins.installed.plugin(id)?.enabled) {
         refuse("plugin_turned_off", "The plugin is turned off in this vault.");
       }
-      try {
-        return acceptedReply(
-          await accept(id, fingerprint, { policy, allow, shown }, guard),
-        );
-      } catch (error) {
-        // An unrelated switch changed the same file. Look again, once.
-        if (
-          attempt > 1 || !(error instanceof PluginContractError) ||
-          error.code !== "plugin_policy_conflict"
-        ) throw error;
-      }
+      const outcome = await accept(
+        id,
+        fingerprint,
+        { policy, allow, shown },
+        guard,
+      );
+      // An unrelated switch changed the same file. Look again, once.
+      if (
+        attempt > 1 || outcome.changed ||
+        outcome.failure?.code !== "plugin_policy_conflict"
+      ) return acceptedReply(outcome);
     }
   }
 
@@ -429,6 +429,7 @@ export function createVaultSources(options: {
           lease,
           { sourceId: source, commit, author, description, files },
           expected,
+          () => reader.assertNewest(source, commit),
         );
         const { version, fingerprint, state } = published;
         const stored = { version, fingerprint, state };

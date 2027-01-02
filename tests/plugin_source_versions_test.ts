@@ -532,6 +532,31 @@ for (
     }));
 }
 
+for (const call of ["createFile", "readFile"] as const) {
+  Deno.test(`plugin versions: what the source does not offer any more is refused, also when that changes during ${call}`, () =>
+    withSourceVersions(async (f) => {
+      const held = holdFileCall(f.scope, call, "manifest.json");
+      const versions = f.open(held.files);
+      let withdrawn = false;
+      const assertSource = () => {
+        if (withdrawn) {
+          throw new PluginSourceError(
+            "unknown-commit",
+            "official",
+            "Withdrawn.",
+          );
+        }
+      };
+      const work = versions.publish(f.admin(), one, null, assertSource);
+      await bounded(held.entered, call);
+      withdrawn = true;
+      held.release();
+      const error = await assertRejects(() => work, PluginSourceError);
+      assertEquals(error.kind, "unknown-commit");
+      assertEquals([versions.snapshot(), directoryNames(f.folders)], [[], []]);
+    }));
+}
+
 Deno.test("plugin versions: a replaced folder is neither published nor deleted", () =>
   withSourceVersions(async (f) => {
     const held = holdFileCall(f.scope, "readFile", "manifest.json");

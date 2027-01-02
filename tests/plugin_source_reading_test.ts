@@ -22,7 +22,7 @@ import {
   reviewManifest,
 } from "../server/plugins/sources/review.ts";
 import { readAppVersion } from "../server/version.ts";
-import { fixtureTest } from "./helpers/fixture_coordination.ts";
+import { fixtureGate, fixtureTest } from "./helpers/fixture_coordination.ts";
 import type { FixtureScope } from "./helpers/fixture_scope.ts";
 import { gitHttpServer } from "./helpers/git_http_server.ts";
 import {
@@ -665,25 +665,42 @@ fixtureTest(
 );
 
 fixtureTest(
-  "plugin source reading: settling waits for the caller's own step only",
+  "plugin source reading: settling waits for the caller's own step, also after it was cancelled",
   async (scope) => {
-    const { server, reader } = await lab(scope);
-    const held = server.hold(0);
-    const mine = new AbortController(), other = new AbortController();
+    const opened = fixtureGate(scope), release = fixtureGate(scope);
+    const reader = createPluginSourceReader({
+      allowedsources: ["lab"],
+      sources: { lab: { url: "http://git.test/lab" } },
+    }, {
+      appVersion: APP,
+      // Goes on after it was cancelled.
+      async open() {
+        opened.resolve();
+        await release.promise;
+        throw new GitterError("http", "no answer");
+      },
+    });
+    const mine = new AbortController();
     const reading = assertRejects(
       () => reader.readRegistry("lab", mine.signal),
       Error,
       "closed",
     );
-    await bounded(held.reached, "first request");
-    await bounded(reader.settle(other.signal), "nothing of another caller");
+    await opened.promise;
+    await bounded(reader.settle(never), "nothing of another caller");
     mine.abort(new Error("closed"));
     await bounded(reading, "cancelled step");
-    await bounded(reader.settle(mine.signal), "the cancelled step has ended");
-    await bounded(
-      reader.readRegistry("lab", other.signal),
-      "the turn is free",
+    const order: string[] = [];
+    const settled = reader.settle(mine.signal).then(() =>
+      void order.push("settled")
     );
+    // Settling another caller again takes as long as settling takes at all.
+    await reader.settle(never);
+    order.push("released");
+    release.resolve();
+    await bounded(settled, "the cancelled step has ended");
+    assertEquals(order, ["released", "settled"]);
+    await bounded(reader.settle(mine.signal), "nothing runs any more");
   },
 );
 

@@ -410,6 +410,15 @@ export class PluginNetworkStore {
       raw,
     };
   }
+  /** The approvals in the file right now, for a check just before a write. */
+  approvals(
+    id: string,
+  ): Pick<
+    NetworkRecord,
+    "allowNetwork" | "approvedNetwork" | "approvedImports"
+  > {
+    return decodeLedger(this.raw(id), id);
+  }
   /** Prepare future settings-source retirement without publishing or taking a
    * ledger writer. The data namespace may remain reserved across publication. */
   async prepareSourceTransition(

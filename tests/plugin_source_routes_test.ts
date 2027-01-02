@@ -8,6 +8,7 @@ import type {
 } from "../server/plugins/vault_sources.ts";
 import type { VaultServices } from "../server/vaults/services.ts";
 import { createUuid } from "../shared/uuid.ts";
+import { fixtureGate } from "./helpers/fixture_coordination.ts";
 import { observeDurability } from "./helpers/durability.ts";
 import { gitHttpServer, type GitServer } from "./helpers/git_http_server.ts";
 import {
@@ -826,6 +827,96 @@ Deno.test("plugin source routes: a stale review never overwrites another Admin's
       },
     });
     assertEquals(await reach(f.alpha), ["1.0.0"]);
+  }));
+
+/** What another Admin does on the permissions page. */
+async function approve(
+  { pluginNetwork }: VaultServices,
+  ...names: string[]
+): Promise<void> {
+  const { revision, signature, requestSourceKey, requestSourceRevision } =
+    await pluginNetwork.view(ID);
+  const { network, imports } = hosts(...names);
+  await pluginNetwork.controls(ID, {
+    revision,
+    signature,
+    requestSourceKey,
+    requestSourceRevision,
+    allowNetwork: true,
+    approvedNetwork: network,
+    approvedImports: imports,
+  });
+}
+
+for (const when of ["before", "while"] as const) {
+  Deno.test(`plugin source routes: an address blocked ${when} an update is accepted is not allowed again by its older review`, () =>
+    withSources(
+      sourceOf({ version: "1.0.0", network: [ONE, TWO] }),
+      async (f) => {
+        const { alpha, beta } = f;
+        const first = await use(f, hosts(ONE));
+        await reach(alpha);
+        await f.push(sourceOf({ version: "2.0.0", network: [ONE, TWO] }));
+        const { fingerprint } = await store(f, "beta");
+        const reviewed = await review(f, { id: ID, fingerprint });
+        const { policy } = alpha.plugins;
+        if (when === "before") await approve(alpha);
+        else {
+          // Right before the accept is written, after it was admitted.
+          const accept = policy.accept.bind(policy);
+          policy.accept = async (...args) => {
+            policy.accept = accept;
+            await approve(alpha);
+            return await accept(...args);
+          };
+        }
+        const before = policy.selection().metadata;
+        const reply = await f.post(
+          "accept",
+          acceptOf(reviewed, hosts(ONE, TWO)),
+        );
+        assertEquals(reply, {
+          status: 409,
+          body: {
+            accepted: false,
+            allowed: none,
+            dropped: when === "before" ? none : hosts(ONE),
+            shown: approvals(true),
+            code: "plugin_connections_changed",
+            detail: "The plugin's connections were changed meanwhile.",
+            policy: { ...before },
+          },
+        });
+        assertEquals(
+          policy.selection().policy.accepted?.[ID].fingerprint,
+          first,
+        );
+        assertEquals(await reach(alpha), ["1.0.0"]);
+        assertEquals(await row(beta), undefined);
+      },
+    ));
+}
+
+Deno.test("plugin source routes: an install that waits to be stored is refused once a newer commit was read", () =>
+  withSources(sourceOf({ version: "1.0.0" }), async (f) => {
+    const { commit } = await browse(f);
+    const entered = fixtureGate(f.scope), release = fixtureGate(f.scope);
+    const change = f.alpha.plugins.changeVersion(async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+    const sent = f.git.requests.length;
+    const installing = f.post("install", bodies(commit).install);
+    // Its download ends before the next step at the source has its turn.
+    await f.push(sourceOf({ version: "1.1.0" }));
+    await browse(f, "beta");
+    assertEquals(f.git.requests.length > sent, true);
+    release.resolve();
+    await change;
+    const { status, body } = await installing;
+    assertEquals([status, body.code], [409, "unknown-commit"]);
+    assertEquals(stored(f), []);
   }));
 
 Deno.test("plugin source routes: when approving fails after the accept, the reply says so and the plugin runs blocked", () =>
