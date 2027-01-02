@@ -208,7 +208,8 @@ const pages = {
     await page.source(); await page.session.type("GONE"); await page.quiet();
     const before = await page.view(), toSecond = () => page.back(before.position - position);
     assert(before.editor.includes("GONE"));
-    await page.intercept(loseChecks);
+    // The question is asked: the server answers, and is gone by the time of the answer.
+    let checks = 0; await page.intercept(url => isCheck(url) && checks++ > 0 && "drop");
     const saved = { ...before, editor: before.editor.replace("GONE", "") };
     await refused(page, async () => { await toSecond(); await page.answer("Discard"); }, saved);
     await page.clear();
@@ -414,12 +415,54 @@ const session = {
   },
 };
 
+// --- Leaving unsaved text for a page that can't open ---------------------------
+
+const question = `[...document.querySelectorAll(${JSON.stringify(top)})].some(dialog => /Save Changes|Unsaved changes/.test(dialog.innerText))`;
+/** Fails if a question shows up, also for a moment. */
+const watchQuestions = page => page.session.evaluate(`window.__asked = false; new MutationObserver(() => { window.__asked ||= ${question}; }).observe(document.body, { childList: true, subtree: true, characterData: true }); true`);
+const leaving = {
+  async "server stopped: a link asks nothing and the text stays; with the server back the same link asks, saves and opens"({ page, stop, start, disk }) {
+    await page.load("/alpha/Same", "alphacanary"); await page.source(); await page.session.type("KEPT"); await page.quiet();
+    await showSidebar(page.session); await page.session.click('[title="Pin sidebar"]'); const link = `a[href="${prefix}/alpha/Second"]`;
+    await page.session.poll(`!!document.querySelector('${link}')`); await page.quiet();
+    const before = await page.view(); await watchQuestions(page);
+    await stop();
+    await refused(page, () => page.session.click(link), before);
+    assertEquals([await page.session.evaluate("window.__asked"), await page.status()], [false, ""]);
+    await start();
+    await page.session.click(link); await page.answer("Save"); await page.shows("secondcanary");
+    assertEquals([(await page.view()).path, await disk("Same")], ["/alpha/Second", `${SAME}KEPT`]);
+  },
+
+  async "Back, two steps Back and another vault ask nothing while the check is lost; then Back asks and travels"({ page }) {
+    await page.load("/alpha/Second", "secondcanary"); await page.push("/beta/Same"); await page.shows("betacanary"); await page.push("/alpha/Same"); await page.shows("alphacanary");
+    const { position } = await page.view();
+    await page.source(); await page.session.type("KEPT"); await page.quiet();
+    const before = await page.view(), toBeta = before.position - position + 1; await watchQuestions(page);
+    await page.intercept(loseChecks);
+    for (const go of [() => page.back(toBeta), () => page.back(toBeta + 1), () => page.push("/beta/Same")]) await refused(page, go, before);
+    assertEquals(await page.session.evaluate("window.__asked"), false);
+    await page.clear();
+    await page.back(toBeta); await page.answer("Discard"); await page.shows("betacanary");
+    assertEquals([(await page.view()).path, (await page.view()).position], ["/beta/Same", position - 1]);
+  },
+
+  async "the vault selector in Settings asks nothing about a form while the other vault can't open"({ page }) {
+    const { session } = page, form = `document.querySelector("#brand-name")?.value`;
+    await page.load("/alpha/Same", "alphacanary"); await openNativeSettings(session, "core:branding"); await fillNativeInput(session, "#brand-name", "Draft name"); await page.quiet();
+    const before = await page.view(), choose = async () => { await session.click("[data-settings-vault-scope]"); await session.click('[role=menu][aria-label="Manage vault settings"] [role=menuitem]:last-of-type'); };
+    await watchQuestions(page); await page.intercept(loseChecks);
+    await refused(page, choose, before);
+    assertEquals([await session.evaluate(form), await session.evaluate("window.__asked")], ["Draft name", false]);
+  },
+};
+
 const GUEST = new Set(["access withdrawn between the click and its check shows nothing of the new page",
   "access withdrawn during the outage: nothing newer is shown, and the next answer takes the vault away"]);
 
 // --- The case ---------------------------------------------------------------
 
-const VARIANTS = { pages, typing, drafts, session };
+const VARIANTS = { pages, leaving, typing, drafts, session };
 async function run() {
   const { variant } = parseFixtureArguments("unsaved-outage-native", Deno.args);
   const parent = Deno.env.get("GLOBNOTES_E2E_ARTIFACTS") ?? await Deno.makeTempDir({ prefix: "unsaved-outage-native-" });

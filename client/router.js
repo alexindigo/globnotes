@@ -13,7 +13,7 @@ import { canCreateNote } from "./noteCreation.js";
 import { navigationCommitted, stageRouteCommitCheck } from "./routeCommitChecks.js";
 import { createRouteSettlement } from "./routeSettlement.js";
 import { onlyFragmentDiffers, takeAddressUpdate } from "./addressUpdates.js";
-import { noteRouteHasWork, settleRouteDeparture } from "./sessionActions.js";
+import { hasUnsavedWork, noteRouteHasWork, settleRouteDeparture } from "./sessionActions.js";
 import { readLastVault, writeLastVault } from "./vaultPreferenceScope.js";
 import { isReadableVault, resolveLastVaultRedirect } from "./vaultPickerState.js";
 
@@ -146,13 +146,20 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
     if (owner && previous?.href === to.fullPath && previous.id !== (vaultRoute.target?.id ?? null)) {
       // A pop into a known old-layout URL must not open a different vault.
       // Unlike the active entry this historical URL is not ours to rewrite.
-      return () => false;
+      return { settle: () => false };
     }
     // Preflight runs before the router guard admits and annotates the route.
     const destination = vaultRoute ? { ...to, meta: { ...to.meta, vaultRoute } } : to;
     const cross = owner?.isDeparture(href) === true;
-    if (!cross && (to.fullPath === from.fullPath || !noteRouteHasWork(destination))) return null;
-    return () => settleRouteDeparture(cross);
+    const leavesWork = noteRouteHasWork(destination);
+    if (!cross && (to.fullPath === from.fullPath || !leavesWork)) return null;
+    // Nobody is asked about unsaved work for a page that can't open.
+    async function check() {
+      const error = await owner.checkError(href);
+      return error ? () => checkFailed(error, to) : null;
+    }
+    return { settle: () => settleRouteDeparture(cross),
+      ...(owner && (leavesWork || hasUnsavedWork()) && { check }) };
   });
   const router = createRouter({ history: departure.history, routes: routeTable });
   departure.bind(router);
@@ -170,7 +177,7 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
       const options = { departureSettled: true };
       // A page that can't be checked is refused and the open one stays. Only
       // the navigation the user still waits for is worth a message.
-      const refuse = error => { if (preparingRoute === to) checkFailed(error); return false; };
+      const refuse = error => { if (preparingRoute === to) checkFailed(error, to); return false; };
       const addressUpdate = takeAddressUpdate(router, to, from);
       let admitted = addressUpdate ? owner.admitAddress(href, addressUpdate.path) : await owner.prepare(href, options);
       if (addressUpdate && !admitted) return false;
@@ -257,7 +264,7 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
 
 let routeSession, routeVaults, routeCheckFailed;
 const router = createClientRouter({ session: () => routeSession, vaults: () => routeVaults,
-  checkFailed: error => routeCheckFailed?.(error) });
+  checkFailed: (error, to) => routeCheckFailed?.(error, to) });
 export function bindIdentityRouteSession(session, vaults, checkFailed) {
   routeSession = session;
   routeVaults = vaults;

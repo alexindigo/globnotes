@@ -12,8 +12,14 @@ export function publishNoteRoute(router, path, push, bindOrigin) {
 /** One adapter in front of Vue Router's history listener. A pop has already
  * travelled when the listener runs; first recover the outgoing physical entry,
  * then settle there, then replay the exact traversal. Never emulate it by push
- * or replace. Vue Router still validates and commits the replay normally. */
-export function createRouteSettlement(history, check) {
+ * or replace. Vue Router still validates and commits the replay normally.
+ *
+ * `departure(to, from, position)` is null, or how to settle leaving `from`:
+ * `settle()` asks the user and answers whether to go on. `check()`, if there is
+ * one, comes before it and answers null, or the function that reports why the
+ * page can't open. Until `settle` runs nobody was asked anything, so a newer
+ * navigation simply takes the place of a transition that is only `checking`. */
+export function createRouteSettlement(history, departure) {
   let transition, listener, router;
   const position = () => history.state.position;
   function cancel(to, from) {
@@ -26,6 +32,15 @@ export function createRouteSettlement(history, check) {
     const entry = transition;
     transition = null;
     entry?.restore?.resolve();
+  }
+  const replaceChecking = () => { if (transition?.checking) clearTransition(); };
+  async function accepts(entry, { check, settle }, current) {
+    entry.checking = !!check;
+    const refuse = await check?.();
+    entry.checking = false;
+    if (!current()) return false;
+    if (refuse) { refuse(); return false; }
+    return await settle();
   }
 
   async function settlePop(entry) {
@@ -41,7 +56,7 @@ export function createRouteSettlement(history, check) {
     }
     if (entry.obsolete) { clearTransition(); return; }
     let accepted = false;
-    try { accepted = await entry.settle(); }
+    try { accepted = await accepts(entry, entry.leaving, () => confirmed(entry, entry.origin) && !entry.obsolete); }
     catch { accepted = false; }
     if (!confirmed(entry, entry.origin)) return;
     if (!accepted || entry.obsolete) { clearTransition(); return; }
@@ -50,6 +65,7 @@ export function createRouteSettlement(history, check) {
   }
   function pop(to, from, info) {
     const arrived = position();
+    replaceChecking();
     if (transition?.kind === "pop") {
       const entry = transition;
       if (entry.phase === "replay" && arrived === entry.destination && to === entry.to && info.delta === entry.delta) {
@@ -68,9 +84,9 @@ export function createRouteSettlement(history, check) {
       if (Number.isInteger(arrived)) history.go(entry.origin - arrived);
       return;
     }
-    const settle = check(router.resolve(to), router.currentRoute.value, arrived);
-    if (!settle || !info.delta || !Number.isInteger(arrived)) return listener(to, from, info);
-    const entry = { kind: "pop", phase: "restore", settle, to, from, delta: info.delta, destination: arrived, origin: arrived - info.delta };
+    const leaving = departure(router.resolve(to), router.currentRoute.value, arrived);
+    if (!leaving || !info.delta || !Number.isInteger(arrived)) return listener(to, from, info);
+    const entry = { kind: "pop", phase: "restore", leaving, to, from, delta: info.delta, destination: arrived, origin: arrived - info.delta };
     transition = entry;
     history.go(-info.delta);
   }
@@ -94,7 +110,11 @@ export function createRouteSettlement(history, check) {
       if (entry?.kind !== "pop") return (add ? push : replace)(path);
       // Do not insert a caret entry during a departure; it would invalidate
       // the witnessed forward/back delta. Save acknowledgements replace.
-      if (add) return;
+      if (add) {
+        if (!entry.checking) return;
+        clearTransition();
+        return push(path);
+      }
       if (!bindOrigin) return confirmed(entry, entry.origin) ? replace(path) : undefined;
       const atOrigin = () => confirmed(entry, entry.origin) && entry.phase !== "restore";
       async function publishAtOrigin() {
@@ -111,14 +131,15 @@ export function createRouteSettlement(history, check) {
     });
     async function dispatch(target, send) {
       const before = router.currentRoute.value, to = router.resolve(target);
-      const settle = check(to, before);
-      if (!settle && !transition) return send(target);
+      const leaving = departure(to, before);
+      replaceChecking();
+      if (!leaving && !transition) return send(target);
       // Do not send a synthetic route through note guards merely to fabricate
       // a Vue Router failure. Callers also check whether their route landed.
       if (transition) return cancel(to, before);
-      const entry = { kind: "push" };
+      const entry = { kind: "push" }, current = () => transition === entry;
       transition = entry;
-      try { if (await settle() && transition === entry) return await send(target); return cancel(to, before); }
+      try { if (await accepts(entry, leaving, current) && current()) return await send(target); return cancel(to, before); }
       finally { if (transition === entry) transition = null; }
     }
     router.push = target => dispatch(target, push);

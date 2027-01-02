@@ -95,8 +95,15 @@ Before another page opens, the browser asks the server whether it may be
 shown. If that check fails (no reply, or an error such as 403, 404 or 503),
 the page is not opened: the open page, its address and the history position
 stay as they were, and a message says **That page can't be opened right now.
-Please try again.** Nothing of the refused page is shown. After **Discard**
-the editor stays open with the saved text.
+Please try again.** Nothing of the refused page is shown.
+
+With unsaved work this check comes before the question what to do with it:
+nobody saves or discards for a page that can't open, and the work stays as it
+is. The vault selector in Settings checks the same way before it asks about
+edits in Settings. Once the question is answered, the server is asked again. If
+that second check fails after **Discard**, the editor stays open with the saved
+text. While only the check runs, a newer navigation replaces it; while the
+question is open, another one is cancelled.
 
 `client/appShell.js` decides what the app shows. The full-page **Loading
 Failed** can appear only before the first page is on screen, or after an

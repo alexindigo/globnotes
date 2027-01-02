@@ -171,6 +171,28 @@ export function createVaultState({ prefix = readPathPrefix(),
     } });
   }
 
+  /** What the server says about an address: its vault's config, or the status
+   * of this instance. */
+  const readAddress = (target, current, options) => target
+    ? io.bindVault(target, current, { candidate: true }).getConfig(options) : io.getStatus(options);
+
+  /** The error if the server gives no usable answer about this address now,
+   * else null. It admits nothing and leaves the route's admission alone: the
+   * route asks for itself, later and again. An ended sign-in is its business. */
+  async function checkError(href) {
+    if (disposed) return null;
+    const current = captureCredential();
+    return await track(async () => {
+      try {
+        if (!visibleRegistry().layout) await refresh();
+        await readAddress(locate(href).target, current);
+        return null;
+      } catch (error) {
+        return disposed || !current() || (error.response?.status ?? error.status) === 401 ? null : error;
+      }
+    });
+  }
+
   /** Asks the server whether this address may be shown. An error is not an
    * answer: it is reported as `checkFailed`, and the caller stays where it is. */
   function prepare(href, options) {
@@ -185,7 +207,7 @@ export function createVaultState({ prefix = readPathPrefix(),
         if (["invalid", "unavailable"].includes(route.kind)) return null;
         const target = route.target ?? null;
         const current = () => ownsRoute() && visibleRegistry() === snapshot;
-        const config = target ? await io.bindVault(target, current, { candidate: true }).getConfig(options) : await io.getStatus(options);
+        const config = await readAddress(target, current, options);
         if (!current() || target && (config.vaultId !== target.id || !config.capabilities?.canRead)) return null;
         const previous = selection;
         if (!options?.departureSettled && previous?.target && previous.target.id !== target?.id && await resolve("switching vaults") !== "proceed") return null;
@@ -217,7 +239,7 @@ export function createVaultState({ prefix = readPathPrefix(),
 
   return Object.freeze({
     snapshot: () => Object.freeze({ ...visibleRegistry(), selected: currentScope()?.target ? selected.value : null }),
-    currentScope, retainedTarget: () => selection?.target ?? null, latestTarget, locate, canonical, refresh, prepare, admitAddress,
+    currentScope, retainedTarget: () => selection?.target ?? null, latestTarget, locate, canonical, refresh, prepare, checkError, admitAddress,
     transportScope() {
       const retained = selection;
       if (disposed || !retained?.target) return null;

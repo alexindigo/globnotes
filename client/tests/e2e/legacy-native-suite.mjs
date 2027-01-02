@@ -169,6 +169,7 @@ export const CASE_DURATION_MS = {
   "account-reload-native": 15000,
   // Measured on Ark with the Chromium sidecar.
   "unsaved-outage-native": 37317,
+  "unsaved-outage-native---variant-leaving": 30000,
   "unsaved-outage-native---variant-typing": 33590,
   "unsaved-outage-native---variant-drafts": 32578,
   "unsaved-outage-native---variant-session": 35000,

@@ -34,6 +34,7 @@
         :writable="permissionsWritable"
         :can-create-vault="app.state.canCreateVault"
         :vault-scope="app.state.settingsVaultScope"
+        :vault-opens="app.vaultOpens"
         @create-vault="app.openVaultCreation"
         @select-vault="app.switchVaultForSettings"
         @logout="app.logoutFromSettings"

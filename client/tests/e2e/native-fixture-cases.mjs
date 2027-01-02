@@ -22,7 +22,7 @@ export const BACKUP_CASES = [
 // One server each: every leaf installs its own plugins and ends below the case bound.
 export const PLUGIN_SOURCES_CASES = ["turn-on", "two-admins", "lost-reply", "auto-update", "last-check", "layout", "install", "update", "meanwhile", "during-download", "repair", "browse-layout"].map(label => ({ label }));
 // What is open stays open without an answer; one server and browser per scenario.
-export const UNSAVED_OUTAGE_CASES = ["pages", "typing", "drafts", "session"].map(label => ({ label }));
+export const UNSAVED_OUTAGE_CASES = ["pages", "leaving", "typing", "drafts", "session"].map(label => ({ label }));
 // A list whose reply was lost: it comes back, and what it says until then.
 export const LIST_RETRY_CASES = ["index", "sidebar", "pages", "texts"].map(label => ({ label }));
 export const MATRIX_CASES = {

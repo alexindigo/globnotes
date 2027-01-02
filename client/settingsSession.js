@@ -43,7 +43,7 @@ const defaultRegistry = {
 export function createSettingsSession({
   config, applyBrand, writable, isVisible, setVisible, focus,
   canCreateVault = () => false, onCreateVault = () => {},
-  showVaultScope = () => false, onSelectVault = () => {},
+  showVaultScope = () => false, onSelectVault = () => {}, vaultOpens = async () => true,
   permissionController,
   catalog = pluginCatalog, pages = settingsPages, registry = defaultRegistry,
   refreshCatalog: refreshRuntimeCatalog = refreshPluginRuntimeCatalog,
@@ -429,6 +429,7 @@ export function createSettingsSession({
     const targetPage = isPluginSettingsPage(currentPage.value) ? "core:plugins" : currentPageId.value;
     selectingVault = true;
     try {
+      if (!await vaultOpens(vault)) return false;
       return await closeSettings("switching vaults", { current, then: () => onSelectVault(vault, targetPage) });
     } finally { selectingVault = false; }
   }

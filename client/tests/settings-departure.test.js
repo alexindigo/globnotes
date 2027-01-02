@@ -410,6 +410,22 @@ describe("every row of the silent refusals", () => {
   });
 });
 
+it("another vault that can't open now leaves Settings and its edits alone, and nothing is asked", async () => {
+  const answer = vi.fn(async () => false), f = await settings({ vaultOpens: answer });
+  f.config.vaultId = "alpha"; await f.session.selectPage(probe.id); f.session.pageState.edit(probe.id, "message", "typed");
+  expect([await f.session.requestSelectVault({ id: "beta" }), f.visible.value, f.session.state.departureVisible, f.shown(), f.onSelectVault.mock.calls, answer.mock.calls])
+    .toEqual([false, true, false, null, [], [[{ id: "beta" }]]]);
+  answer.mockResolvedValue(true);
+  expect(await decide(f, f.session.requestSelectVault({ id: "beta" }), "discard")).toBe(true);
+  expect([f.visible.value, f.onSelectVault.mock.calls]).toEqual([false, [[{ id: "beta" }, "core:plugins"]]]);
+});
+it("a vault chosen before Settings was closed is not opened when its check ends", async () => {
+  const held = Promise.withResolvers(), f = await settings({ vaultOpens: () => held.promise });
+  f.config.vaultId = "alpha"; const choosing = f.session.requestSelectVault({ id: "beta" });
+  f.visible.value = false; held.resolve(true);
+  expect([await choosing, f.onSelectVault.mock.calls]).toEqual([false, []]);
+});
+
 it("a page starts loading in the turn that shows it, before it can render", async () => {
   const activate = vi.fn(), started = [];
   const f = await settings({ createDrivers: () => ({ state: {}, activate, open() {}, resolveDeparture: async () => PROCEED, dispose() {} }) });

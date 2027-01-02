@@ -140,8 +140,17 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
     vaultCreationVisible.value = true;
     return true;
   }
+  const vaultHome = vault => notePath("", { ...vault, layout: vaults.snapshot().layout });
   function switchVault(vault) {
-    return navigate(notePath("", { ...vault, layout: vaults.snapshot().layout }));
+    return navigate(vaultHome(vault));
+  }
+  /** Settings asks this before it asks about its own edits: nobody decides
+   * about them for a vault that can't open now. Without edits it is the
+   * route's own question. */
+  async function vaultOpens(vault) {
+    const error = hasUnsavedWork() && await vaults.checkError(`${prefix}${vaultHome(vault)}`);
+    if (error) pageCheckFailed();
+    return !error;
   }
   async function switchVaultForSettings(vault, pageId) {
     const credential = session.captureCredential();
@@ -251,7 +260,7 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
     state: readonly(reactive({ configReady: computed(() => session.state.ready), hasLiveConfig, signInVisible,
        canCreateVault, vaultCreationVisible, vaultCreation: vaultCreationController, noteShell, visibleVaults, vaultPicker, vaultSwitcher, settingsVaultScope,
       showVaultLanding: computed(() => showVaultLanding(currentRoute(), noteShell.value, pickerPrincipal.value)) })),
-    openVaultCreation, closeVaultCreation, switchVault, switchVaultForSettings, openVaultPicker,
+    openVaultCreation, closeVaultCreation, switchVault, vaultOpens, switchVaultForSettings, openVaultPicker,
     createLogin({ redirect, authenticated, isCurrent }) {
       const recovery = matchReauthentication(authenticated, isCurrent);
       async function canReadLanding(path) {
