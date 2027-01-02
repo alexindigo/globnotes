@@ -8,10 +8,11 @@ import {
   committedJson,
   committedWithPrivateJson,
 } from "../../auth/http_policy.ts";
-import { AdmissionRefusal } from "../../auth/admission_refusal.ts";
-import { processClock } from "../../observed_time.ts";
-import { PluginContractError } from "../../plugins/contracts.ts";
-import { OperationError, toOperationResponse } from "../../plugins/errors.ts";
+import {
+  codedReply,
+  controlFailure,
+  readControlJson,
+} from "../../control_json.ts";
 import { state } from "../../state.ts";
 import { routeAuth, routeServices } from "../../vaults/route_adapters.ts";
 import { preparedRoutes, requireVaultRequest } from "../../vaults/routes.ts";
@@ -41,7 +42,7 @@ export async function driverControl(
       ? requireVaultRequest(context)
       : null;
     if (!owner) throw new HttpError(503, "Sync is unavailable");
-    const body = await readBody(request._raw);
+    const body = await readControlJson(request._raw, "Sync controls");
     const outcome = await effect(owner, body, () => {
       guard();
       if (bound) bound.assertBound();
@@ -55,69 +56,15 @@ export async function driverControl(
       }, init)
       : committedJson(outcome, init);
   } catch (error) {
-    if (error instanceof AdmissionRefusal) {
-      const response = error.response();
-      response.headers.set("cache-control", "no-store");
-      return response;
-    }
-    if (error instanceof OperationError) {
-      const response = toOperationResponse(error);
-      response.headers.set("cache-control", "no-store");
-      return response;
-    }
-    if (
-      error instanceof PeerRevisionConflict ||
-      error instanceof PluginContractError
-    ) {
-      return Response.json({ code: error.code, detail: error.message }, {
-        status: error.status,
-        headers: { "cache-control": "no-store" },
+    if (error instanceof PeerRevisionConflict) {
+      return codedReply(error.status, {
+        code: error.code,
+        detail: error.message,
       });
     }
     if (error instanceof TypeError || error instanceof SyntaxError) {
-      throw new HttpError(400, "Invalid sync controls", {
-        "Cache-Control": "no-store",
-      });
+      return controlFailure(new HttpError(400, "Invalid sync controls"));
     }
-    if (error instanceof HttpError) {
-      error.headers = { ...error.headers, "Cache-Control": "no-store" };
-    }
-    throw error;
-  }
-}
-async function readBody(request: Request): Promise<unknown> {
-  const reader = request.body?.getReader();
-  if (!reader) throw new HttpError(400, "Sync controls require JSON");
-  const expired = Promise.withResolvers<never>();
-  const cancel = processClock.deadline(30_000, () => {
-    expired.reject(new HttpError(408, "Sync controls timed out"));
-    reader.cancel().catch(() => undefined);
-  });
-  try {
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    for (;;) {
-      const { done, value } = await Promise.race([
-        reader.read(),
-        expired.promise,
-      ]);
-      if (done) break;
-      size += value.length;
-      if (size > 1024 * 1024) {
-        reader.cancel().catch(() => undefined);
-        throw new HttpError(413, "Sync controls exceed 1 MiB");
-      }
-      chunks.push(value);
-    }
-    const bytes = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.length;
-    }
-    return JSON.parse(new TextDecoder().decode(bytes));
-  } finally {
-    cancel();
-    reader.releaseLock();
+    return controlFailure(error);
   }
 }
