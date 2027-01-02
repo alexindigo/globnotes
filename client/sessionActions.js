@@ -32,7 +32,7 @@ export function registerSessionParticipant(id, callbacks) {
 /** Resolve one participant: "save" | "discard" | "cancel" — the
  * participant's own UI decides (its confirmation modal); cancel aborts
  * the whole handoff and preserves credentials and work. */
-async function collectAndResolve(action, admitted) {
+async function collectAndResolve(action, admitted, departing) {
   const decisions = [];
   const current = (id, entry) => entry.active && participants.get(id) === entry;
   for (const [id, entry] of admitted) {
@@ -61,7 +61,7 @@ async function collectAndResolve(action, admitted) {
   }
   for (const { id, entry, decision } of decisions) {
     if (!current(id, entry)) return "cancel";
-    if (decision === "discard" && await entry.callbacks.discard?.() === false) return "cancel";
+    if (decision === "discard" && await entry.callbacks.discard?.({ departing }) === false) return "cancel";
   }
   for (const [id, entry] of admitted) {
     if (!current(id, entry)) return "cancel";
@@ -72,7 +72,9 @@ async function collectAndResolve(action, admitted) {
     discarded: decisions.some(({ decision }) => decision === "discard") });
 }
 
-function resolveHandoff(action, onlyNote = false) {
+/** `departing`: another page opens next. It can still be refused, so a
+ * discard drops the work but leaves what is open to that page's arrival. */
+function resolveHandoff(action, { onlyNote = false, departing = false } = {}) {
   const previous = handoff;
   if (previous && (onlyNote || !previous.onlyNote)) return previous;
   const entry = { onlyNote };
@@ -80,7 +82,7 @@ function resolveHandoff(action, onlyNote = false) {
   // only after the current note-only decisions and effects have finished.
   function collect() {
     const admitted = [...participants.entries()].filter(([id]) => !onlyNote || id === "note");
-    return Promise.resolve().then(() => collectAndResolve(action, admitted));
+    return Promise.resolve().then(() => collectAndResolve(action, admitted, departing));
   }
   const work = previous ? previous.settled.then(collect) : collect();
   const settled = work
@@ -102,7 +104,7 @@ export async function settleRouteDeparture(crossVault) {
   // Never borrow the result of a different departure (logout, settings,
   // or a superseded pop). The originating attempt keeps custody of its work.
   if (handoff) return false;
-  return await resolveHandoff(crossVault ? "switching vaults" : "leaving this note", !crossVault).decision === "proceed";
+  return await resolveHandoff(crossVault ? "switching vaults" : "leaving this note", { onlyNote: !crossVault, departing: true }).decision === "proceed";
 }
 
 /** True when any participant reports unsaved work. */

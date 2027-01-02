@@ -154,6 +154,11 @@ Permissions keeps normal-parent flows together and retains dirty-note plus
 guard-interruption as one FIFO proof. The isolated-import leaf verifies its
 actual import consumers even though it has no numbered outcome marker.
 
+`unsaved-outage-native` covers what stays open while the server gives no answer:
+it stops a real server, or loses single replies of a healthy one. Each scenario
+has its own server and browser, so one failure hides no other; `result.json`
+lists them all.
+
 The generic production aggregate executes the same Settings, prefix and
 Access leaves. Its 300000ms child and 900000ms overall bounds are unchanged.
 Each leaf retains distinct logs and diagnostics before the aggregate combines

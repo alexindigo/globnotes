@@ -478,7 +478,11 @@ export function createNoteController({
     },
     retainForAuthentication: contentChangedHandler,
     save: saveForNavigation,
-    discard: () => { if (!discardOwnedWork()) return false; exitEditState(); return true; },
+    discard({ departing = false } = {}) {
+      if (!discardOwnedWork()) return false;
+      if (!departing) exitEditState();
+      return true;
+    },
   });
   async function commitNavTarget(to, pop) {
     // A discarded new note still has no acknowledged baseline. Admit this

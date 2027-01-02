@@ -16,7 +16,7 @@ export const SELECTION = [
   ["identity-session-native"], ["identity-account-native"], ["identity-access-native"],
   ["vault-creation-native"], ["multi-vault-native"], ["vault-picker-native"], ["note-recovery-native"],
   ["line-wrap"], ["ctrl-f-search"], ["rich-headings-native"], ["rich-toolbar-native"], ["rich-commands-native"], ["note-content-native"], ["anchor-history"], ["setup-wizard"], ["setup-totp-desktop"], ["layered-config-native"],
-  ["autosave-timer"], ["hub-safe-saves-native"], ["hub-writers-gate-native"], ["html-safety"], ["background-connections-native"], ["reauthentication-native"], ["account-reload-native"],
+  ["autosave-timer"], ["hub-safe-saves-native"], ["hub-writers-gate-native"], ["html-safety"], ["background-connections-native"], ["reauthentication-native"], ["account-reload-native"], ...nativeMatrixSelection("unsaved-outage-native"),
   ["conflict-inbox-native"], ["conflict-inbox-native", "narrow-status"], ["conflict-resolution-native"], ["conflict-review-native"],
   ["sync-settings-native"], ["sync-driver-native"], ["sync-status-native"], ...prefixAuthSelection(),
   ...["s3", "webdav"].flatMap(backend => ["none", "openssl-base64", "rclone-base64"].map(codec => ["remotely-save-native", backend, codec])),
@@ -165,6 +165,8 @@ export const CASE_DURATION_MS = {
   "background-connections-native": 18381,
   "reauthentication-native": 21334,
   "account-reload-native": 15000,
+  // Measured on Ark with the Chromium sidecar.
+  "unsaved-outage-native": 37317,
   "conflict-inbox-native": 25671,
   "conflict-inbox-native-narrow-status": 31802,
   "conflict-resolution-native": 30002,

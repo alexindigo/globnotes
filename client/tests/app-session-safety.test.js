@@ -17,21 +17,23 @@ import ConfirmModal from "../components/ConfirmModal.vue";
 import SettingsModal from "../components/SettingsModal.vue";
 import { IDENTITY_APPLICATION } from "../identityApplication.js";
 import { reauthenticationRequest } from "../reauthentication.js";
+import { setDocTitleBase } from "../title.js";
 import { accountProjection, fixtureRegistry, identityFixtureIO, instanceProjection, scopedDraftKey } from "./helpers/account-projection.js";
 import { boundedMilestone as bounded } from "./helpers/bounded-milestone.js";
 
-const state = vi.hoisted(() => ({ router: null, http: null, session: null, vaults: null, registry: null }));
-vi.mock("../router.js", () => ({ bindIdentityRouteSession(session, vaults) {
+const state = vi.hoisted(() => ({ router: null, http: null, session: null, vaults: null, checkFailed: null, registry: null, toasts: [] }));
+vi.mock("../router.js", () => ({ bindIdentityRouteSession(session, vaults, checkFailed) {
   state.session = session;
   state.vaults = vaults;
-  return () => { state.session = state.vaults = null; };
+  state.checkFailed = checkFailed;
+  return () => { state.session = state.vaults = state.checkFailed = null; };
 }, default: {
   get currentRoute() { return state.router.currentRoute; },
   get options() { return state.router.options; },
   push(...args) { return state.router.push(...args); },
   replace(...args) { return state.router.replace(...args); },
 } }));
-vi.mock("primevue/usetoast", () => ({ useToast: () => ({ add: vi.fn() }) }));
+vi.mock("primevue/usetoast", () => ({ useToast: () => ({ add: value => state.toasts.push(value) }) }));
 vi.mock("axios", async importOriginal => {
   const { default: axios } = await importOriginal();
   return { default: { ...axios, create: options => axios.create({ ...options,
@@ -69,6 +71,7 @@ vi.mock("../themes.js", async () => {
   const { ref } = await import("vue");
   return { currentTheme: ref("system"), THEMES: [], themePreviews:()=>[{id:'system',label:'System',nowShowing:'Globnotes Light',pair:[]}], initTheme: vi.fn(), setTheme: vi.fn(), currentThemeLabel: ref("System"), resolvedTheme: ref({}) };
 });
+vi.mock("../title.js", async importOriginal => ({ ...await importOriginal(), setDocTitleBase: vi.fn() }));
 vi.mock("../brand.js", async importOriginal => ({ ...await importOriginal(), applyBrandToDocument: vi.fn() }));
 const accountToken = "session-fixture-token";
 const guestView = () => accountProjection({ guest: true, level: "view" });
@@ -109,7 +112,8 @@ async function mountApp({ projection = accountProjection(), path = "/NoteA", web
   ];
   if (webHistory) {
     const { createClientRouter } = await vi.importActual("../router.js");
-    state.router = createClientRouter({ history, routeTable: routes, session: () => state.session, vaults: () => state.vaults });
+    state.router = createClientRouter({ history, routeTable: routes, session: () => state.session, vaults: () => state.vaults,
+      checkFailed: error => state.checkFailed(error) });
   } else state.router = createRouter({ history, routes });
   if (!coldStart) {
     await state.router.push(path);
@@ -128,6 +132,7 @@ afterEach(async () => {
   if (app) (await app.dispose()).throwIfFailed();
   app = null;
   state.http = state.registry = null;
+  state.toasts.length = 0;
   vi.unstubAllGlobals();
 });
 const visibleButton = (text, scope = document) => [...scope.querySelectorAll("button")].find(button => button.textContent.trim() === text && button.style.display !== "none");
@@ -277,6 +282,47 @@ describe("real App/Note session integration", () => {
     }
     expect(updateNote).toHaveBeenCalledTimes(choice === "Save" ? 1 : 0);
     expect(localStorage.getItem("unrelated-preference")).toBe("preserve-me");
+  });
+
+  describe("with a server that gives no answer", () => {
+    const shell = () => document.querySelector("[data-app-shell]");
+    const serverDown = () => getConfig.mockRejectedValue(new Error("Network Error"));
+    const open = () => mountApp({ path: "/NoteA", webHistory: true, coldStart: true });
+
+    it("a page that can't be opened leaves the editor, its text and the address, and says so once", async () => {
+      await open();
+      updateNote.mockImplementation(async (_from, path, content) => ({ path, content }));
+      const content = await editImmediately(), before = window.location.href;
+      visibleButton("Save").click(); await flushPromises();
+      state.toasts.length = 0;
+      serverDown();
+      await state.router.push("/_/search");
+      await flushPromises();
+      expect(document.querySelector(".cm-content")).toBe(content);
+      expect([window.location.href, content.textContent, state.toasts]).toEqual([before, expect.stringContaining("immediate dirty marker"),
+        [{ detail: "That page can't be opened right now. Please try again.", severity: "error", closable: false, life: 5000 }]]);
+    });
+
+    it("logging out shows the full-page message and nothing of the vault", async () => {
+      await open();
+      expect(document.body.textContent).toContain("NoteA");
+      await openSettings("core:account");
+      setDocTitleBase.mockClear();
+      serverDown();
+      visibleButton("Log out").click();
+      await flushPromises();
+      expect([getStoredToken(), shell(), document.body.textContent.trim(), state.toasts]).toEqual([null, null, "Loading Failed", []]);
+      // The browser tab named the open note.
+      expect(setDocTitleBase).toHaveBeenCalled();
+    });
+
+    it("a first load without an answer keeps its full-page message", async () => {
+      await open(); wrapper.unmount(); wrapper = null; await app.dispose();
+      state.registry = { then: (_answer, reject) => reject(new Error("Network Error")) };
+      await expect(open()).rejects.toThrow("Navigation aborted");
+      await flushPromises();
+      expect([shell(), document.body.textContent.trim(), state.toasts]).toEqual([null, "Loading Failed", []]);
+    });
   });
 
   it("blocked Logout Save keeps credentials, editor and Settings mounted", async () => {

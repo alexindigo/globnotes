@@ -76,7 +76,7 @@ export function canonicalVaultRoute(route, target, prefix = "") {
 export function createVaultState({ prefix = readPathPrefix(),
   io = createIdentityApi({ tokens: activeTokenStorage(), prefix }),
   captureCredential = () => activeTokenStorage().capture(),
-  resolve = resolveParticipants, acceptProjection = () => true, refused = () => {},
+  resolve = resolveParticipants, acceptProjection = () => true,
 } = {}) {
   const registry = shallowRef(empty), selected = shallowRef(null);
   let disposed = false, latestRead, latestRoute, selection, principal = null, acceptedRoute;
@@ -134,6 +134,8 @@ export function createVaultState({ prefix = readPathPrefix(),
     return target ? canonicalVaultRoute(acceptedRoute, target, prefix) : null;
   }
 
+  /** Asks the server whether this address may be shown. An error is not an
+   * answer: it is reported as `checkFailed`, and the caller stays where it is. */
   function prepare(href, options) {
     if (disposed) return Promise.resolve(null);
     const entry = latestRoute = { credential: captureCredential() };
@@ -177,8 +179,7 @@ export function createVaultState({ prefix = readPathPrefix(),
         if ((error.response?.status ?? error.status) === 401) {
           return Object.freeze({ authenticationRefused: true, current: ownsRoute });
         }
-        refused(error);
-        return null;
+        return Object.freeze({ checkFailed: true, error, current: ownsRoute });
       }
     });
   }

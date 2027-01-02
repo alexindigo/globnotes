@@ -19,10 +19,13 @@ export const BACKUP_CASES = [
   ...Array.from({ length: 10 }, (_, index) => ({ label: `count-${index + 1}`, kind: "count", count: index + 1 })),
   ...["aliases", "location", "pin", "recovery", "cleanup", "distinct", "retarget", "failure", "settings-lock"].map(kind => ({ label: kind, kind })),
 ];
+// What is open stays open without an answer; one server and browser per scenario.
+export const UNSAVED_OUTAGE_CASES = ["pages"].map(label => ({ label }));
 export const MATRIX_CASES = {
   "plugin-prefix-auth": PREFIX_AUTH_CASES, "plugin-review-repairs": REVIEW_REPAIR_CASES,
   "settings-ui": SETTINGS_UI_CASES, "access-settings": ACCESS_SETTINGS_CASES, "plugin-permissions": PERMISSION_CASES,
   "backup-plugin": BACKUP_CASES,
+  "unsaved-outage-native": UNSAVED_OUTAGE_CASES,
 };
 export const nativeMatrixSelection = driver => matrixSelection(driver, MATRIX_CASES[driver]);
 export const parseFixtureArguments = (driver, args) => parseMatrixArguments(args, MATRIX_CASES[driver]);
