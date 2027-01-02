@@ -1,193 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-// Settings -> Plugins with plugins from a source: turning on and updating to
-// versions that are on the server already. The source is a real git repository
-// that counts its requests; "Two Admins" are two accounts in two browsers.
+// Settings -> Plugins with plugins from sources. Here: turning on and updating
+// to versions that are on the server already. Browse, Check for updates and
+// Install are in plugin-browse-scenarios.mjs.
 import { assert, assertEquals } from "@std/assert";
-import { createUuid } from "../../../shared/uuid.ts";
-import { completePassword, request } from "../../../tests/helpers/account_server_fixture.ts";
-import { bootServer, fixtureSignIn } from "../../../tests/helpers/boot.ts";
-import { repositoryBuild } from "../../../tests/helpers/completed_build.ts";
-import { gitHttpServer } from "../../../tests/helpers/git_http_server.ts";
-import { commitFiles, emptyRepository, repositoriesRoot } from "../../../tests/helpers/git_repositories.ts";
 import { done, pending, waitUntil } from "../../../tests/helpers/wait.ts";
 import { fixtureScope } from "./fixture-ownership.mjs";
 import { captureNativeDiagnostics } from "./harness-helpers.mjs";
-import { applicationServer } from "./http-origin.mjs";
 import { finalizeNativeCase, runWithNativeDiagnostics } from "./native-case-finalization.mjs";
-import { nativeSession } from "./native-cdp-session.mjs";
 import { parseFixtureArguments } from "./native-fixture-cases.mjs";
-import { openNativeSettings, signInNative } from "./settings-access-native.mjs";
-
-const alex = { login: "alex", password: "native-vault-fixture-password" };
-const sam = { login: "sam", password: "native-second-fixture-password" };
-const JOURNAL = "daily-journal", DRAW = "excalidraw", CARDS = "recipe-cards", LONG = "household-recipes", MARK = "globnotes-mark";
-const [METEO, GEO] = ["api.open-meteo.com", "geocoding.open-meteo.com"];
-const [DRAWING, LIBRARIES, FONTS] = ["excalidraw.com", "libraries.excalidraw.com", "fonts.example.org"];
-const top = '[data-modal-top="true"]';
-const row = id => `[data-plugin-inventory-id="${id}"]`;
-const offer = id => `${row(id)} .plugin-row-offer button`;
-const turnOnButton = `${row(JOURNAL)} .plugin-row-toggle-lane button`;
-const toggle = id => `${row(id)} [role="switch"]`;
-const tick = host => `[data-plugin-review-tick="host:${host}"]`;
-const confirm = "[data-plugin-review-confirm]";
-const note = "[data-plugin-review-note]";
-const stepNotice = id => `${row(id)} [data-plugin-step-notice]`;
-const again = "This is how it is now. Please check it again.";
-const later = "If the server was still saving, this changes by itself.";
-const text = selector => `document.querySelector(${JSON.stringify(selector)})?.textContent.trim()`;
-const gone = selector => `!document.querySelector(${JSON.stringify(selector)})`;
-
-// --- The source and the server ---------------------------------------------
-
-const service = "export function activate() {}\n";
-const plugin = (id, manifest, files = {}) => ({ id, version: manifest.version, files: Object.fromEntries(
-  Object.entries({ "manifest.json": JSON.stringify({ id, license: "MIT", runtime: { server: "service.js" }, ...manifest }), "service.js": service, ...files }).map(([name, content]) => [`${id}/${name}`, content])) });
-const journal = plugin(JOURNAL, { name: "Daily journal", version: "1.1.0", hooks: ["on-save"],
-  capabilities: { network: [METEO, GEO], imports: false, read: ["Journal"], write: ["Journal"] } }, { "styles.css": ".daily-journal { color: inherit; }\n" });
-const drawings = (version, network, more = {}, files = {}) => plugin(DRAW, { name: "Excalidraw drawings", version, ...more,
-  capabilities: { network, imports: false, read: ["vault"], write: ["Drawings", ...more.hooks ? ["Images"] : []] } }, { "client.js": "export default () => [];\n", ...files });
-const DRAW_OLD = drawings("1.2.0", [LIBRARIES, FONTS]);
-const DRAW_NEW = drawings("1.3.0", [LIBRARIES, DRAWING], { hooks: ["pre-rename", "pre-delete"] }, { "styles.css": ".excalidraw { color: inherit; }\n" });
-const cards = plugin(CARDS, { name: "Recipe cards", version: "2.0.1", capabilities: { network: false, imports: false, read: ["vault"], write: [] },
-  settings: [{ id: "cards", label: "Cards", renderer: { kind: "declarative-v1", version: 1 }, fields: [{ key: "photos", label: "Show photos", type: "toggle", default: true }] }] });
-// The longest name, with both labels that share its line.
-const long = plugin(LONG, { name: "Household recipe collection", version: "1.0.0", runtime: { server: "service.js", client: "app.js" }, capabilities: { network: false, imports: false, read: ["vault"], write: [] },
-  settings: [{ id: "main", label: "Main", renderer: { kind: "declarative-v1", version: 1 }, fields: [{ key: "photos", label: "Show photos", type: "toggle", default: true }] }] }, { "app.js": service });
-const described = { [LONG]: ["Household recipe collection", "Shows all recipes."], [JOURNAL]: ["Daily journal", "Starts a new note for each day, with the weather."], [DRAW]: ["Excalidraw drawings", "Opens and edits drawings stored beside your notes."], [CARDS]: ["Recipe cards", "Shows recipes as cards."] };
-const repository = plugins => ({ "registry.json": JSON.stringify({ version: 1, plugins: plugins.map(({ id, version }) => ({ id, version, name: described[id][0], author: "globnotes", description: described[id][1] })) }),
-  ...Object.assign({}, ...plugins.map(({ files }) => files)) });
-
-async function boot(scope, sources) {
-  const { value: root } = await scope.acquire(() => Deno.makeTempDir({ prefix: "plugin-sources-native-" }), path => Deno.remove(path, { recursive: true }));
-  const env = { GLOBNOTES__VAULTS_BASEPATH: root, GLOBNOTES__METADATA_PATH: `${root}/state`, GLOBNOTES__ACCOUNTS_FIRST_LOGIN: alex.login, GLOBNOTES__ACCOUNTS_FIRST_PASSWORD: alex.password, ...sources };
-  for (const name of ["family", "work"]) {
-    await Deno.mkdir(`${root}/${name}`);
-    await Deno.writeTextFile(`${root}/${name}/Garden plan.md`, "Tomatoes along the south wall, beans behind them.\n");
-    env[`GLOBNOTES_${name.toUpperCase()}_PATH`] = `${root}/${name}`;
-    env[`GLOBNOTES_${name.toUpperCase()}_ADMIN`] = alex.login;
-  }
-  const build = (await scope.admit(() => repositoryBuild(scope, { required: true }))).value;
-  return (await scope.acquire(() => bootServer(env, { ...applicationServer(), preserveVaultDeclarations: true, build }), server => server.close())).value;
-}
-
-/** The server's API as one account. */
-function api(server, token) {
-  const call = async (route, vault, body, method = body ? "POST" : "GET") => {
-    const reply = await request(server, `${route}?vault=${vault}`, token, method, body);
-    assertEquals(reply.status, 200, JSON.stringify({ route, reply }));
-    return reply.body;
-  };
-  const catalog = vault => call("plugin-host", vault);
-  const find = async (vault, id) => (await catalog(vault)).plugins.find(plugin => plugin.id === id);
-  return { call, catalog, find,
-    /** What the server code may reach now. */
-    async reach(vault, id) { return (await find(vault, id)).permissions.effectiveNetwork.map(({ authority }) => authority); },
-    async setEnabled(vault, id, enabled) {
-      const { policy: { revision, signature } } = await catalog(vault);
-      await call(`plugin-host/${id}/enabled`, vault, { enabled, revision, signature }, "PUT");
-    },
-    async store(vault, source, id) {
-      const { commit } = await call("plugin-sources/browse", vault, { source });
-      const { expected, shown } = await call("plugin-sources/review", vault, { source, commit, id });
-      return await call("plugin-sources/install", vault, { source, commit, id, expected, accepted: null, allow: { network: [], imports: [] }, shown });
-    },
-    async accept(vault, id, fingerprint, ...hosts) {
-      const { policy, shown } = await call("plugin-sources/review", vault, { id, fingerprint });
-      const allow = { network: hosts.map(authority => ({ type: "host", authority })), imports: [] };
-      assertEquals((await call("plugin-sources/accept", vault, { id, fingerprint, ...policy, allow, shown })).accepted, true);
-    },
-  };
-}
-
-/** Everything of the mock: two sources, one plugin that waits, one update, one
- * plugin with settings. The family vault runs the older drawings. */
-async function prepare(scope) {
-  const root = await repositoriesRoot(scope), directories = {};
-  for (const name of ["official", "homelab"]) directories[name] = await emptyRepository(root, `${name}.git`);
-  await commitFiles(directories.official, repository([journal, DRAW_OLD]));
-  await commitFiles(directories.homelab, repository([cards, long]));
-  const git = await gitHttpServer(scope, root);
-  const server = await boot(scope, { GLOBNOTES__PLUGINS_ALLOWEDSOURCES: "official,homelab",
-    ...Object.fromEntries(Object.keys(directories).map(name => [`GLOBNOTES__PLUGINS_SOURCES_${name.toUpperCase()}_URL`, git.url(`${name}.git`)])) });
-  const admin = api(server, await fixtureSignIn(server.baseUrl, alex));
-  await admin.store("family", "official", JOURNAL);
-  const old = await admin.store("family", "official", DRAW);
-  await admin.accept("family", DRAW, old.fingerprint, LIBRARIES, FONTS);
-  await admin.accept("family", CARDS, (await admin.store("family", "homelab", CARDS)).fingerprint);
-  await commitFiles(directories.official, repository([journal, DRAW_NEW]));
-  await admin.store("work", "official", DRAW);
-  return { server, git, admin };
-}
-
-async function secondAdmin({ server, admin }) {
-  const { revision, signature } = await admin.call("access", "family"), temporaryPassword = "temporary-second-fixture-password";
-  await admin.call("accounts", "family", { login: sam.login, temporaryPassword, level: "admin", operationId: createUuid(), revision, signature });
-  await completePassword(server, await fixtureSignIn(server.baseUrl, { ...sam, password: temporaryPassword }), temporaryPassword, sam.password, createUuid());
-}
-
-// --- The page --------------------------------------------------------------
-
-async function browser({ scope, sessions, server }, person) {
-  const { value: session } = await scope.acquire(() => nativeSession({ port: Number(Deno.env.get("CDP_PORT") ?? 9335) }), page => page.close());
-  sessions.push(session);
-  await signInNative(session, server, person);
-  await openVault(session, server, "family");
-  return session;
-}
-async function openVault(session, server, vault) {
-  await session.goto(`${server.baseUrl}/${vault}/Garden%20plan`);
-  await session.poll(`${text(".toast-viewer")}?.includes("Tomatoes")`);
-  await openNativeSettings(session, "core:plugins");
-  await session.poll(`!!document.querySelector(${JSON.stringify(row(MARK))})`);
-}
-async function openReview(session, button, title) {
-  await session.click(button);
-  await reviewShown(session, title);
-}
-const reviewShown = (session, title) => session.poll(`${text(`${top} h2`)} === ${JSON.stringify(title)}`);
-const said = (session, id, expected) => session.poll(`${text(`${stepNotice(id)}`)} === ${JSON.stringify(expected)}`);
-const dialogGone = session => session.poll(gone(confirm));
-/** Groups and lines as the dialog shows them, with the state of each tick. */
-const dialog = session => session.evaluate(`[...document.querySelectorAll('${top} .settings-section')].map(group => [group.querySelector("h3").textContent,
-  ...[...group.querySelectorAll("li")].map(line => [line.firstElementChild.textContent, line.querySelector("input")?.checked ?? null])])`);
-const pageGroups = session => session.evaluate(`[...document.querySelectorAll("[data-plugin-group]")].map(group => [group.querySelector("h3")?.textContent ?? null,
-  [...group.querySelectorAll(".plugin-row-name")].map(name => name.textContent)])`);
-const focused = session => session.evaluate(`(() => { const one = document.activeElement; return [one.closest("[data-plugin-inventory-id]")?.dataset.pluginInventoryId ?? null, one.getAttribute("role") ?? one.textContent.trim(), !!one.closest('${top}')]; })()`);
-const KEYS = { Enter: ["Enter", 13, "\r"], " ": ["Space", 32, " "], Tab: ["Tab", 9], Escape: ["Escape", 27] };
-/** With its text: that is what presses a button or a tick. */
-async function press(session, key) {
-  const [code, windowsVirtualKeyCode, text] = KEYS[key];
-  await session.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key, code, windowsVirtualKeyCode, ...text ? { text } : {} });
-  await session.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode });
-}
-async function tabTo(session, selector) {
-  for (let presses = 0; presses < 20; presses++) {
-    if (await session.evaluate(`document.activeElement === document.querySelector(${JSON.stringify(selector)})`)) return;
-    await press(session, "Tab");
-  }
-  throw Error(`Tab never reached ${selector}`);
-}
-/** Name and description as a screen reader gets them. */
-async function accessible(session, selector) {
-  const { root } = await session.send("DOM.getDocument"), { nodeId } = await session.send("DOM.querySelector", { nodeId: root.nodeId, selector });
-  const { nodes: [node] } = await session.send("Accessibility.getPartialAXTree", { nodeId, fetchRelatives: false });
-  return [node.role.value, node.name.value, node.description?.value ?? ""];
-}
-
-/** Ends requests in the browser: `before` the server got them, or after it
- * answered. */
-async function interrupt(session, path, { before = false } = {}) {
-  const seen = [];
-  let error;
-  const stop = session.page.onEvent(({ method, params }) => {
-    if (method !== "Fetch.requestPaused") return;
-    seen.push(params.request.method);
-    session.send("Fetch.failRequest", { requestId: params.requestId, errorReason: "ConnectionClosed" }).catch(cause => { error ??= cause; });
-  });
-  await session.send("Fetch.enable", { patterns: [].concat(path).map(one => ({ urlPattern: `*/_/api/${one}?vault=*`, requestStage: before ? "Request" : "Response" })) });
-  return { seen, reached: count => waitUntil(() => seen.length >= count ? done() : pending(seen), { label: `${count} interrupted requests` }),
-    async close() { stop(); await session.send("Fetch.disable"); if (error) throw error; } };
-}
+import { browseLayout, duringDownload, install, meanwhile, repair, update } from "./plugin-browse-scenarios.mjs";
+import { CARDS, DRAW, DRAWING, FONTS, GEO, JOURNAL, LIBRARIES, LONG, MARK, METEO, accessible, again, alex, boot, browser, confirm, dialog, dialogGone, fits, focused, gone, interrupt, later, note, offer, openReview, openVault, pageGroups, pictures, placed, plugin, prepare, press, reviewShown, row, said, sam, secondAdmin, settle, stepNotice, tabTo, text, tick, toggle, top, turnOnButton } from "./plugin-sources-fixture.mjs";
+import { openNativeSettings } from "./settings-access-native.mjs";
 
 // --- Turn on, update, switch, and no request to the source -------------------
 
@@ -326,38 +149,6 @@ async function lostReply(f) {
   return session;
 }
 
-// --- Layout and pictures ---------------------------------------------------------
-
-const settle = "document.fonts.ready.then(() => Promise.all(document.getAnimations().map(one => one.finished.catch(() => {})))).then(() => new Promise(next => requestAnimationFrame(() => requestAnimationFrame(next))))";
-/** What does not fit, in the topmost dialog. */
-const fits = `(() => {
-  const dialog = [...document.querySelectorAll("[role=dialog]")].at(-1), pane = dialog.querySelector("[data-settings-content]") ?? dialog, box = one => one.getBoundingClientRect(), edge = box(pane);
-  const cut = [...pane.querySelectorAll("*")].filter(one => box(one).width && !one.closest(".sr-only") && one.scrollWidth > one.clientWidth + 1 && getComputedStyle(one).overflowX !== "visible").map(one => one.textContent.trim());
-  const outside = [...pane.querySelectorAll("button,input,p,span,h2,h3,label")].filter(one => box(one).width && !one.closest(".sr-only") && (box(one).right > edge.right + 1 || box(one).left < edge.left - 1)).map(one => one.textContent.trim());
-  return { hidden: Math.max(0, pane.scrollHeight - pane.clientHeight), sideways: pane.scrollWidth - pane.clientWidth, cut, outside };
-})()`;
-const VIEWS = [["desktop", 1280, 900], ["phone", 360, 800]].flatMap(([device, width, height]) => ["light", "dark"].map(theme => ({ device, width, height, theme })));
-async function pictures(session, name, { artifacts, result }) {
-  for (const { device, width, height, theme } of VIEWS) {
-    const size = tall => session.send("Emulation.setDeviceMetricsOverride", { width, height: tall, deviceScaleFactor: 1, mobile: false });
-    let tall = height;
-    await size(tall);
-    await session.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] });
-    await session.poll(`document.documentElement.style.colorScheme === "${theme}"`); await session.evaluate(settle);
-    let seen = await session.evaluate(fits);
-    // Tall enough to show the whole page or dialog without scrolling.
-    for (let turn = 0; turn < 4 && seen.hidden > 0; turn++) { tall += Math.ceil(seen.hidden / 0.8) + 2; await size(tall); await session.evaluate(settle); seen = await session.evaluate(fits); }
-    assertEquals([name, device, theme, seen], [name, device, theme, { hidden: 0, sideways: 0, cut: [], outside: [] }]);
-    await session.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
-    await session.evaluate(`(() => { const nav = document.querySelector(".settings-nav"), group = nav?.querySelector('[data-settings-nav-id="core:plugins"]')?.closest(".settings-nav-group"); if (group && innerWidth < 640) nav.scrollTop += group.getBoundingClientRect().top - nav.getBoundingClientRect().top - 4; })()`);
-    await session.evaluate(settle);
-    const { data } = await session.send("Page.captureScreenshot", { format: "png" });
-    await Deno.writeFile(`${artifacts}/${name}-${device}-${theme}.png`, Uint8Array.from(atob(data), char => char.charCodeAt(0)), { createNew: true });
-  }
-  result.pictures.push(name);
-  await session.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
-}
-
 async function layout(f) {
   const { scope, admin, result } = f, session = await browser(f, alex);
   await pictures(session, "installed", f);
@@ -390,7 +181,10 @@ async function layout(f) {
 
 // --- The case ---------------------------------------------------------------------
 
-const VARIANTS = { "turn-on": turnOn, "two-admins": twoAdmins, "lost-reply": lostReply, layout };
+const VARIANTS = { "turn-on": [turnOn], "two-admins": [twoAdmins], "lost-reply": [lostReply], layout: [layout],
+  install: [install], update: [update], meanwhile: [meanwhile], "during-download": [duringDownload], repair: [repair, artifacts => ({ restarts: artifacts })],
+  // A folder that the operator placed, for one of the rows.
+  "browse-layout": [browseLayout, () => ({ folders: { "house-rules/manifest.json": JSON.stringify({ id: "house-rules", name: "House rules", version: "1.0.0", license: "MIT" }), "house-rules/client.js": "export default () => [];\n" } })] };
 async function run() {
   const { variant } = parseFixtureArguments("plugin-sources-native", Deno.args);
   const parent = Deno.env.get("GLOBNOTES_E2E_ARTIFACTS") ?? await Deno.makeTempDir({ prefix: "plugin-sources-native-" });
@@ -401,9 +195,9 @@ async function run() {
     let primary;
     try {
       await fixtureScope(async scope => {
-        const sessions = [], fixture = { scope, sessions, artifacts, result, ...await prepare(scope) };
+        const [scenario, options] = VARIANTS[name], sessions = [], fixture = { scope, sessions, artifacts, result, ...await prepare(scope, options?.(artifacts)) };
         await runWithNativeDiagnostics(async () => {
-          const session = await VARIANTS[name](fixture);
+          const session = await scenario(fixture);
           Object.assign(result, await session.evaluate("({ origin: location.origin, secure: isSecureContext })"));
           assert(new URL(result.origin).hostname === "globnotes.test"); assertEquals(result.secure, false);
           assertEquals(sessions.flatMap(({ errors }) => errors), []);

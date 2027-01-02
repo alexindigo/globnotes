@@ -20,7 +20,7 @@ vi.mock("../api.js", () => ({
   getConfig: vi.fn(), postBrand: vi.fn(), getTree: vi.fn(),
   getPluginSettings: vi.fn(), putPluginSettings: vi.fn(),
   putPluginEnabled: vi.fn(), putPluginPolicy: vi.fn(),
-  postPluginReview: vi.fn(), postPluginInstall: vi.fn(), postPluginAccept: vi.fn(),
+  postPluginBrowse: vi.fn(), postPluginReview: vi.fn(), postPluginInstall: vi.fn(), postPluginAccept: vi.fn(),
   getPluginPermissions: vi.fn(), putPluginPermissions: vi.fn(),
   getPluginPermissionRequests: vi.fn(), decidePluginPermissionRequest: vi.fn(),
 }));
@@ -248,6 +248,17 @@ describe("Settings composition and ownership", () => {
     const rows = f.session.state.pluginRowGroups[0].rows; expect([f.session.state.pluginReview, rows.map(row => [row.id, row.offer?.update ?? null, !!row.offer?.text, row.unknown?.text ?? null])]).toEqual([null, [["draw", null, true, null],
       ["journal", null, false, "The connection was lost. It is not known whether your change to Journal was saved."]]]);
     f.catalog.value = { ...list, notAccepted: [], sources: [{ id: "official", usable: false }] }; expect([f.session.state.pluginSources.usable, f.session.state.autoEnableView.help]).toEqual([false, ""]);
+  });
+  it("Browse is a state of Plugins: the menu, another page and closing end it", async () => {
+    const f = fixture(), list = { policy: { revision: 0, signature: "p0" }, storage: "ready", sources: [{ id: "official", usable: true }], notAccepted: [], plugins: [] };
+    f.catalog.value = list; pluginRuntimeRefresh.mockResolvedValue({ status: "accepted", catalog: list }); f.config.version = "3.1.3";
+    api.postPluginBrowse.mockResolvedValue({ source: "official", commit: "c1", plugins: [{ id: "book", name: "Book", version: "1.0.0", author: "T", description: "D", minAppVersion: "9.0.0", offer: { kind: "none", reason: "needs-newer-app" } }] });
+    await f.session.openSettings("core:plugins"); expect([f.session.state.pluginBrowse, f.session.state.pluginSources.canRead, api.postPluginBrowse.mock.calls]).toEqual([null, true, []]);
+    await f.session.sources.openBrowse(); expect(f.session.state.pluginBrowse.sections.map(({ name, rows }) => [name, rows.map(row => row.problem)])).toEqual([["Official", ["Needs globnotes 9.0.0 or later. This server runs 3.1.3."]]]);
+    await f.session.selectPage("core:plugins"); expect(f.session.state.pluginBrowse).toBeNull();
+    await f.session.sources.openBrowse(); await f.session.selectPage("core:appearance"); await f.session.selectPage("core:plugins"); expect(f.session.state.pluginBrowse).toBeNull();
+    await f.session.sources.openBrowse(); await f.session.sources.checkForUpdates(); expect(f.session.state.pluginSources.result).toBe("No updates found.");
+    f.visible.value = false; expect([f.session.state.pluginBrowse, f.session.state.pluginSources.result]).toEqual([null, ""]);
   });
   it('r2 B6 qualifies a disabled blocking plugin rather than claiming active hooks', () => {
     const f=fixture(); f.catalog.value.plugins[0]={id:'a',name:'A',enabled:false,blocking:{active:false,actions:['save']}};

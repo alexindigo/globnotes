@@ -1,17 +1,25 @@
 // Stable owned browser origin across backend restarts; existing launcher unchanged.
 import { bindAddress, httpOrigin } from "./http-origin.mjs";
-export function createSettingsRestartFixture({ initialServer, launch, directory }) {
+/** `holdRequests`: what is asked during a restart waits for the next server,
+ * instead of an answer 503. */
+export function createSettingsRestartFixture({ initialServer, launch, directory, holdRequests = false }) {
   let backend = initialServer;
   let launches = 1;
   let restarting = null;
   let closed = false;
   const shutdown = new AbortController();
   const proxy = Deno.serve({ hostname: bindAddress(), port: 0, onListen() {}, signal: shutdown.signal }, async (request, info) => {
+    const body = ["GET", "HEAD"].includes(request.method) ? undefined : await request.arrayBuffer();
+    const answer = await forward(request, body, info);
+    if (!holdRequests || !restarting || answer.status !== 503) return answer;
+    await answer.body?.cancel(); await restarting;
+    return await forward(request, body, info);
+  });
+  async function forward(request, body, info) {
     const current = backend;
     if (!current) return new Response(JSON.stringify({ detail: "Owned restart in progress" }), { status: 503, headers: { "content-type": "application/json" } });
     const url = new URL(request.url);
     const headers = new Headers(request.headers); headers.delete("host"); headers.delete("content-length");
-    const body = ["GET", "HEAD"].includes(request.method) ? undefined : await request.arrayBuffer();
     const deadline = new AbortController();
     const timer = setTimeout(() => deadline.abort(), 5000);
     // Deno 2.9.6's request.signal also aborts on successful delivery. Observe
@@ -28,7 +36,7 @@ export function createSettingsRestartFixture({ initialServer, launch, directory 
     } catch (error) {
       return new Response(JSON.stringify({ detail: "Owned backend transport unavailable", cause: error.name }), { status: 503, headers: { "content-type": "application/json" } });
     } finally { clearTimeout(timer); }
-  });
+  }
   return {
     baseUrl: httpOrigin(proxy.addr.port),
     get pid() { return backend?.pid; },

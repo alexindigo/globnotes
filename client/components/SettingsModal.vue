@@ -69,6 +69,8 @@
           </SettingsPage>
           <AccountSettings v-else-if="currentPage?.kind === 'account' && session.identityControllers" :controller="session.identityControllers.account" />
           <AccessSettings v-else-if="currentPage?.kind === 'access' && session.identityControllers" :controller="session.identityControllers.access" />
+          <PluginBrowsePage v-else-if="currentPage?.kind === 'plugins' && pluginBrowse" :sections="pluginBrowse.sections" :restart="pluginBrowse.restart" :step-notice="pluginStepNotice" :reviewing="pluginReview?.id"
+            :on-back="backToPlugins" :on-retry="id=>session.sources.retrySource(id)" :on-version-review="target=>session.sources.openReview(target)" :on-version-check="()=>session.sources.check()" />
           <SettingsPage v-else-if="currentPage" :title="currentPage.label" :description="currentPage.description" :status="currentPageStatus">
             <!-- Appearance: the theme list content (values + callbacks;
              the legacy popup wrapper is not rendered here). -->
@@ -78,9 +80,10 @@
              <SyncSettingsPage v-else-if="currentPage.kind === 'sync'" :snapshot="driverSnapshot" :controller="session.drivers" :on-plugins="()=>selectPage('core:plugins')" :on-manage="managePlugin" :on-discard="session.discardDriverDraft" :on-cancel-add="session.cancelDriverAdd" />
             <!-- Plugins: vault-owned inventory + enablement (the old
              localStorage switches are legacy preferences, shown once). -->
-            <PluginInventorySettingsPage v-else-if="currentPage.kind === 'plugins'"
+            <PluginInventorySettingsPage v-else-if="currentPage.kind === 'plugins'" ref="inventoryPage"
               :groups="pluginRowGroups" :sources="pluginSources" :step-notice="pluginStepNotice" :reviewing="pluginReview?.id"
               :on-version-review="target=>session.sources.openReview(target)" :on-version-check="()=>session.sources.check()"
+              :on-sources-check="()=>session.sources.checkForUpdates()" :on-browse="()=>session.sources.openBrowse()"
               :auto-enable="autoEnableView" :on-expansion="toggleExpansion"
               :on-open-page="selectPage" :on-auto-enable="toggleAutoEnable" :on-enabled="togglePluginRow"
               :on-policy-review="session.inventory.review" :on-policy-retry="session.inventory.retry" :on-policy-discard="discardInventoryChoice"
@@ -148,7 +151,7 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, ref, toRefs } from "vue";
+import { nextTick, onBeforeUnmount, ref, toRefs } from "vue";
 import { createSettingsSession } from "../settingsSession.js";
 import Modal from "./Modal.vue";
 import ConfirmModal from "./ConfirmModal.vue";
@@ -158,6 +161,7 @@ import { tabClose, tabFolder } from "../icons.js";
 import Icon from './Icon.vue';
 import Toggle from "./Toggle.vue";
 import PluginInventorySettingsPage from "./PluginInventorySettingsPage.vue";
+import PluginBrowsePage from "./PluginBrowsePage.vue";
 import PluginReviewDialog from "./PluginReviewDialog.vue";
 import SettingsNav from './settings/SettingsNav.vue';
 import SettingsPage from './settings/SettingsPage.vue';
@@ -179,6 +183,7 @@ const emit = defineEmits(["logout", "create-vault", "select-vault"]);
 const globalStore = useGlobalStore();
 const modal = ref(null);
 const settingsNav = ref(null);
+const inventoryPage = ref(null);
 const session = createSettingsSession({
   permissionController: props.permissionController,
   identityControllers: props.identityControllers,
@@ -203,9 +208,11 @@ const { brandingSnapshot, keybindingSnapshot, appearanceSnapshot, driverSnapshot
   riskVisible, riskTitle, riskMessage, riskConfirmText, riskConfirmStyle, pathChoice, pathEntries, pathChoiceError, pathLoading, pathCrumbs,
   departureVisible, departureMessage, departureCanSave, departureConfirmText, departureNotice,
     groupedPages, currentSnapshot, currentPage, currentPageStatus,
-   pluginRowGroups, pluginSources, pluginStepNotice, pluginReview, autoEnableView, pluginPageHeader,
+   pluginRowGroups, pluginSources, pluginStepNotice, pluginReview, pluginBrowse, autoEnableView, pluginPageHeader,
 } = toRefs(session.state);
 
+/** The focus goes back to the button that opened Browse. */
+async function backToPlugins() { session.sources.closeBrowse(); await nextTick(); inventoryPage.value?.focusBrowse(); }
 function captureKey(event) {
   if (settingsNav.value?.dismissVaultMenuOnKey(event)) {
     // Escape stops here; Tab continues through the modal's normal focus trap.
