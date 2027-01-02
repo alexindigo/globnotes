@@ -5,6 +5,7 @@ import { heldOperation } from "../../tests/helpers/owned_operation.ts";
 import { createIdentityNoteController, createNoteController } from "../noteController.js";
 import { createIdentityAppSession } from "../appSession.js";
 import { createVaultChanges } from "../vaultChanges.js";
+import { createConnectionLifetime, HIDDEN_GRACE_MS } from "../connectionLifetime.js";
 import { createNotePreview } from "../notePreview.js";
 import { createIdentityNoteDraftStore } from "../noteDrafts.js";
 import { createNoteSaveOwner } from "../noteSaveOwner.js";
@@ -305,6 +306,127 @@ describe("captured draft recovery", () => {
     f.router.currentRoute.value.fullPath = "/folder/P#source"; route.resolve();
     expect(await entry).toBe(false);
     expect([f.controller.state.editMode, store().load("folder/P", 0)]).toEqual([false, "retained"]);
+  });
+});
+
+describe("a note load whose reply was lost", () => {
+  const lost = { code: "ERR_NETWORK" }, missing = { response: { status: 404 } }, good = { path: "folder/P", content: "# Loaded", version: "v1" };
+  const shown = f => [f.controller.state.loadStatus, f.controller.state.note.content, f.controller.state.isNoteNotFound];
+  const titles = f => f.adapters.publish.mock.calls.filter(([topic]) => topic === TOPICS.NOTE_TITLE_CHANGED).map(([, fact]) => fact.title);
+
+  it("loads on a later try without a toast", async () => {
+    const f = fixture({ read: vi.fn().mockRejectedValueOnce(lost).mockRejectedValueOnce({ response: { status: 503 } }).mockResolvedValue(good) });
+    await f.controller.mount();
+    expect(shown(f)).toEqual(["retrying", undefined, false]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect([shown(f), f.adapters.read.mock.calls.length]).toEqual([["retrying", undefined, false], 2]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect([shown(f), titles(f), f.adapters.failed.mock.calls]).toEqual([["loaded", "# Loaded", false], ["Loaded"], []]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.adapters.read).toHaveBeenCalledTimes(3);
+  });
+
+  it("says it is trying again while a later try is on its way", async () => {
+    const second = deferred(), f = fixture({ read: vi.fn().mockRejectedValueOnce(lost).mockReturnValueOnce(second.promise) });
+    await f.controller.mount(); await vi.advanceTimersByTimeAsync(500);
+    expect([f.adapters.read.mock.calls.length, f.controller.state.loadStatus]).toEqual([2, "retrying"]);
+    second.resolve(good); await flush();
+    expect(f.controller.state.loadStatus).toBe("loaded");
+  });
+
+  it.each([
+    ["#edit", { editMode: true, editorMode: "wysiwyg" }],
+    ["#source:L4-6", { editMode: true, editorMode: "markdown", editorInitialLine: { from: 4, to: 6 } }],
+    ["#view:L5", { editMode: false, viewLine: { from: 5, to: 5 } }],
+  ])("a late success opens %s as the first one does", async (hash, state) => {
+    const f = fixture({ read: vi.fn().mockRejectedValueOnce(lost).mockResolvedValue(good) }); f.location.hash = hash;
+    await f.controller.mount(); expect(f.controller.state.editMode).toBe(false);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.controller.state).toMatchObject({ loadStatus: "loaded", ...state });
+  });
+
+  it("a 404 on a later try is the not found page", async () => {
+    const f = fixture({ read: vi.fn().mockRejectedValueOnce(lost).mockRejectedValue(missing) });
+    await f.controller.mount(); await vi.advanceTimersByTimeAsync(60_000);
+    expect([shown(f), f.adapters.read.mock.calls.length, f.adapters.failed.mock.calls]).toEqual([["loaded", undefined, true], 2, []]);
+  });
+
+  it.each([403, 401])("a %s that ends the series is reported once, and only then", async status => {
+    const refused = { response: { status } };
+    const f = fixture({ read: vi.fn().mockRejectedValueOnce(lost).mockRejectedValueOnce(lost).mockRejectedValue(refused) });
+    await f.controller.mount(); await vi.advanceTimersByTimeAsync(500);
+    expect([f.controller.state.loadStatus, f.adapters.read.mock.calls.length, f.adapters.failed.mock.calls]).toEqual(["retrying", 2, []]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect([f.controller.state.loadStatus, f.adapters.read.mock.calls.length, f.adapters.failed.mock.calls]).toEqual(["failed", 3, [[refused]]]);
+  });
+
+  it("an error of our own is final", async () => {
+    const own = TypeError("ours"), f = fixture({ read: vi.fn().mockRejectedValue(own) });
+    await f.controller.mount(); await vi.advanceTimersByTimeAsync(60_000);
+    expect([f.controller.state.loadStatus, f.adapters.read.mock.calls.length, f.adapters.failed.mock.calls]).toEqual(["failed", 1, [[own]]]);
+  });
+
+  it("a later try resets no draft, save owner or edit state", async () => {
+    const reset = vi.fn();
+    const f = fixture({ read: vi.fn().mockRejectedValueOnce(lost).mockResolvedValue(good),
+      saveOwnerFactory: options => { const owner = createNoteSaveOwner(options); return { ...owner, reset() { reset(); owner.reset(); } }; } });
+    const calls = () => [reset, f.drafts.release, f.drafts.captureRecovery, f.drafts.clear, f.preview.cancel].map(spy => spy.mock.calls.length);
+    await f.controller.mount();
+    const before = calls();
+    expect(before.slice(0, 2)).toEqual([1, 1]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect([f.controller.state.loadStatus, calls()]).toEqual(["loaded", before]);
+  });
+
+  it.each(["waiting", "held"].flatMap(state => ["note", "session", "vault", "dispose"].map(end => [state, end])))("a %s series ends with another %s", async (state, end) => {
+    const held = deferred(), key = ref("alice"), vaultId = ref("one");
+    const read = vi.fn().mockRejectedValueOnce(lost);
+    if (state === "held") read.mockReturnValueOnce(held.promise);
+    read.mockImplementation(async path => ({ path, content: "Replacement" }));
+    const f = fixture({ read, sessionKey: () => `${key.value}:${vaultId.value}`,
+      captureVault: () => { const id = vaultId.value; return { target: { id }, current: () => vaultId.value === id }; } });
+    await f.controller.mount();
+    if (state === "held") await vi.advanceTimersByTimeAsync(500);
+    if (end === "note") { f.context.path = "Latest"; await f.controller.init(); }
+    else if (end === "session") key.value = "bob";
+    else if (end === "vault") vaultId.value = "two";
+    else f.controller.dispose();
+    await flush();
+    const settled = [shown(f), read.mock.calls.length];
+    expect(settled).toEqual(end === "dispose" ? [["retrying", undefined, false], state === "held" ? 2 : 1]
+      : [["loaded", "Replacement", false], state === "held" ? 3 : 2]);
+    held.resolve({ path: "folder/P", content: "Old" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect([shown(f), read.mock.calls.length, f.adapters.failed.mock.calls]).toEqual([...settled, []]);
+  });
+
+  it.each(["deleted", "modified", "reset"])("a %s notice while it waits is settled by the next read", async kind => {
+    const f = fixture({ read: vi.fn().mockRejectedValueOnce(lost).mockResolvedValue(good) });
+    await f.controller.mount();
+    if (kind === "reset") f.handlers.get(TOPICS.VAULT_RESET)({ next: 10 });
+    else f.handlers.get(TOPICS.VAULT_CHANGE)({ path: "folder/P.md", kind, hash: "v0" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect([shown(f), f.adapters.read.mock.calls.length, f.adapters.toast.add.mock.calls]).toEqual([["loaded", "# Loaded", false], 2, []]);
+  });
+
+  it.each(["modified", "reset"])("a %s notice during a later try is read after it", async kind => {
+    const second = deferred(), f = fixture({ read: vi.fn().mockRejectedValueOnce(lost).mockReturnValueOnce(second.promise)
+      .mockResolvedValue({ path: "folder/P", content: "Elsewhere", version: "v2" }) });
+    await f.controller.mount(); await vi.advanceTimersByTimeAsync(500);
+    if (kind === "reset") f.handlers.get(TOPICS.VAULT_RESET)({ next: 10 });
+    else f.handlers.get(TOPICS.VAULT_CHANGE)({ path: "folder/P.md", kind, hash: "v2" });
+    second.resolve(good); await flush();
+    expect([shown(f), f.adapters.read.mock.calls.length]).toEqual([["loaded", "Elsewhere", false], 3]);
+  });
+
+  it("a hidden page sends no tries; shown again, it goes on", async () => {
+    const pageLifetime = createConnectionLifetime();
+    const f = fixture({ pageLifetime, read: vi.fn().mockRejectedValueOnce(lost).mockResolvedValue(good) });
+    pageLifetime.setVisible(false); await vi.advanceTimersByTimeAsync(HIDDEN_GRACE_MS);
+    await f.controller.mount(); await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.adapters.read).toHaveBeenCalledOnce();
+    pageLifetime.setVisible(true); await vi.advanceTimersByTimeAsync(500);
+    expect(shown(f)).toEqual(["loaded", "# Loaded", false]);
   });
 });
 
@@ -1150,7 +1272,7 @@ describe("note workflow ownership", () => {
     expect(f.adapters.publish).toHaveBeenCalledWith(TOPICS.NOTE_TITLE_CHANGED, { title: "P" });
     expect(f.participant().hasUnsavedChanges()).toBe(false);
   });
-  it.each([404, 500])("classifies load status %s at the controller boundary", async status => {
+  it.each([404, 403])("classifies load status %s at the controller boundary", async status => {
     const error = { response: { status } }, f = fixture({ read: vi.fn(async () => { throw error; }) });
     await f.controller.mount();
     expect(f.controller.state.isNoteNotFound).toBe(status === 404);

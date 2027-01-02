@@ -127,6 +127,20 @@ function draftModal() {
   return wrapper.findAllComponents(ConfirmModal).find(modal => modal.props("title") === "Draft Detected");
 }
 
+it("the page says it is trying again, then shows the note without a reload", async () => {
+  const second = deferred();
+  getNote.mockRejectedValueOnce({ code: "ERR_NETWORK" }).mockReturnValueOnce(second.promise);
+  await holder.router.push("/NoteB"); await flushPromises();
+  const text = () => wrapper.findComponent(NoteView).text();
+  expect(text()).toBe("This note can't be loaded right now. Trying again...");
+  await vi.waitFor(() => expect(getNote.mock.calls.map(([path]) => path)).toEqual(["NoteA", "NoteB", "NoteB"]), { timeout: 5000 });
+  expect(text()).toBe("This note can't be loaded right now. Trying again...");
+  second.resolve({ path: "NoteB", content: "Seed\n", version: "v-NoteB" }); await flushPromises();
+  expect(wrapper.find(".toast-viewer").text()).toBe("Seed");
+  expect(text()).not.toContain("Trying again");
+  expect(apiErrorHandler).not.toHaveBeenCalled();
+});
+
 describe("exact-resource recovery through mounted Note and ConfirmModal", () => {
   it.each([["", "Resume Draft"], ["", "Delete Draft"], ["B draft", "Resume Draft"], ["B draft", "Delete Draft"]])(
     "reuses Note A for B's %j draft and %s", async (draft, decision) => {

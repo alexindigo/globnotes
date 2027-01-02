@@ -73,14 +73,24 @@ async function holdRequests(session, path) {
 
 const text = selector => `document.querySelector(${JSON.stringify(selector)})?.innerText.trim()`;
 const render = {
-  route: "/Note",
+  route: "/Note", title: "Note",
   asked: `document.querySelector(".toast-viewer")?.getAttribute("aria-busy") === "true"`,
   waiting: `${text(".toast-viewer .render-error[role=status]")} === "This note can't be shown right now. Trying again..."`,
   shown: `!!${text(".toast-viewer")}?.includes("note canary")`,
 };
+const load = {
+  asked: `!document.querySelector(".toast-viewer, .cm-content")`,
+  waiting: `!!${text(".content-column")}?.includes("This note can't be loaded right now. Trying again...")`,
+};
+// The page itself says what happens; no toast asks the person to try again.
+const TOAST = `document.body.innerText.includes("Unknown Error")`;
 const STEPS = [
   { name: "render", path: "render/Note", ...render },
   { name: "plugin-list", path: "plugin-host", ...render },
+  { name: "note-in-view", path: "notes/View", route: "/View#view:L3", title: "View", ...load,
+    shown: `${text(".toast-viewer .line-highlight")} === "view canary"` },
+  { name: "note-in-source", path: "notes/Source", route: "/Source#source:L3", title: "Source", ...load,
+    shown: `${text(".cm-activeLine")} === "source canary" && location.hash === "#source:L3"` },
 ];
 
 async function exercise({ session, address, launch, stopServer, artifacts, result }) {
@@ -97,12 +107,13 @@ async function exercise({ session, address, launch, stopServer, artifacts, resul
     await stopServer();
     await hold.release();
     await session.poll(step.waiting);
+    assertEquals(await session.evaluate(TOAST), false);
     await shot(`${step.name}-waiting`);
     await launch();
     await session.poll(step.shown);
     await shot(`${step.name}-shown`);
-    const page = await session.evaluate("({ opened: window.__opened, title: document.title, secure: isSecureContext, host: location.hostname, failed: !!document.querySelector('.render-error') })");
-    assertEquals(page, { opened: step.name, title: result.title, secure: false, host: new URL(address.baseUrl).hostname, failed: false });
+    const page = await session.evaluate("({ opened: window.__opened, title: document.title, secure: isSecureContext, host: location.hostname, failed: !!document.querySelector('.render-error'), toast: " + TOAST + " })");
+    assertEquals(page, { opened: step.name, title: `${step.title} - globnotes`, secure: false, host: new URL(address.baseUrl).hostname, failed: false, toast: false });
     result.outcomes.push(`${step.name}: the note came back in the page that lost its reply`);
   }
   assertEquals(session.errors, []);
@@ -110,13 +121,13 @@ async function exercise({ session, address, launch, stopServer, artifacts, resul
 
 const artifacts = Deno.env.get("GLOBNOTES_E2E_ARTIFACTS") ?? await Deno.makeTempDir({ prefix: "read-retry-native-" });
 await Deno.mkdir(artifacts, { recursive: true });
-const result = { title: "Note - globnotes", outcomes: [] };
+const result = { outcomes: [] };
 let primary;
 try {
   await fixtureScope(async scope => {
     const { value: root } = await scope.acquire(() => Deno.makeTempDir({ prefix: "read-retry-native-" }), path => Deno.remove(path, { recursive: true }));
     await Deno.mkdir(`${root}/globnotes`);
-    await Deno.writeTextFile(`${root}/globnotes/Note.md`, "# Note\n\nnote canary\n");
+    for (const name of ["Note", "View", "Source"]) await Deno.writeTextFile(`${root}/globnotes/${name}.md`, `# ${name}\n\n${name.toLowerCase()} canary\n`);
     const { value: build } = await scope.admit(() => repositoryBuild(scope, { required: true }));
     const { value: address } = await scope.acquire(fixedAddress, owned => owned.close());
     let server = null;
