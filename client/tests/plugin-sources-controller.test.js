@@ -29,7 +29,7 @@ const later = "If the server was still saving, this changes by itself.";
 /** `read`: what the next catalog read gives; false if the server is gone, null if the page is hidden. */
 function fixture({ catalog = waiting, ...adapters } = {}) {
   const current = shallowRef(catalog), session = ref("s1"), writable = ref(true), server = { list: null, owner: true };
-  const io = { readReview: vi.fn(async () => review()), install: vi.fn(async () => reply()), accept: vi.fn(async () => reply()), acknowledge: vi.fn(),
+  const io = { browse: vi.fn(async source => ({ source, commit: "c1", plugins: [] })), readReview: vi.fn(async () => review()), install: vi.fn(async () => reply()), accept: vi.fn(async () => reply()), acknowledge: vi.fn(),
     refreshCatalog: vi.fn(async () => {
       if (server.list === false) return { status: "error" };
       if (!current.value && !server.list) return { status: "inactive" };
@@ -38,7 +38,7 @@ function fixture({ catalog = waiting, ...adapters } = {}) {
   const controller = createPluginSourcesController({ ...io, getCatalog: () => current.value, getSession: () => session.value, writable: () => writable.value, captureOwner: () => ({ current: () => server.owner }) });
   open.push(controller);
   const step = () => controller.snapshot().step, notice = () => controller.snapshot().notice;
-  return { controller, io, server, current, session, writable, step, notice, said: () => notice() && [notice().id, notice().tone, notice().text],
+  return { controller, io, server, current, session, writable, step, notice, lists: () => controller.snapshot().lists, said: () => notice() && [notice().id, notice().tone, notice().text],
     async opened(target = turnOn) { await controller.openReview(target); expect(step().name).toBe("review"); return step(); },
     async unknown() { await controller.openReview(turnOn); io.accept.mockRejectedValueOnce(lost()); server.list = false; await controller.confirm(); await flush(); expect(step().name).toBe("unknown"); } };
 }
@@ -162,7 +162,7 @@ describe("a refused write", () => {
   it.each([
     ["stay", fails(424, { code: "unreachable", detail: "x" }), "Official can't be reached right now.", false],
     ["stay, a 4xx without a code", fails(413, "<html>"), "globnotes can't be reached right now.", false],
-    ["end", refused("plugin_version_damaged"), "The copy on this server is damaged.", true],
+    ["end", refused("plugin_version_damaged"), "The copy on this server is damaged. Check for updates to install it again.", true],
     ["end, unknown code", refused("new_rule"), "why.", true],
   ])("%s", async (_name, error, text, ended) => {
     const f = fixture(); await f.opened(); f.io.accept.mockRejectedValueOnce(error); await f.controller.confirm();
@@ -182,9 +182,15 @@ describe("installing", () => {
       [[{ source: "official", commit: "c1", id: "journal", expected: null, accepted: null, allow: none, shown }]]]);
     expect([f.said(), f.io.acknowledge.mock.calls]).toEqual([["journal", "status", "Version 1.1.0 is on this server now."], []]);
   });
-  it("a list that is out of date closes the review", async () => {
+  it("a list that is out of date closes the review, and its source is read again", async () => {
     const f = await ready(fresh, list()); f.io.install.mockRejectedValueOnce(fails(409, { code: "unknown-commit", detail: "x", source: "official" })); await f.controller.confirm();
     expect([f.step().name, f.said()]).toEqual(["idle", ["journal", "alert", "The list from Official was out of date and has been read again."]]);
+    await flush(); expect([f.io.browse.mock.calls.map(([source]) => source), f.lists().official.name]).toEqual([["official"], "listed"]);
+  });
+  it("also while the review opens; if the source fails now, that is said", async () => {
+    const f = fixture({ catalog: list() }); f.io.readReview.mockRejectedValueOnce(fails(409, { code: "unknown-commit", detail: "x", source: "official" })); f.io.browse.mockRejectedValueOnce(fails(424, { code: "unreachable", detail: "x", source: "official" }));
+    await f.controller.openReview(download); await flush();
+    expect([f.step().name, f.said(), f.lists().official.name, f.io.install.mock.calls]).toEqual(["idle", ["journal", "alert", "Official can't be reached right now."], "failed", []]);
   });
   it("stored, but not turned on: reviews the stored version", async () => {
     const f = await ready(update, list([plugin({ version: "1.0.0" })])); f.io.install.mockResolvedValueOnce({ ...stored, accepted: false, code: "plugin_turned_off", detail: "x" }); f.io.readReview.mockResolvedValueOnce(review()); await f.controller.confirm();
@@ -322,5 +328,93 @@ describe("leaving", () => {
   it("nothing changes after disposal", async () => {
     const f = fixture(), wire = Promise.withResolvers(); await f.opened(); f.io.accept.mockReturnValueOnce(wire.promise); void f.controller.confirm(); await flush(); f.controller.dispose(); const step = f.step(); wire.resolve(reply()); await flush();
     expect([f.step(), f.io.acknowledge.mock.calls]).toEqual([step, []]);
+  });
+});
+
+describe("reading sources", () => {
+  const sources = [{ id: "official", usable: true }, { id: "gone", usable: false }, { id: "homelab", usable: true }], now = list([], { sources });
+  const offered = [{ id: "journal", version: "1.2.0", offer: { kind: "download" } }], from = source => ({ source, commit: `c-${source}`, plugins: offered });
+  const ready = adapters => fixture({ catalog: now, browse: vi.fn(async source => from(source)), ...adapters });
+  const asked = f => f.io.browse.mock.calls.map(([source]) => source), names = f => Object.fromEntries(Object.entries(f.lists()).map(([id, { name }]) => [id, name]));
+  it("Browse reads each usable source, and nothing reads before", async () => {
+    const f = ready(); expect([asked(f), f.controller.snapshot().browsing]).toEqual([[], false]);
+    const held = Promise.withResolvers(); f.io.browse.mockReturnValueOnce(held.promise); const reading = f.controller.openBrowse();
+    expect([f.controller.snapshot().browsing, names(f)]).toEqual([true, { official: "reading", homelab: "reading" }]);
+    held.resolve(from("official")); await reading; expect([asked(f), names(f), f.lists().homelab.commit]).toEqual([["official", "homelab"], { official: "listed", homelab: "listed" }, "c-homelab"]);
+  });
+  it("one source fails alone, and Retry reads only that one", async () => {
+    const f = ready(); f.io.browse.mockRejectedValueOnce(fails(422, { code: "refused", detail: "Too large.", source: "official" })); await f.controller.openBrowse();
+    expect(f.lists()).toMatchObject({ official: { name: "failed", text: "Official can't be used: Too large." }, homelab: { name: "listed" } });
+    await f.controller.retrySource("official"); expect([asked(f), names(f).official]).toEqual([["official", "homelab", "official"], "listed"]);
+  });
+  it.each([["no answer", lost()], ["a proxy's page", fails(502, "<html>")], ["a plain 500", fails(500, { detail: "x" })]])("%s never blames the source", async (_name, error) => {
+    const f = ready(); f.io.browse.mockRejectedValueOnce(error); await f.controller.openBrowse(); expect(f.lists().official.text).toBe("globnotes can't be reached right now.");
+  });
+  it("a reply that can't be read is a failure; a sign-in goes to the app", async () => {
+    const f = ready(); f.io.browse.mockResolvedValueOnce("<html>"); await f.controller.openBrowse(); expect(names(f).official).toBe("failed");
+    f.io.browse.mockRejectedValueOnce(fails(401, { detail: "no" })); await f.controller.retrySource("homelab"); expect(names(f).homelab).toBe("listed");
+  });
+  it("a plugin that changed while the list was read has no offer from it; on a hidden page, what the vault had before counts", async () => {
+    const f = ready(), later = { ...now, notAccepted: [{ id: "journal", source: "official", version: "1.1.0", fingerprint: "f1" }] }; f.server.list = later;
+    await f.controller.retrySource("official"); expect(f.lists().official.entries.journal).toBeNull();
+    await f.controller.retrySource("official"); expect(f.lists().official.entries.journal).toContain("1.1.0");
+    const g = ready(), held = Promise.withResolvers(); g.io.browse.mockReturnValueOnce(held.promise); const reading = g.controller.retrySource("official"); g.current.value = null; held.resolve(from("official")); await reading;
+    const before = g.lists().official.entries.journal; expect([before.includes("1.1.0"), typeof before]).toEqual([false, "string"]);
+    g.current.value = later; expect(g.lists().official.entries.journal).toBe(before);
+  });
+  it("a newer read takes the place of one that still runs, whose late answer changes nothing", async () => {
+    const f = ready(), held = Promise.withResolvers(); f.io.browse.mockReturnValueOnce(held.promise); const first = f.controller.retrySource("official"); await f.controller.retrySource("official");
+    held.resolve({ commit: "old", plugins: [] }); await first; expect([f.io.browse.mock.calls[0][1].signal.aborted, f.lists().official.commit]).toEqual([true, "c-official"]);
+  });
+  it.each([
+    ["Back", f => f.controller.closeBrowse()], ["closing Settings", f => f.controller.closed()], ["another page or vault", f => f.controller.resolveDeparture()], ["another session", f => { f.session.value = "s2"; }], ["lost access", f => { f.writable.value = false; }],
+  ])("%s ends the reads; what was listed before stays", async (_name, leave) => {
+    const f = ready(); await f.controller.retrySource("official"); const held = Promise.withResolvers(); f.io.browse.mockReturnValue(held.promise); const reading = f.controller.openBrowse(); await leave(f);
+    expect([f.io.browse.mock.calls.slice(1).map(([, { signal }]) => signal.aborted), names(f)]).toEqual([[true, true], { official: "listed" }]);
+    held.resolve(from("late")); await reading; expect([names(f), f.lists().official.commit]).toEqual([{ official: "listed" }, "c-official"]);
+  });
+  it("Check for updates runs once, and says when it is done", async () => {
+    const f = ready(), checked = () => f.controller.snapshot().checked, checking = f.controller.checkForUpdates(); void f.controller.checkForUpdates(); expect([checked(), asked(f)]).toEqual(["running", ["official", "homelab"]]);
+    await checking; expect([checked(), f.controller.snapshot().browsing]).toEqual(["done", false]);
+    f.io.browse.mockReturnValue(new Promise(() => {})); void f.controller.checkForUpdates(); await f.controller.resolveDeparture(); expect([checked(), names(f)]).toEqual(["none", { official: "listed", homelab: "listed" }]);
+  });
+  it("a check whose source is read again meanwhile ends with that read", async () => {
+    const f = ready(), [first, again] = [Promise.withResolvers(), Promise.withResolvers()], checked = () => f.controller.snapshot().checked;
+    f.io.browse.mockReturnValueOnce(first.promise).mockResolvedValueOnce(from("homelab")).mockReturnValueOnce(again.promise);
+    const checking = f.controller.checkForUpdates(); f.io.readReview.mockRejectedValueOnce(fails(409, { code: "unknown-commit", detail: "x", source: "official" })); await f.controller.openReview(download);
+    first.resolve(from("late")); await flush(); expect([checked(), asked(f)]).toEqual(["running", ["official", "homelab", "official"]]);
+    again.resolve(from("official")); await checking; expect([checked(), f.lists().official.commit]).toEqual(["done", "c-official"]);
+    await f.controller.checkForUpdates(); expect(asked(f).length).toBe(5);
+  });
+  it("also if the newer read ends first; an older check never ends a newer one", async () => {
+    const f = ready(), held = Promise.withResolvers(), checked = () => f.controller.snapshot().checked; f.io.browse.mockReturnValueOnce(held.promise);
+    const checking = f.controller.checkForUpdates(); await f.controller.retrySource("official"); await flush(); expect(checked()).toBe("running");
+    held.resolve(from("late")); await checking; expect([checked(), f.lists().official.commit]).toEqual(["done", "c-official"]);
+    const [old, next] = [Promise.withResolvers(), Promise.withResolvers()]; f.io.browse.mockReturnValueOnce(old.promise); const first = f.controller.checkForUpdates(); await f.controller.resolveDeparture();
+    f.io.browse.mockReturnValueOnce(next.promise); const second = f.controller.checkForUpdates(); old.resolve(from("late")); await first; expect(checked()).toBe("running");
+    next.resolve(from("official")); await second; expect(checked()).toBe("done");
+  });
+  it.each([
+    ["Back", f => f.controller.openBrowse(), { ...download, browsing: "official" }, f => f.controller.closeBrowse()],
+    ["Browse", async () => {}, turnOn, f => f.controller.openBrowse()],
+  ])("%s ends a review that still opens: no dialog on the other page", async (_name, before, target, leave) => {
+    const f = ready(), held = Promise.withResolvers(); await before(f); const answer = await f.io.readReview(target, {}); f.io.readReview.mockReturnValueOnce(held.promise); const opening = f.controller.openReview(target); expect(f.step().name).toBe("opening");
+    await leave(f); held.resolve(answer); await opening; expect([f.step().name, f.io.readReview.mock.calls.at(-1)[1].signal.aborted]).toEqual(["idle", true]);
+  });
+  it("what is said keeps the section it came from", async () => {
+    const f = ready(); f.io.readReview.mockRejectedValueOnce(lost()); await f.controller.openReview({ ...download, browsing: "homelab" }); expect(f.notice().browsing).toBe("homelab");
+    f.io.readReview.mockRejectedValueOnce(fails(409, { code: "unknown-commit", detail: "x", source: "official" })); f.io.browse.mockRejectedValueOnce(lost());
+    await f.controller.openReview({ ...download, browsing: "official" }); await flush(); expect([f.said()[2], f.notice().browsing]).toEqual(["globnotes can't be reached right now.", "official"]);
+  });
+  it("sources can be read while an outcome is unknown, but not without the right to change plugins", async () => {
+    const f = fixture({ catalog: { ...waiting, sources } }); await f.unknown(); await f.controller.openBrowse(); expect([asked(f).length, f.step().name]).toEqual([2, "unknown"]);
+    const g = ready(); g.writable.value = false; await g.controller.openBrowse(); await g.controller.checkForUpdates(); await g.controller.retrySource("official"); expect([asked(g), g.controller.snapshot().browsing]).toEqual([[], false]);
+  });
+  it("what was said ends when Settings closes; an unknown outcome and the lists stay", async () => {
+    const f = ready(); f.io.readReview.mockRejectedValueOnce(lost()); await f.controller.openReview(turnOn); await f.controller.checkForUpdates(); expect(f.notice()).not.toBeNull();
+    f.controller.closed(); expect([f.notice(), f.controller.snapshot().checked, names(f)]).toEqual([null, "none", { official: "listed", homelab: "listed" }]);
+    const g = fixture(); await g.unknown(); g.controller.leaveUnconfirmed(); g.controller.closed(); expect(g.step().name).toBe("unknown");
+    // A text that could still correct itself does not come back either.
+    g.controller.open(); g.server.list = waiting; await g.controller.check(); g.controller.closed(); g.current.value = list([plugin()]); expect(g.notice()).toBeNull();
   });
 });

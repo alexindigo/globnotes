@@ -7,12 +7,15 @@ const unavailable = body => new Response(JSON.stringify(body), { status: 503, he
 /** A proxied request has no time limit. It ends when the browser goes away, the
  * server process it went to ends, or the fixture closes. The case's artifact
  * folder keeps every reply the proxy makes up itself, in order (proxy-replies.jsonl:
- * no query, headers or body), and the output of every server (backend-output-N.log). */
-export function createSettingsRestartFixture({ initialServer, launch, directory }) {
+ * no query, headers or body), and the output of every server (backend-output-N.log).
+ * `holdRequests`: what gets no answer because of a restart is asked again at the
+ * next server, instead of a made-up reply. */
+export function createSettingsRestartFixture({ initialServer, launch, directory, holdRequests = false }) {
   let backend = initialServer;
   let launches = 1;
   let restarting = null;
   let closed = false;
+  let held = 0;
   const shutdown = new AbortController();
   const replies = `${directory}/proxy-replies.jsonl`;
   Deno.writeTextFileSync(replies, "", { createNew: true });
@@ -28,10 +31,20 @@ export function createSettingsRestartFixture({ initialServer, launch, directory 
     }
   }
   const proxy = Deno.serve({ hostname: bindAddress(), port: 0, onListen() {}, signal: shutdown.signal }, async (request, info) => {
-    const current = backend, url = new URL(request.url);
-    if (!current) return makeUpReply(request, url, "no server is running", { detail: "Owned restart in progress" });
+    const url = new URL(request.url), body = ["GET", "HEAD"].includes(request.method) ? undefined : await request.arrayBuffer();
+    let answer = await forward(request, url, body, info);
+    if (holdRequests && restarting && answer.reason) {
+      held++;
+      try { await restarting; } finally { held--; }
+      answer = await forward(request, url, body, info);
+    }
+    return answer.reason ? makeUpReply(request, url, answer.reason, answer.body) : answer.response;
+  });
+  /** The server's `response`, or the `reason` why there is none. */
+  async function forward(request, url, body, info) {
+    const current = backend;
+    if (!current) return { reason: "no server is running", body: { detail: "Owned restart in progress" } };
     const headers = new Headers(request.headers); headers.delete("host"); headers.delete("content-length");
-    const body = ["GET", "HEAD"].includes(request.method) ? undefined : await request.arrayBuffer();
     // Deno reports a browser that leaves before the reply only on request.signal,
     // and one that leaves during the reply's body only on info.completed.
     const browserGone = new AbortController(), leave = () => browserGone.abort();
@@ -41,15 +54,17 @@ export function createSettingsRestartFixture({ initialServer, launch, directory 
       const response = await fetch(`${current.baseUrl}${url.pathname}${url.search}`, {
         method: request.method, headers, body, redirect: "manual", signal: AbortSignal.any([shutdown.signal, browserGone.signal]),
       });
-      return new Response(response.body, { status: response.status, headers: response.headers });
+      return { response: new Response(response.body, { status: response.status, headers: response.headers }) };
     } catch (error) {
       const reason = shutdown.signal.aborted ? "the fixture was closed" : browserGone.signal.aborted ? "the browser went away" : "the server ended the request";
-      return makeUpReply(request, url, reason, { detail: "Owned backend transport unavailable", cause: error.name });
+      return { reason, body: { detail: "Owned backend transport unavailable", cause: error.name } };
     } finally { request.signal.removeEventListener("abort", leave); }
-  });
+  }
   return {
     baseUrl: httpOrigin(proxy.addr.port),
     get pid() { return backend?.pid; },
+    /** How many requests wait for the next server now. */
+    get heldRequests() { return held; },
     async restart() {
       if (closed) throw Error("Owned restart fixture is closed");
       if (restarting) return restarting;

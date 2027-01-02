@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { shallowRef, watch } from "vue";
-import { postPluginAccept, postPluginInstall, postPluginReview } from "./api.js";
+import { postPluginAccept, postPluginBrowse, postPluginInstall, postPluginReview } from "./api.js";
 import { presentOf, reviewRequest, startingTicks } from "./pluginReviewText.js";
-import { alreadyOff, alreadyUses, CHECK_AGAIN, checkedText, failureText, NEWER_DAMAGED, NOT_REACHED, replyText } from "./pluginSourceText.js";
+import { createSourceLists } from "./pluginSourceLists.js";
+import { alreadyOff, alreadyUses, CHECK_AGAIN, checkedText, failureText, NEWER_DAMAGED, NOT_REACHED, outcomeOf, replyText } from "./pluginSourceText.js";
 import { blocked, PROCEED } from "./settingsDeparture.js";
 
 const pluginsPage = Object.freeze({ id: "core:plugins", label: "Plugins" });
@@ -52,13 +53,6 @@ export function nextStep(step, event) {
   return Object.keys({ ...step, ...next }).every(key => Object.is(step[key], next[key])) ? step : Object.freeze(next);
 }
 
-/** What a failed request says. A write is `known` if the server answered before
- * anything was written: with a code, or with a 4xx. */
-function outcomeOf(error) {
-  const status = error?.response?.status, data = error?.response?.data;
-  const code = data && typeof data === "object" && typeof data.code === "string" ? data.code : null;
-  return { code, data, signIn: status === 401 || status === 403, known: code !== null || status >= 400 && status < 500 };
-}
 const isScopes = value => Array.isArray(value?.network) && Array.isArray(value?.imports);
 /** A reply that can't be read is no answer. */
 const isReply = (route, reply) => typeof reply?.accepted === "boolean" && (!reply.accepted || isScopes(reply.allowed)) &&
@@ -72,9 +66,12 @@ const LATE = Object.freeze({ status: "late" });
  * one step at a time. What is installed, used and on is only in the plugin list,
  * which is read again after every write and after a lost connection. */
 export function createPluginSourcesController({ readReview = (version, options) => postPluginReview(version, options),
-  install = request => postPluginInstall(request), accept = request => postPluginAccept(request),
+  browse = (source, options) => postPluginBrowse(source, options), install = request => postPluginInstall(request), accept = request => postPluginAccept(request),
   getCatalog, getSession, writable, captureOwner, acknowledge, refreshCatalog, clock = globalThis, timeout = 5000, replyTimeout = 180_000 }) {
   const step = shallowRef(IDLE), notice = shallowRef(null);
+  // `checked` is "running" or "done" after Check for updates, until Settings closes.
+  const browsing = shallowRef(false), checked = shallowRef("none");
+  let latestCheck = null;
   let reading = null, sending = null, checking = null, disposed = false;
 
   function go(type, details) {
@@ -89,8 +86,8 @@ export function createPluginSourcesController({ readReview = (version, options) 
     if (!go("closed") || !result) return;
     say(target, result, asked);
   }
-  function say({ id, name }, { text, tone, provisional }, asked) {
-    notice.value = Object.freeze({ id, name, text, tone, asked: provisional ? asked : null });
+  function say({ id, name, browsing }, { text, tone, provisional }, asked) {
+    notice.value = Object.freeze({ id, name, browsing, text, tone, asked: provisional ? asked : null });
   }
   /** `promise` or `late`, after at most `ms`. The promise itself goes on. */
   async function within(promise, ms, late) {
@@ -100,6 +97,44 @@ export function createPluginSourcesController({ readReview = (version, options) 
   }
   const refresh = () => within(Promise.resolve().then(() => refreshCatalog()).catch(() => null), timeout, LATE);
   const pluginOf = (id, catalog = getCatalog()) => catalog?.plugins.find(plugin => plugin.id === id);
+
+  const lists = createSourceLists({ browse, getCatalog, getSession, refresh });
+
+  // --- Reading what sources offer ------------------------------------------
+
+  const canRead = () => !disposed && writable() && getSession() != null;
+  const readAll = () => Promise.all((getCatalog()?.sources ?? []).filter(({ usable }) => usable).map(({ id }) => lists.read(id)));
+  /** Between Plugins and Browse: a review must not open on the other page. */
+  function dropOpening() { if (step.value.name === "opening" && !step.value.asked) drop(); }
+  async function openBrowse() {
+    if (!canRead()) return;
+    dropOpening();
+    browsing.value = true; checked.value = "none";
+    await readAll();
+  }
+  async function checkForUpdates() {
+    if (!canRead() || checked.value === "running") return;
+    const own = latestCheck = {};
+    checked.value = "running";
+    await readAll();
+    // Leaving ends it, and only the newest one says that it is done.
+    if (latestCheck === own && checked.value === "running") checked.value = "done";
+  }
+  async function retrySource(source) { if (canRead()) await lists.read(source); }
+  function stopReading() {
+    lists.stop();
+    if (checked.value === "running") checked.value = "none";
+  }
+  function closeBrowse() {
+    if (!browsing.value) return;
+    dropOpening();
+    browsing.value = false; stopReading();
+  }
+  /** The list a review came from is out of date. Its text is already there. */
+  async function readListAgain(source) {
+    const said = notice.value, state = await lists.read(source);
+    if (state?.name === "failed" && said && notice.value === said) say(said, { text: state.text, tone: "alert" });
+  }
 
   // --- Reading a review ----------------------------------------------------
 
@@ -126,7 +161,10 @@ export function createPluginSourcesController({ readReview = (version, options) 
       if (!read.current()) return;
       reading = null;
       const { code, data, signIn } = outcomeOf(error);
-      close(signIn ? null : { text: code ? failureText({ ...data, source: data.source ?? target.source ?? pluginOf(target.id)?.source?.id }).text : NOT_REACHED, tone: "alert" });
+      const source = data?.source ?? target.source ?? pluginOf(target.id)?.source?.id;
+      const { text, then } = code ? failureText({ ...data, source }) : { text: NOT_REACHED };
+      close(signIn ? null : { text, tone: "alert" });
+      if (then === "list") void readListAgain(source);
     }
   }
   /** Turn on, Review update or Install was pressed. `target` has the plugin's ID
@@ -170,6 +208,7 @@ export function createPluginSourcesController({ readReview = (version, options) 
     const { text, then } = code ? failureText({ ...data, source: data.source ?? work.asked.review.source }) : { text: NOT_REACHED, then: "stay" };
     if (then === "again" && go("outdated")) return readAgain(work, text);
     if (then === "list" || !go("refused", { note: { text, tone: "alert" }, ended: then === "end" })) close({ text, tone: "alert" });
+    if (then === "list") void readListAgain(data.source ?? work.asked.review.source);
   }
   /** An answer counts only in the account, vault and session that asked. */
   function answered(work, { reply, error }) {
@@ -224,7 +263,7 @@ export function createPluginSourcesController({ readReview = (version, options) 
   const stopContext = watch([getSession, writable], () => {
     // Another vault's list must not answer.
     go("waiting", { on: false });
-    drop();
+    drop(); closeBrowse(); stopReading();
   }, { flush: "sync" });
 
   // --- The page ------------------------------------------------------------
@@ -236,19 +275,22 @@ export function createPluginSourcesController({ readReview = (version, options) 
     if (step.value.name === "unknown") await within(checking, timeout);
     if (step.value.name === "sending") return blocked("busy", pluginsPage);
     if (step.value.name === "unknown") return step.value.left ? PROCEED : blocked("unconfirmed", pluginsPage);
-    drop();
+    drop(); stopReading();
     return PROCEED;
   }
   /** Cancel, Keep, X or Escape. */
   function cancel() { if (go("cancelled")) cancelReading(); }
   function drop() { if (go("dropped")) cancelReading(); }
   return {
-    snapshot: () => ({ step: step.value, notice: notice.value }),
+    snapshot: () => ({ step: step.value, notice: notice.value, lists: lists.snapshot(), browsing: browsing.value, checked: checked.value }),
+    openBrowse, closeBrowse, checkForUpdates, retrySource,
+    /** Settings closed: what was said there ends. An unknown outcome stays. */
+    closed() { closeBrowse(); stopReading(); checked.value = "none"; notice.value = null; },
     openReview, confirm, cancel, check, resolveDeparture, retains,
     tick: key => go("ticked", { key }),
     hasWork: () => retains() && !step.value.left,
     leaveUnconfirmed: () => go("left"),
     open: () => go("opened"),
-    dispose() { disposed = true; cancelReading(); stopCatalog(); stopContext(); },
+    dispose() { disposed = true; cancelReading(); lists.stop(); stopCatalog(); stopContext(); },
   };
 }

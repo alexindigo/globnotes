@@ -15,6 +15,14 @@ export const NEWER_DAMAGED = "A newer version is already on this server, but its
 export const NEEDS_RESTART = "It could not be confirmed that a plugin was saved. Restart the server to install, update or turn on plugins. Plugins that are on keep running.";
 const MAY_CHANGE = "If the server was still saving, this changes by itself.";
 
+/** What a failed request says. A write is `known` if the server answered before
+ * anything was written: with a code, or with a 4xx. */
+export function outcomeOf(error) {
+  const status = error?.response?.status, data = error?.response?.data;
+  const code = data && typeof data === "object" && typeof data.code === "string" ? data.code : null;
+  return { code, data, signIn: status === 401 || status === 403, known: code !== null || status >= 400 && status < 500 };
+}
+
 /** What follows a failure. `stay`: the same button can be pressed again.
  * `end`: the review can only be closed. `again`: the review is read again.
  * `list`: the review closes, and the source is read again. */
@@ -41,7 +49,7 @@ const FAILURES = {
   "plugin_source_mismatch": fixed("It was installed from another source."),
   "plugin_folder_exists": fixed("A folder on the server replaces it."),
   "plugin_built_in": fixed("It comes with globnotes."),
-  "plugin_version_damaged": fixed("The copy on this server is damaged."),
+  "plugin_version_damaged": fixed("The copy on this server is damaged. Check for updates to install it again."),
   "plugin_version_differs": ({ from }) => ({ text: `${from} changed this version without a new number, so it can't be installed.`, then: "end" }),
   "invalid_plugin_package": ({ detail }) => ({ text: `The plugin's files are not valid: ${detail}`, then: "end" }),
   "invalid_plugin_settings_environment": ({ detail }) => ({ text: `The server configuration has a setting that this version does not accept: ${detail}`, then: "end" }),

@@ -165,10 +165,12 @@ server while Home and the sidebar are loading. Its `texts` leaf checks that
 each text is complete at desktop and phone width in both themes, and saves full
 working captures. It uses the server and page of `unsaved-outage-native`.
 
-`plugin-sources-native` covers plugins from a source in Settings: turning on,
-updating, two Admins, lost replies, automatic updates and the layout. Its source is a real git
-repository on a local server that records every request, so the case can prove
-that a step sent none. The last two leaves save full working captures of each state.
+`plugin-sources-native` covers plugins from a source in Settings: browsing,
+installing, turning on, updating, two Admins, lost replies, a server restart,
+automatic updates and the layout. Its sources are real git repositories on a
+local server that records every request, so the case can prove that a step sent
+none. The `auto-update`, `layout` and `browse-layout` leaves save full working
+captures of each state.
 
 `unsaved-outage-native` covers what stays open while the server gives no answer:
 it stops a real server, or loses single replies of a healthy one. Each scenario
