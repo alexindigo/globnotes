@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 /** Slow and lost Workers in order, on a test clock: real Workers and a real
  * vault, with the start messages of chosen Workers held by the test. */
-import { assert } from "@std/assert";
+import { assertEquals } from "@std/assert";
 import type { HostMessage } from "../../server/plugins/contracts.ts";
 import type { VaultServices } from "../../server/vaults/services.ts";
 import { createUuid } from "../../shared/uuid.ts";
@@ -130,17 +130,34 @@ export function withStartVaults(
     await body(await startVaults(root, scope, names, prepare))
   );
 }
-/** The same instance and vaults over several server starts, one per body. */
+/** One start of a server: what happens to its files and configuration before,
+ * and what the test does with it. */
+export interface ServerStart {
+  before?(root: string): void;
+  env?(root: string): Record<string, string>;
+  /** Vaults that are meant to stay closed. */
+  closed?: string[];
+  run(f: StartVaults): Promise<void>;
+}
+/** The same instance and vaults over several server starts. */
 export function withServerStarts(
   names: string[],
-  bodies: ((f: StartVaults) => Promise<void>)[],
+  starts: (ServerStart | ServerStart["run"])[],
 ): Promise<void> {
   return identityFixture(async (root) => {
-    for (const [index, body] of bodies.entries()) {
+    for (const [index, start] of starts.entries()) {
+      const { before, env, closed, run } = typeof start === "function"
+        ? { run: start } as ServerStart
+        : start;
+      before?.(root);
       await fixtureScope(async (scope) => {
         await scope.admit(async () =>
-          await body(
-            await startVaults(root, scope, names, undefined, index > 0),
+          await run(
+            await startVaults(root, scope, names, undefined, {
+              env: env?.(root),
+              closed,
+              reopen: index > 0,
+            }),
           )
         );
       });
@@ -153,11 +170,16 @@ async function startVaults(
   scope: FixtureScope,
   names: string[],
   prepare: (instancePath: string) => void = () => {},
-  reopen = false,
+  { env = {}, closed = [], reopen = false }: {
+    env?: Record<string, string>;
+    closed?: string[];
+    reopen?: boolean;
+  } = {},
 ) {
   const starts = new PluginStarts(scope);
   const fixture = vaultServicesFixture(root, scope, undefined, {
     GLOBNOTES__PLUGINS_SOURCES_OFFICIAL_URL: "http://git.test/official",
+    ...env,
   }, { scheduler: starts.clock, ...(reopen ? { reopen } : {}) });
   if (!reopen) {
     installPlugin(fixture.instancePath, renderProbe.id, renderProbe.manifest, {
@@ -184,17 +206,20 @@ async function startVaults(
     fixture.registry.register(
       { id, name: names[index], origin: "adopted" },
       createUuid(),
-      index,
+      fixture.registry.snapshot().revision,
     );
   }
   const bundles: VaultServices[] = [];
-  for (const id of ids) {
+  const opened: string[] = [];
+  for (const [index, id] of ids.entries()) {
     const bundle = await fixture.services.open(id);
-    assert(bundle);
+    assertEquals(bundle === null, closed.includes(names[index]));
+    if (!bundle) continue;
+    opened.push(id);
     bundles.push(bundle);
   }
   const activate = () =>
-    Promise.all(ids.map((id) => fixture.services.activate(id)));
+    Promise.all(opened.map((id) => fixture.services.activate(id)));
   const admin = (bundle: VaultServices) =>
     bundle.identity.authority.lease({
       kind: "account",

@@ -1,0 +1,26 @@
+{
+  "accepted": {
+    "shared-probe": {
+      "fingerprint": "92683a7cb3378716e02cce5c148e8bdd200603d92b980c6c7b66940c4a26e524",
+      "guards": [
+        "pre-create"
+      ]
+    }
+  },
+  "disabled": [
+    "globnotes-mark"
+  ],
+  "revision": 3,
+  "enabled": [
+    "globnotes-autolinks",
+    "globnotes-autosave-timer",
+    "globnotes-backup",
+    "globnotes-callout",
+    "globnotes-comments",
+    "globnotes-embeds",
+    "globnotes-mermaid",
+    "globnotes-properties",
+    "globnotes-remotely-save"
+  ],
+  "autoEnable": false
+}

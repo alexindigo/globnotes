@@ -290,7 +290,6 @@ for (const source of ["toml", "environment"] as const) {
     const [index, invalid] of [
       "not-json-SECRET",
       "[]",
-      JSON.stringify({ absent: {} }),
       JSON.stringify({ inactive: { missing: { message: "SECRET" } } }),
       JSON.stringify({ inactive: { preferences: { missing: "SECRET" } } }),
       JSON.stringify({ inactive: { preferences: { limit: 999 } } }),

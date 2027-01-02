@@ -16,6 +16,7 @@ import type { SourceVersionReader } from "../server/plugins/source_versions.ts";
 import { VaultPlugins } from "../server/plugins/vault_plugins.ts";
 import type { VaultServices } from "../server/vaults/services.ts";
 import { driverDeclaration, minimalDriver } from "./helpers/driver_fixture.ts";
+import { directoryNames } from "./helpers/directory_names.ts";
 import { observeDurability } from "./helpers/durability.ts";
 import { fixtureGate } from "./helpers/fixture_coordination.ts";
 import {
@@ -562,13 +563,15 @@ for (const [name, { change, error }] of Object.entries(acceptRefusals)) {
 }
 
 Deno.test("vault plugins: accepting with a stale policy, an unstored or a damaged version changes nothing", () => {
-  let damaged = "";
+  const stored: string[] = [];
   return withServerStarts(["alpha"], [async (f) => {
     const [alpha] = f.bundles;
     await f.activate();
-    ({ fingerprint: damaged } = await f.publish(alpha, probe("1.0.0")));
-    await f.publish(alpha, probe("2.0.0"), "1.0.0");
-    const [{ versions: [{ folder }] }] = f.services.sourceVersions.snapshot();
+    const first = await f.publish(alpha, probe("1.0.0"));
+    await f.accept(alpha, ID, first.fingerprint);
+    const second = await f.publish(alpha, probe("2.0.0"), "1.0.0");
+    stored.push(first.fingerprint, second.fingerprint);
+    const [{ versions: [, { folder }] }] = f.services.sourceVersions.snapshot();
     Deno.writeTextFileSync(
       `${f.instancePath}/.plugin-versions/${folder}/${ID}/app.js`,
       "// damaged",
@@ -576,8 +579,7 @@ Deno.test("vault plugins: accepting with a stale policy, an unstored or a damage
   }, async (f) => {
     const [alpha] = f.bundles;
     await f.activate();
-    const [{ versions }] = f.services.sourceVersions.snapshot();
-    const second = versions.at(-1)!.fingerprint;
+    const [intact, damaged] = stored;
     const { metadata } = alpha.plugins.policy.selection();
     await alpha.plugins.policy.setAutoEnable(true, metadata, () => {});
     const policy = policyFile(alpha);
@@ -588,7 +590,7 @@ Deno.test("vault plugins: accepting with a stale policy, an unstored or a damage
         await refusal(() => f.accept(alpha, ID, "0".repeat(64))),
         await refusal(() => f.accept(alpha, ID, damaged)),
         await refusal(() =>
-          alpha.plugins.accept(ID, second, metadata, () => {})
+          alpha.plugins.accept(ID, intact, metadata, () => {})
         ),
       ],
       [
@@ -683,6 +685,287 @@ Deno.test("vault plugins: ordinary reads do not read an accepted version's files
       Deno.readFileSync = read;
     }
   }));
+
+/** Three versions, of which alpha runs the oldest. */
+async function storeThree(f: StartVaults): Promise<void> {
+  const [alpha] = f.bundles;
+  await f.activate();
+  const { fingerprint } = await f.publish(alpha, probe("1.0.0"));
+  await f.accept(alpha, ID, fingerprint);
+  await f.publish(alpha, probe("2.0.0"), "1.0.0");
+  await f.publish(alpha, probe("3.0.0"), "2.0.0");
+}
+const storedNumbers = ({ services, instancePath }: StartVaults) => {
+  const plugins = services.sourceVersions.snapshot();
+  const folders = plugins.flatMap(({ versions }) =>
+    versions.map(({ folder }) => folder)
+  );
+  assertEquals(
+    directoryNames(`${instancePath}/.plugin-versions`),
+    folders.sort(),
+  );
+  return plugins.flatMap(({ versions }) =>
+    versions.map(({ version }) => version)
+  );
+};
+const keptFor = ({ starts }: StartVaults) =>
+  starts.lines.filter((line) =>
+    line.startsWith("Old plugin versions are kept")
+  );
+const kept = (vault: string) => [
+  `Old plugin versions are kept: the plugin choices of vault '${vault}' cannot be read.`,
+];
+
+Deno.test("vault plugins: a start deletes the versions no vault accepted, except the newest", () =>
+  withServerStarts(["alpha", "beta"], [storeThree, async (f) => {
+    assertEquals([storedNumbers(f), keptFor(f)], [["1.0.0", "3.0.0"], []]);
+    await f.activate();
+    const [alpha] = f.bundles;
+    await running(alpha);
+    assertEquals(
+      (await command(alpha) as { version: string }).version,
+      "1.0.0",
+    );
+  }]));
+
+Deno.test("vault plugins: a start deletes nothing while one vault's choices cannot be read", () => {
+  const policy = (root: string) => `${root}/beta/.globnotes/plugins.json`;
+  return withServerStarts(["alpha", "beta"], [storeThree, {
+    before: (root) => Deno.writeTextFileSync(policy(root), "{corrupt"),
+    closed: ["beta"],
+    run(f) {
+      assertEquals(
+        [storedNumbers(f), keptFor(f)],
+        [["1.0.0", "2.0.0", "3.0.0"], kept("beta")],
+      );
+      assertEquals(Deno.readTextFileSync(policy(f.root)), "{corrupt");
+      return Promise.resolve();
+    },
+  }, {
+    // Its disk is not mounted: no folder, so no policy file either.
+    before(root) {
+      Deno.removeSync(policy(root));
+      Deno.renameSync(`${root}/beta`, `${root}/unmounted`);
+    },
+    closed: ["beta"],
+    run(f) {
+      assertEquals(
+        [storedNumbers(f), keptFor(f)],
+        [["1.0.0", "2.0.0", "3.0.0"], kept("beta")],
+      );
+      return Promise.resolve();
+    },
+  }, {
+    // The disk is back, its metadata folder is not.
+    before(root) {
+      Deno.renameSync(`${root}/unmounted`, `${root}/beta`);
+      Deno.renameSync(`${root}/beta/.globnotes`, `${root}/metadata-of-beta`);
+    },
+    closed: ["beta"],
+    run(f) {
+      assertEquals(
+        [storedNumbers(f), keptFor(f)],
+        [["1.0.0", "2.0.0", "3.0.0"], kept("beta")],
+      );
+      return Promise.resolve();
+    },
+  }, {
+    before: (root) =>
+      Deno.renameSync(`${root}/metadata-of-beta`, `${root}/beta/.globnotes`),
+    run(f) {
+      assertEquals([storedNumbers(f), keptFor(f)], [["1.0.0", "3.0.0"], []]);
+      return Promise.resolve();
+    },
+  }]);
+});
+
+Deno.test("vault plugins: an inactive vault keeps its accepted version, and its missing folder stops the cleanup", () => {
+  const gamma = (root: string) => `${root}/gamma/.globnotes`;
+  return withServerStarts(["alpha"], [{
+    before: (root) => Deno.mkdirSync(gamma(root), { recursive: true }),
+    env: (root) => ({ GLOBNOTES_GAMMA_PATH: `${root}/gamma` }),
+    async run(f) {
+      await storeThree(f);
+      const [{ versions: [, second] }] = f.services.sourceVersions.snapshot();
+      Deno.writeTextFileSync(
+        `${gamma(f.root)}/plugins.json`,
+        JSON.stringify({
+          accepted: { [ID]: { fingerprint: second.fingerprint, guards: [] } },
+        }),
+      );
+      await f.publish(f.bundles[0], probe("4.0.0"), "3.0.0");
+    },
+  }, {
+    before: (root) => Deno.renameSync(`${root}/gamma`, `${root}/away`),
+    run(f) {
+      assertEquals(
+        f.registry.snapshot().vaults.map(({ name, state }) => [name, state]),
+        [["alpha", "active"], ["gamma", "inactive"]],
+      );
+      assertEquals(
+        [storedNumbers(f), keptFor(f)],
+        [["1.0.0", "2.0.0", "3.0.0", "4.0.0"], kept("gamma")],
+      );
+      return Promise.resolve();
+    },
+  }, {
+    before: (root) => Deno.renameSync(`${root}/away`, `${root}/gamma`),
+    run(f) {
+      assertEquals(
+        [storedNumbers(f), keptFor(f)],
+        [["1.0.0", "2.0.0", "4.0.0"], []],
+      );
+      return Promise.resolve();
+    },
+  }]);
+});
+
+/** `plugins-after-v3.1.3.json` is what the released v3.1.3 server left of
+ * `plugins-written.json`. It started on the whole state folder of this test,
+ * turned globnotes-mark off and then the automatic switch. */
+const downgrade = (name: string) =>
+  Deno.readTextFileSync(new URL(`fixtures/downgrade/${name}`, import.meta.url));
+
+Deno.test("vault plugins: an accepted version survives a downgrade to v3.1.3 and back", () =>
+  withServerStarts(["alpha"], [async (f) => {
+    const [alpha] = f.bundles;
+    await f.activate();
+    const old = pluginPackage(ID, "1.0.0", {
+      manifest: { runtime: { server: "service.js" }, hooks: ["pre-create"] },
+      files: {
+        "service.js":
+          "export function activate(ctx) { ctx.hooks.on('pre-create', () => undefined); }",
+      },
+    });
+    const { fingerprint } = await f.publish(alpha, old);
+    await f.accept(alpha, ID, fingerprint);
+    await f.publish(alpha, pluginPackage(ID, "2.0.0"), "1.0.0");
+    // v3.1.3 was given exactly this policy.
+    assertEquals(policyFile(alpha), downgrade("plugins-written.json"));
+  }, {
+    before: (root) =>
+      Deno.writeTextFileSync(
+        `${root}/alpha/.globnotes/plugins.json`,
+        downgrade("plugins-after-v3.1.3.json"),
+      ),
+    async run(f) {
+      const [alpha] = f.bundles;
+      await f.activate();
+      await pluginReady(alpha.plugins.runtime!, ID);
+      const { plugins } = await alpha.plugins.catalog();
+      const on = (id: string) => plugins.find((row) => row.id === id)?.enabled;
+      assertEquals(
+        [(await row(alpha))?.version, on(ID), on("globnotes-mark")],
+        ["1.0.0", true, false],
+      );
+    },
+  }]));
+
+const pins = (values: unknown) => (root: string) => ({
+  GLOBNOTES_ALPHA_PATH: `${root}/alpha`,
+  GLOBNOTES_ALPHA_PLUGINS_SETTINGS: JSON.stringify(values),
+});
+const SECRET = "pinned-secret";
+const aboutPins = ({ starts }: StartVaults) =>
+  starts.lines.filter((line) => line.includes("plugins.settings"));
+
+Deno.test("vault plugins: pins for code the vault does not run are reported once without values, and the vault opens", () =>
+  withServerStarts(["alpha"], [async (f) => {
+    const [alpha] = f.bundles;
+    await f.activate();
+    const { fingerprint } = await f.publish(alpha, probe("1.0.0"));
+    await f.accept(alpha, ID, fingerprint);
+    await running(alpha);
+    const { dir } = alpha.plugins.installed.current(ID)!;
+    Deno.removeSync(dirname(dir), { recursive: true });
+  }, {
+    env: pins({
+      "mistyped-id": { options: { message: SECRET, other: SECRET } },
+      [ID]: { options: { message: SECRET } },
+    }),
+    async run(f) {
+      const [alpha] = f.bundles;
+      await f.activate();
+      await until(
+        () => alpha.plugins.runtime!.status(ID)?.status === "failed",
+        "failed plugin listed",
+      );
+      assertEquals(await guardRefusal(alpha, "any"), [
+        "plugin_guard_failed",
+        "required plugin guard is unavailable",
+      ]);
+      await alpha.plugins.catalog();
+      assertEquals(aboutPins(f), [
+        "Vault 'alpha' has no plugin 'mistyped-id' and ignores its pinned settings: plugins.settings.mistyped-id.options.message, plugins.settings.mistyped-id.options.other",
+        `Vault 'alpha' cannot run the accepted version of plugin '${ID}' and ignores its pinned settings: plugins.settings.${ID}.options.message`,
+      ]);
+      assertEquals(
+        f.starts.lines.filter((line) => line.includes(SECRET)),
+        [],
+      );
+    },
+  }]));
+
+Deno.test("vault plugins: a pin that does not fit an accepted version refuses the accept, or keeps only that vault closed", () =>
+  withServerStarts(["alpha", "beta"], [async (f) => {
+    const [alpha, beta] = f.bundles;
+    await f.activate();
+    const { fingerprint } = await f.publish(alpha, probe("1.0.0"));
+    await f.accept(beta, ID, fingerprint);
+  }, {
+    env: pins({ [ID]: { options: { gone: SECRET } } }),
+    async run(f) {
+      const [alpha, beta] = f.bundles;
+      await f.activate();
+      const [{ versions: [{ fingerprint }] }] = f.services.sourceVersions
+        .snapshot();
+      const { metadata } = alpha.plugins.policy.selection();
+      await alpha.plugins.policy.setAutoEnable(true, metadata, () => {});
+      const policy = policyFile(alpha);
+      const error = await assertRejects(
+        () => f.accept(alpha, ID, fingerprint),
+        PluginContractError,
+        `plugins.settings.${ID}.options.gone does not fit this plugin`,
+      );
+      assertEquals(error.message.includes(SECRET), false);
+      assertEquals(policyFile(alpha), policy);
+      // As if the pin was added after the version was accepted.
+      Deno.copyFileSync(
+        `${beta.config.statePath}/plugins.json`,
+        `${alpha.config.statePath}/plugins.json`,
+      );
+    },
+  }, {
+    env: pins({ [ID]: { options: { gone: SECRET } } }),
+    closed: ["alpha"],
+    async run(f) {
+      const [beta] = f.bundles;
+      assertEquals(f.services.status(f.ids[0]), {
+        state: "unavailable",
+        reason: "open_failed",
+      });
+      assertEquals(
+        aboutPins(f).map((line) => [
+          line.includes(`plugins.settings.${ID}.options.gone`),
+          line.includes(SECRET),
+        ]),
+        [[true, false]],
+      );
+      await f.activate();
+      await running(beta);
+    },
+  }, {
+    env: pins({ [ID]: { options: { message: "pinned" } } }),
+    async run(f) {
+      const [alpha] = f.bundles;
+      await f.activate();
+      await running(alpha);
+      assertEquals(
+        (await command(alpha) as { message: string }).message,
+        "pinned",
+      );
+    },
+  }]));
 
 /** The list alone, over real shared code and chosen stored versions. */
 function withList(

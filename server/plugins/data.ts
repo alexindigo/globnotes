@@ -684,6 +684,15 @@ export function policyEnables(
   return automatic;
 }
 export class PluginPolicyStore {
+  /** What a vault's stored policy accepted, without opening the vault. */
+  static acceptedFingerprints(statePath: string): string[] {
+    const root = canonicalRoot(path.resolve(statePath));
+    const { value } = readJsonSync(ownedPath(root, ["plugins.json"]));
+    return Object.values(validatePolicy(value).accepted ?? {}).map(
+      ({ fingerprint }) => fingerprint,
+    );
+  }
+
   readonly stateRoot: string;
   constructor(
     stateRoot: string,

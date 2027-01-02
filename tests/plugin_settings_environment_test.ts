@@ -278,7 +278,13 @@ Deno.test("backup settings: bounded strict overlays and per-plugin canonical pre
   assertEquals(a.fingerprint("a"), b.fingerprint("a"));
   assert(a.fingerprint("b") !== b.fingerprint("b"));
   assertEquals(a.fingerprint("unrelated"), undefined);
-  assertThrows(() => a.validateInventory(["a"]), PluginContractError);
+  assertEquals(
+    [...a.pinned()],
+    [
+      ["a", ["plugins.settings.a.p.x", "plugins.settings.a.p.y"]],
+      ["b", ["plugins.settings.b"]],
+    ],
+  );
   const plain = effectiveSourceKey("a", "code", 0);
   assert(plain !== effectiveSourceKey("a", "code", 0, a.fingerprint("a")));
 });

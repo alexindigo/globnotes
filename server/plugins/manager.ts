@@ -276,12 +276,25 @@ export class PluginManager {
   validateConfiguration(): void {
     this.validatePins(this.installed.refresh());
   }
+  /** A pin for code this vault does not run is reported and ignored. One that
+   * does not fit the code it runs keeps the vault closed. */
   private validatePins(entries: readonly InstalledPlugin[]): void {
-    this.settingsEnvironment.validateInventory(
-      entries.map((entry) => entry.id),
-    );
-    for (const entry of entries) {
-      this.settingsEnvironment.pages(entry.id, entry.manifest?.settings ?? []);
+    for (const [id, names] of this.settingsEnvironment.pinned()) {
+      const entry = entries.find((entry) => entry.id === id);
+      const reason = !entry
+        ? `has no plugin '${id}'`
+        : entry.origin.kind === "source" && !entry.manifest
+        ? `cannot run the accepted version of plugin '${id}'`
+        : undefined;
+      if (reason) {
+        logger.warning(
+          `Vault '${this.vaultName}' ${reason} and ignores its pinned settings: ${
+            names.join(", ")
+          }`,
+        );
+      } else {
+        this.settingsEnvironment.pages(id, entry!.manifest?.settings ?? []);
+      }
     }
   }
   followCatalog(): void {

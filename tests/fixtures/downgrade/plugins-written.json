@@ -1,0 +1,12 @@
+{
+  "accepted": {
+    "shared-probe": {
+      "fingerprint": "92683a7cb3378716e02cce5c148e8bdd200603d92b980c6c7b66940c4a26e524",
+      "guards": [
+        "pre-create"
+      ]
+    }
+  },
+  "disabled": [],
+  "revision": 1
+}

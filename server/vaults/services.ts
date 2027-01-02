@@ -46,6 +46,7 @@ import {
 import { type PluginReads, servicePluginRpc } from "../plugins/rpc.ts";
 import { openSourceVersions } from "../plugins/source_versions.ts";
 import { Fts5Indexer, type IndexerAdapters } from "../search/fts5.ts";
+import { acceptedVersions } from "./accepted_versions.ts";
 import type { VaultRegistry } from "./registry.ts";
 
 /** Shared single-vault and registry preflight. No work or store writes here. */
@@ -428,6 +429,7 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
     admission: codeAdmission.lease,
     reads: codeReads.lease,
   });
+  removeUnusedVersions();
   runtimeOwners.add(registry);
   const bundles = new Map<string, OwnedVaultServices>();
   const failures = new Map<
@@ -437,6 +439,18 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
   const pending = new Map<string, Promise<VaultServices | null>>();
   const retiring = new Map<string, Promise<void>>();
   let closing: Promise<void> | undefined;
+
+  /** Before any vault opens. */
+  function removeUnusedVersions(): void {
+    const accepted = acceptedVersions(registry.snapshot());
+    if ("fingerprints" in accepted) {
+      sourceVersions.removeUnused(accepted.fingerprints);
+    } else if (sourceVersions.snapshot().length) {
+      logger.warning(
+        `Old plugin versions are kept: the plugin choices of vault '${accepted.unreadable}' cannot be read.`,
+      );
+    }
+  }
 
   function registeredEntry(id: string) {
     return registry.snapshot().active.find(({ record }) => record.id === id);
