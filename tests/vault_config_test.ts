@@ -233,12 +233,20 @@ Deno.test("vault config: plugin deployment leaves retain their existing owner", 
       ConfigWriteError,
     );
     assertThrows(
+      () => store.save({ plugins: { autoupdate: true } }),
+      ConfigWriteError,
+    );
+    assertThrows(
       () => store.save({ plugins: { settings: "{}" } }),
       ConfigWriteError,
     );
     assertEquals(Deno.readTextFileSync(file), before);
     store.save({ brand: { name: "Other" } });
-    assertEquals(store.settings.plugins, { autoenable: false, settings: "{}" });
+    assertEquals(store.settings.plugins, {
+      autoenable: false,
+      autoupdate: false,
+      settings: "{}",
+    });
   }));
 
 Deno.test("vault config: stale application snapshot and external edits retain memory and bytes", () =>

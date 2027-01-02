@@ -43,7 +43,7 @@ the server: a hand edit in the folder is noticed at the next start.
 | 2 | Who owns an ID | The source it was first installed from. Another source is refused, and so is an ID that is built in or has a folder. If an app upgrade makes an installed ID built in, its source can still update it. Only vaults that accepted a version before keep it and its updates; the others get the built-in plugin |
 | 3 | Version | Exactly `x.y.z`, and higher than the newest stored one. The same number is taken only to replace a missing or damaged copy with the same bytes |
 | 4 | Commit | Only the newest commit this server read from the source since it started. Any other one is refused: browse again. A version the source withdrew can't be installed once the server read a newer commit |
-| 5 | Accepting | A vault records the fingerprint and the blocking hooks in `accepted` in its `plugins.json`. It runs that version until it accepts another one |
+| 5 | Accepting | A vault records the fingerprint and the blocking hooks in `accepted` in its `plugins.json`. It runs that version until it accepts another one, by an Admin or by its [automatic updates](#automatic-updates) |
 | 6 | Source no longer usable | A source that is not allowed any more, or has no address, brings nothing new: its stored versions are not offered and can't be accepted. What a vault accepted keeps running and can be turned off and on |
 | 7 | On or off | On unless the vault turned it off. The automatic switch, its pin and `enabled` do not count |
 | 8 | Cleanup | At start, before any vault opens, versions no vault accepted are deleted, except the newest of each plugin. Nothing is deleted while the choices of one registered vault cannot be read; the log names that vault. Without a `plugins.json`, the vault's own `access.json` must be there: an empty folder can be the mount point of a missing disk |
@@ -102,6 +102,40 @@ The Admin plugin list (`GET /_/api/plugin-host`) says where each plugin came fro
 (`origin`, `source`), which stored plugins this vault does not use
 (`notAccepted`), and which `sources` can be used.
 
+#### Automatic updates
+
+"Update plugins automatically" is a setting of each vault, off by default. There
+is no button for it yet: a vault Admin sends `PUT /_/api/plugin-host/policy` with
+`autoUpdate`, `revision` and `signature`, and the operator can
+[pin it](configuration.md#plugin-deployment-pins). It belongs to the vault, and
+stays when the Admin who turned it on leaves.
+
+**What it means:** new code from the source runs in the vault without anyone
+looking at it first. The limits below are all that is checked. The setting
+contacts no source: it takes versions that are already on the server, such as one
+another vault installed.
+
+The vault takes the newest stored version of a source plugin if all of this is
+true, and everything is checked again right before the vault's choice is written:
+
+| # | Limit | Detail |
+|---|---|---|
+| 1 | The plugin is in use | It is on, its code is intact, and no operator folder hides it. Automatic updates never turn on a plugin |
+| 2 | Same source | The source is still allowed and has an address |
+| 3 | Nothing new | The version can do nothing that the present one can't: no new address, file grant, blocking hook, browser code, server code, sync or kept versions. An `on-` hook is new too, unless the plugin reads the whole vault |
+| 4 | It fits | Pinned settings fit it |
+
+Otherwise the vault keeps its version, and the new one waits for a review
+(`source.review`). If the newest version has to wait, no older one is taken
+instead. An update that fails is named in the log once. There is no way back to
+the version before.
+
+Connections stay as they were: an approved address keeps working without a new
+approval, a blocked one stays blocked. The vault looks when it opens, and when a
+version is stored or its plugins, choices or approvals change.
+
+Versions that no vault runs any more stay on disk until the next server start.
+
 ### Pinned settings
 
 A pin for a plugin the vault does not have, or whose accepted version is missing
@@ -113,13 +147,17 @@ log names the setting. The container's launch check looks at the form of
 
 **Downgrade to v3.1.3 or older:** those versions ignore stored source plugins
 and keep `accepted`. Remove pinned settings of source plugins first: there, a pin
-for an unknown plugin stops the whole container.
+for an unknown plugin stops the whole container. Also remove
+`autoupdate` from vault files and its environment variable: those versions don't
+start with a setting they don't know. A choice made in the app stays in
+`plugins.json` and does nothing there.
 
 ### New code needs new consent
 
 Changing the code fingerprint requires each vault's
 Admin to approve network and remote imports again. For a source plugin, the
-review of an update asks for both at once. Old consent is retained as
+review of an update asks for both at once. Only an
+[automatic update](#automatic-updates) keeps them. Old consent is retained as
 history, not delegated to the replacement. Render Workers can natively read
 their plugin code and the fixed host-shared modules only. Use `ctx.readNote`
 and `ctx.readFile` for data: the host checks grants against the current vault

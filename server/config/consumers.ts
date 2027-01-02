@@ -16,11 +16,30 @@ export interface SessionSettings {
   expirySeconds: number;
 }
 
+/** A switch of the vault's plugin policy that the operator stated. */
+export interface PolicyPin {
+  value: boolean;
+  source: "toml" | "environment";
+}
 export interface PluginSettings {
   renderWorkers: number;
   autoEnable: boolean;
-  autoEnablePin?: { value: boolean; source: "toml" | "environment" };
+  autoEnablePin?: PolicyPin;
+  autoUpdate: boolean;
+  autoUpdatePin?: PolicyPin;
   addressed: { raw: string; source: "toml" | "environment" };
+}
+
+/** The shipped value is a baseline below the saved policy, not a pin. */
+function policyPin(
+  { config, provenance }: LoadResult<VaultConfig>,
+  name: "autoenable" | "autoupdate",
+): PolicyPin | undefined {
+  const { layer } = provenance[`plugins.${name}`];
+  return layer === "defaults" ? undefined : {
+    value: config.plugins[name],
+    source: layer === "env" ? "environment" : "toml",
+  };
 }
 
 /** Saved plugin policy remains separate from explicit operator configuration. */
@@ -28,16 +47,14 @@ export function pluginSettings(
   instance: InstanceConfig,
   vault: LoadResult<VaultConfig>,
 ): PluginSettings {
-  const layer = vault.provenance["plugins.autoenable"].layer;
+  const autoEnablePin = policyPin(vault, "autoenable");
+  const autoUpdatePin = policyPin(vault, "autoupdate");
   return freeze({
     renderWorkers: instance.plugins.renderworkers,
     autoEnable: vault.config.plugins.autoenable,
-    ...(layer === "defaults" ? {} : {
-      autoEnablePin: {
-        value: vault.config.plugins.autoenable,
-        source: layer === "env" ? "environment" as const : "toml" as const,
-      },
-    }),
+    ...(autoEnablePin ? { autoEnablePin } : {}),
+    autoUpdate: vault.config.plugins.autoupdate,
+    ...(autoUpdatePin ? { autoUpdatePin } : {}),
     addressed: {
       raw: vault.config.plugins.settings,
       source: vault.provenance["plugins.settings"].layer === "env"

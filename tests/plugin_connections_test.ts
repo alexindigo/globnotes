@@ -7,68 +7,25 @@ import type { AcceptRequest } from "../server/plugins/manager.ts";
 import type { PermissionDeclaration } from "../server/plugins/network_contracts.ts";
 import type { VaultServices } from "../server/vaults/services.ts";
 import { fixtureGate } from "./helpers/fixture_coordination.ts";
-import { pluginPackage } from "./helpers/plugin_package.ts";
-import { pluginReady } from "./helpers/plugin_ready.ts";
+import {
+  approvals,
+  command,
+  connected,
+  hosts,
+  ID,
+  none,
+  ONE,
+  reach,
+  THREE,
+  TWO,
+} from "./helpers/connected_plugin.ts";
 import {
   setEnabled,
   type StartVaults,
   withStartVaults,
 } from "./helpers/plugin_start.ts";
-import { done, pending, waitUntil } from "./helpers/wait.ts";
 import { bounded } from "./helpers/worker_liveness.ts";
 
-const ID = "connected";
-const [ONE, TWO, THREE] = ["one.test", "two.test", "three.test"];
-const HOSTS = [ONE, TWO, THREE];
-
-/** A service that tells which hosts it may reach. */
-const connected = (
-  version: string,
-  network: string[],
-  starting = "",
-) =>
-  pluginPackage(ID, version, {
-    manifest: {
-      runtime: { server: "service.js" },
-      capabilities: { network, imports: false },
-    },
-    files: {
-      "service.js": `export async function activate(ctx) {
-        ctx.commands.register({ id: "reach", label: "Reach", target: "server" },
-          async () => {
-            const states = await Promise.all(${JSON.stringify(HOSTS)}.map(
-              (host) => Deno.permissions.query({ name: "net", host })));
-            return ${JSON.stringify(HOSTS)}
-              .filter((_, at) => states[at].state === "granted");
-          });
-        ctx.commands.register({ id: "ask", label: "Ask", target: "server" },
-          () => ctx.permissions.declare({ network: ["${THREE}"], imports: false }));
-        ${starting}
-      }`,
-    },
-  });
-
-const hosts = (...names: string[]): PermissionDeclaration => ({
-  network: names.map((authority) => ({ type: "host", authority })),
-  imports: [],
-});
-const none = hosts();
-const approvals = (allowNetwork: boolean, ...names: string[]): Approvals => ({
-  allowNetwork,
-  ...hosts(...names),
-});
-
-const command = (bundle: VaultServices, id: string) =>
-  bundle.plugins.runtime!.invokeCommand(ID, id, {});
-/** What the running Worker can reach once it has its approvals. */
-async function reach(bundle: VaultServices) {
-  await waitUntil(async () => {
-    const { reload } = await bundle.pluginNetwork.view(ID);
-    return ["none", "ready"].includes(reload.state) ? done() : pending(reload);
-  }, { label: "approvals in the running Worker" });
-  await pluginReady(bundle.plugins.runtime!, ID);
-  return await command(bundle, "reach");
-}
 const request = (
   bundle: VaultServices,
   allow: PermissionDeclaration,

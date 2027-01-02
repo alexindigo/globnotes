@@ -1118,6 +1118,54 @@ Deno.test("plugin policy: one synchronous observation reports the revision and s
   }
 });
 
+Deno.test("plugin policy: switching automatic updates writes that choice only, and a wrong value keeps the file", async () => {
+  const fixture = await pluginFixture();
+  try {
+    const entries: PolicyEntry[] = [
+      fromSource,
+      { id: "local", origin: { kind: "folder" } },
+    ];
+    const store = new PluginPolicyStore(
+      fixture.statePath,
+      policyAdapters(entries),
+    );
+    const file = `${fixture.statePath}/plugins.json`;
+    const policy = {
+      order: ["local"],
+      disabled: ["gone"],
+      accepted: { shared: { fingerprint: FINGERPRINT, guards: [] } },
+      operator: { preserve: true },
+      revision: 2,
+    };
+    await Deno.writeTextFile(file, JSON.stringify(policy));
+    const before = store.selection().metadata;
+    const on = await store.setAutoUpdate(true, before);
+    assertEquals(on.policy, { ...policy, autoUpdate: true, revision: 3 });
+    // The automatic switch for new plugins keeps it.
+    const { policy: switched } = await store.setAutoEnable(false, on.metadata);
+    assertEquals(switched.autoUpdate, true);
+    const stale = await assertRejects(
+      () => store.setAutoUpdate(false, before),
+      PluginContractError,
+    );
+    assertEquals(stale.code, "plugin_policy_conflict");
+    const wrong = await assertRejects(
+      () => store.setAutoUpdate("yes" as never, store.selection().metadata),
+      PluginContractError,
+    );
+    assertEquals([wrong.status, wrong.code], [422, "invalid_plugin_policy"]);
+    for (const autoUpdate of ["true", 1, null]) {
+      const raw = JSON.stringify({ autoUpdate });
+      await Deno.writeTextFile(file, raw);
+      const error = assertThrows(() => store.selection(), PluginContractError);
+      assertEquals(error.code, "plugin_policy_corrupt");
+      assertEquals(await Deno.readTextFile(file), raw);
+    }
+  } finally {
+    await fixture.dispose();
+  }
+});
+
 Deno.test("plugin policy: accepted versions are validated like their neighbours and the original file is kept", async () => {
   const fixture = await pluginFixture();
   try {
@@ -1131,6 +1179,10 @@ Deno.test("plugin policy: accepted versions are validated like their neighbours 
     };
     await Deno.writeTextFile(file, JSON.stringify({ accepted }));
     assertEquals(store.selection().policy.accepted, accepted);
+    const approvalFrom = { fingerprint: "b".repeat(64), revision: 3 };
+    const updated = { shared: { ...accepted.shared, approvalFrom } };
+    await Deno.writeTextFile(file, JSON.stringify({ accepted: updated }));
+    assertEquals(store.selection().policy.accepted, updated);
     for (
       const invalid of [
         [],
@@ -1138,6 +1190,15 @@ Deno.test("plugin policy: accepted versions are validated like their neighbours 
         { "a/b": accepted.shared },
         { shared: FINGERPRINT },
         { shared: { fingerprint: FINGERPRINT } },
+        ...[
+          null,
+          "b".repeat(64),
+          { fingerprint: "short", revision: 3 },
+          { fingerprint: "b".repeat(64) },
+          { fingerprint: "b".repeat(64), revision: -1 },
+        ].map((approvalFrom) => ({
+          shared: { ...accepted.shared, approvalFrom },
+        })),
         { shared: { fingerprint: "short", guards: [] } },
         { shared: { fingerprint: FINGERPRINT, guards: "pre-save" } },
         { shared: { fingerprint: FINGERPRINT, guards: ["on-save"] } },

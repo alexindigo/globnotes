@@ -15,7 +15,9 @@ import {
   effectiveScopes,
 } from "../server/plugins/network_permissions.ts";
 import {
+  type ApprovalMove,
   type NetworkOwner,
+  type NetworkRecord,
   PluginNetworkStore,
   requestedScopes,
 } from "../server/plugins/network_store.ts";
@@ -185,6 +187,148 @@ async function storeFixture() {
     },
   };
 }
+
+const [OLD, NEW, OTHER] = ["b", "d", "e"].map((one) => one.repeat(64));
+/** An approval file that holds approvals for OLD, at revision 2, and a vault
+ * that runs NEW. `move` is what the vault's policy says about the change. */
+async function movedFixture(
+  move: ApprovalMove | undefined,
+  body: (f: {
+    store: PluginNetworkStore;
+    owner: NetworkOwner;
+    file(): string;
+    setMove(next: ApprovalMove | undefined): void;
+    /** Runs between the decision and the write. */
+    beforeWrite(change: () => void): void;
+  }) => Promise<void>,
+) {
+  const fixture = await pluginFixture();
+  let beforeWrite = () => {};
+  try {
+    const identity = (code: string) => ({
+      key: code,
+      codeFingerprint: code,
+      settingsRevision: 0,
+    });
+    let code = OLD;
+    const owner: NetworkOwner = {
+      id: "moved",
+      source: () => Promise.resolve(identity(code)),
+      staticRequests: () => ({
+        network: canonicalScopes(["example.com"]),
+        imports: [],
+      }),
+      approvalMove: () => move,
+    };
+    const store = new PluginNetworkStore(fixture.statePath, {
+      codeBoundConsent: true,
+      commit(effect) {
+        beforeWrite();
+        return effect();
+      },
+    });
+    const { source } = await store.synchronize(owner);
+    const { record, signature } = await store.read(owner.id);
+    await store.controls(owner, source, {
+      revision: record.revision,
+      signature,
+      requestSourceKey: source.key,
+      requestSourceRevision: source.revision,
+      allowNetwork: true,
+      approvedNetwork: canonicalScopes(["example.com"]),
+      approvedImports: [],
+    });
+    assertEquals((await store.read(owner.id)).record.revision, 2);
+    code = NEW;
+    await body({
+      store,
+      owner,
+      file: () =>
+        Deno.readTextFileSync(`${fixture.statePath}/plugin-network/moved.json`),
+      setMove: (next) => void (move = next),
+      beforeWrite: (change) => void (beforeWrite = change),
+    });
+  } finally {
+    await fixture.dispose();
+  }
+}
+const moved = (
+  { fingerprint = OLD, revision = 2, to = NEW } = {},
+): ApprovalMove => ({ from: { fingerprint, revision }, to });
+const consent = ({ record }: { record: NetworkRecord }) => ({
+  revision: record.revision,
+  allowNetwork: record.allowNetwork,
+  approved: record.approvedNetwork,
+  boundTo: record.consentCodeFingerprint,
+  prior: record.priorConsent?.map(({ codeFingerprint }) => codeFingerprint),
+});
+
+Deno.test("plugin network: approvals move to new code once, and only as the vault's own update checked them", async () => {
+  const approved = canonicalScopes(["example.com"]);
+  const ended = {
+    revision: 3,
+    allowNetwork: true,
+    approved: [],
+    boundTo: undefined,
+    prior: [OLD],
+  };
+  const kept = {
+    revision: 3,
+    allowNetwork: true,
+    approved,
+    boundTo: NEW,
+    prior: undefined,
+  };
+  for (
+    const [name, move, expected] of [
+      ["no update by the vault itself", undefined, ended],
+      ["exactly what was checked", moved(), kept],
+      ["the file changed since", moved({ revision: 1 }), ended],
+      ["the file is behind", moved({ revision: 3 }), ended],
+      ["checked for other code", moved({ fingerprint: OTHER }), ended],
+      ["the vault runs other code", moved({ to: OTHER }), ended],
+    ] as const
+  ) {
+    await movedFixture(move, async ({ store, owner, file }) => {
+      const first = consent(await store.synchronize(owner));
+      assertEquals([name, first], [name, expected]);
+      // Seen once; looking again changes nothing.
+      const bytes = file();
+      assertEquals(consent(await store.synchronize(owner)), expected);
+      assertEquals(file(), bytes);
+    });
+  }
+});
+
+Deno.test("plugin network: changed settings move approvals to new code by the same rule", () =>
+  movedFixture(moved(), async ({ store, owner }) => {
+    const before = await owner.source();
+    const identity = { ...before, key: OTHER, settingsRevision: 1 };
+    const prepared = await store.prepareSourceTransition(owner, identity);
+    assertEquals(
+      [prepared.next.approvedNetwork, prepared.next.consentCodeFingerprint],
+      [canonicalScopes(["example.com"]), NEW],
+    );
+  }));
+
+Deno.test("plugin network: approvals do not move when the vault's choice changes before they are written", () =>
+  movedFixture(
+    moved(),
+    async ({ store, owner, file, setMove, beforeWrite }) => {
+      const bytes = file();
+      beforeWrite(() => setMove(undefined));
+      const error = await assertRejects(
+        () => store.synchronize(owner),
+        PluginContractError,
+      );
+      assertEquals(error.code, "permission_source_conflict");
+      assertEquals(file(), bytes);
+      assertEquals(
+        consent(await store.synchronize(owner)).approved,
+        [],
+      );
+    },
+  ));
 
 Deno.test("plugin network: host-owned controls retain approval and CAS through restart, off and request changes", async () => {
   const b = await storeFixture();

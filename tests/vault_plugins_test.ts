@@ -1089,6 +1089,8 @@ function withList(
           signature: "",
           effectiveAutoEnable: true,
           autoEnableSource: "default",
+          effectiveAutoUpdate: false,
+          autoUpdateSource: "default",
         },
       }));
       list.follow(() => {});

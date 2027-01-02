@@ -55,17 +55,29 @@ export interface SourceIdentity {
   codeFingerprint: string;
   settingsRevision: number;
 }
+/** The vault updated a plugin by itself, to code of the same source that asks
+ * for nothing new. Only then can approvals move to other code. */
+export interface ApprovalMove {
+  /** The code it ran, and the approval file's revision, as they were checked. */
+  readonly from: { readonly fingerprint: string; readonly revision: number };
+  /** The code it runs now. */
+  readonly to: string;
+}
 export interface PreparedNetworkSource {
   readonly owner: NetworkOwner;
   readonly before: NetworkSnapshot;
   readonly identity: SourceIdentity;
   readonly source: Source;
   readonly next: NetworkRecord;
+  /** What `next` was decided by still holds. */
+  readonly current: () => boolean;
 }
 export interface NetworkOwner {
   id: string;
   source(): Promise<SourceIdentity>;
   staticRequests(): PermissionDeclaration;
+  /** How the vault came to its present code, if it was by its own update. */
+  approvalMove?(): ApprovalMove | undefined;
 }
 export interface NetworkStoreAdapters extends PersistenceAdapters {
   /** Called synchronously after replacement, inside the host commit gate. */
@@ -278,10 +290,21 @@ function obsoleteConsent(before: NetworkRecord, source: Source): boolean {
   return !!(before.approvedNetwork.length || before.approvedImports.length) &&
     before.consentCodeFingerprint !== source.codeFingerprint;
 }
+/** Every write raises the revision, so a move can happen once. */
+function movesApprovals(
+  before: NetworkRecord,
+  source: Source,
+  move: ApprovalMove | undefined,
+): boolean {
+  return !!move && move.to === source.codeFingerprint &&
+    move.from.revision === before.revision &&
+    move.from.fingerprint === before.consentCodeFingerprint;
+}
 function retiredRecord(
   before: NetworkRecord,
   source: Source,
   codeBound = false,
+  move?: ApprovalMove,
 ): NetworkRecord {
   const next: NetworkRecord = {
     ...structuredClone(before),
@@ -293,7 +316,10 @@ function retiredRecord(
       state: "obsolete" as const,
     })),
   };
-  if (codeBound && obsoleteConsent(before, source)) {
+  if (!codeBound || !obsoleteConsent(before, source)) return next;
+  if (movesApprovals(before, source, move)) {
+    next.consentCodeFingerprint = source.codeFingerprint;
+  } else {
     (next.priorConsent ??= []).push({
       codeFingerprint: next.consentCodeFingerprint ?? null,
       network: next.approvedNetwork,
@@ -415,9 +441,22 @@ export class PluginNetworkStore {
     id: string,
   ): Pick<
     NetworkRecord,
-    "allowNetwork" | "approvedNetwork" | "approvedImports"
+    "revision" | "allowNetwork" | "approvedNetwork" | "approvedImports"
   > {
     return decodeLedger(this.raw(id), id);
+  }
+  /** The record for a new source, and whether its reason still holds. */
+  private retired(owner: NetworkOwner, before: NetworkRecord, source: Source) {
+    const move = owner.approvalMove?.(), reason = JSON.stringify(move);
+    return {
+      next: retiredRecord(
+        before,
+        source,
+        this.adapters.codeBoundConsent,
+        move,
+      ),
+      current: () => JSON.stringify(owner.approvalMove?.()) === reason,
+    };
   }
   /** Prepare future settings-source retirement without publishing or taking a
    * ledger writer. The data namespace may remain reserved across publication. */
@@ -438,11 +477,7 @@ export class PluginNetworkStore {
       before,
       identity,
       source,
-      next: retiredRecord(
-        before.record,
-        source,
-        this.adapters.codeBoundConsent,
-      ),
+      ...this.retired(owner, before.record, source),
     };
   }
   /** Pure synchronous namespace/byte validation under the shared host gate. */
@@ -484,7 +519,7 @@ export class PluginNetworkStore {
         current,
         prepared.next,
         prepared.identity,
-        () => true,
+        prepared.current,
       );
       this.observedSources.set(prepared.owner.id, prepared.source);
       return { ...await this.read(prepared.owner.id), source: prepared.source };
@@ -566,7 +601,8 @@ export class PluginNetworkStore {
     }
     if (failed) throw failure;
   }
-  /** Source changes retire request snapshots, never remembered operator approvals. */
+  /** Source changes retire request snapshots. New code also ends approvals bound
+   * to the old code, unless the vault's own update moves them. */
   async synchronize(
     owner: NetworkOwner,
   ): Promise<NetworkSnapshot & { source: Source }> {
@@ -597,12 +633,8 @@ export class PluginNetworkStore {
       if (!before.record.source && this.adapters.sourceDurable?.() === false) {
         return { ...before, source };
       }
-      const next = retiredRecord(
-        before.record,
-        source,
-        this.adapters.codeBoundConsent,
-      );
-      await this.replace(owner, before, next, identity, () => true);
+      const { next, current } = this.retired(owner, before.record, source);
+      await this.replace(owner, before, next, identity, current);
       return { ...await this.read(owner.id), source };
     });
   }

@@ -191,14 +191,15 @@ that external parent and its ancestor entries.
 ## Plugin deployment pins
 
 Plugin composition is manifest/default baseline, saved plugin owner, explicit
-vault TOML pin, then env pin. Shipped `autoenable = true` is not a pin: saved
-`plugins.json` policy wins unless an operator states the leaf. Explicit `false`
-is a pin too. Per-plugin choices, settings, revisions and approvals retain their
+vault TOML pin, then env pin. Shipped `autoenable = true` and `autoupdate = false`
+are not pins: saved `plugins.json` policy wins unless an operator states the leaf.
+Explicit `false` is a pin too. Per-plugin choices, settings, revisions and approvals retain their
 existing owners; effective pins are never copied into those files.
 
 ```toml
 [plugins]
 autoenable = false
+autoupdate = false
 settings = '{"globnotes-backup":{"backup":{"basePath":"/srv/backups"}}}'
 ```
 
@@ -209,6 +210,11 @@ Settings provenance distinguishes `toml` from `environment` and marks only pinne
 fields read-only. Existing plugin full-page saves may include unchanged pinned
 fields; altered pins reject without changing the stored fallback. TOML/env use
 the same canonical value fingerprints and source-key/approval lifecycle.
+
+`autoupdate` (`GLOBNOTES_GLOBNOTES_PLUGINS_AUTOUPDATE` for vault `globnotes`) lets
+a vault take stored updates of its source plugins without a review. Read
+[what that means](plugin-api.md#automatic-updates) before turning it on. Versions
+up to v3.1.3 don't start with it in a file or variable.
 
 ## Service inputs
 

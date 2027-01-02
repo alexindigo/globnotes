@@ -1,0 +1,11 @@
+{
+  "autoUpdate": true,
+  "revision": 3,
+  "enabled": [
+    "globnotes-callout"
+  ],
+  "disabled": [
+    "globnotes-mark"
+  ],
+  "autoEnable": false
+}
