@@ -76,7 +76,7 @@ interface VersionsRecord {
   readonly plugins: readonly StoredPlugin[];
 }
 
-/** A plugin as `readPluginFiles` returns it. */
+/** A plugin as the source reader returns it. */
 export interface PluginPackage {
   readonly sourceId: string;
   readonly commit: string;

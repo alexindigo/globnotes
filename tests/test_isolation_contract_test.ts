@@ -163,6 +163,17 @@ const RAW_CLOCK_ALLOWED: NonNullable<Rule["allowed"]> = [
     line: "this.#debounce = setTimeout(() => {",
     reason: "watcher debounce; pacing only",
   },
+  {
+    file: "server/plugins/update_checks.ts",
+    line: "wall: () => Date.now(),",
+    reason:
+      "the date of the last daily check, kept over restarts; not a budget",
+  },
+  {
+    file: "server/plugins/update_checks.ts",
+    line: "else timer ??= clock.scheduler.setInterval(tick, ROUND_MS);",
+    reason: "pacing of the daily check; a late one is still a check",
+  },
 ];
 
 /** Server lines that change files outside any vault: the canonical state
@@ -488,6 +499,26 @@ const RULES: Rule[] = [
     owners: ["server/hub/gate.ts", "server/hub/effects.ts"],
     why:
       "only the hub gate (server/hub/gate.ts) opens effect passes, after the writer's base was checked; tests go through HubGate.apply too",
+  },
+  {
+    id: "plugin-source-reader-callers",
+    scopes: ["server"],
+    pattern: /\b(?:readRegistry|readPluginReview|readPluginFiles)\b/,
+    owners: [
+      "server/plugins/sources/reader.ts",
+      "server/plugins/vault_sources.ts",
+      "server/plugins/update_checks.ts",
+    ],
+    allowed: [
+      "function readRegistry(saved: StoredConfigSnapshot): RegistryState {",
+      "state = readRegistry(saved);",
+    ].map((line) => ({
+      file: "server/vaults/registry.ts",
+      line,
+      reason: "the vault registry's own file, not a plugin source",
+    })),
+    why:
+      "a plugin source is contacted only for an Admin's request (server/plugins/vault_sources.ts) or by the daily check of vaults that turned it on (server/plugins/update_checks.ts). A fresh install sends nothing by itself",
   },
   {
     id: "single-readiness-bound",

@@ -176,6 +176,7 @@ export const PUBLICATION_OWNERSHIP: OwnershipRules = {
       "server/vaults/creation.ts",
       "server/vaults/registry.ts",
       "server/plugins/source_versions.ts",
+      "server/plugins/update_checks.ts",
       "server/auth/transaction.ts",
       PUBLICATION_PILOT,
       "tests/owned_publication_test.ts",

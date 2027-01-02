@@ -5,6 +5,7 @@ import { assertEquals } from "@std/assert";
 import type { HostMessage } from "../../server/plugins/contracts.ts";
 import type { VaultServices } from "../../server/vaults/services.ts";
 import { createUuid } from "../../shared/uuid.ts";
+import type { UpdateCheckClock } from "../../server/plugins/update_checks.ts";
 import { adminAuthority } from "../../server/plugins/installation_policy.ts";
 import type { PluginPackage } from "../../server/plugins/source_versions.ts";
 import { type FixtureScope, fixtureScope } from "./fixture_scope.ts";
@@ -139,6 +140,7 @@ export interface ServerStart {
   env?(root: string): Record<string, string | undefined>;
   /** The folder of built-in plugins; the app's own by default. */
   builtIn?(root: string): string;
+  updateClock?: UpdateCheckClock;
   /** Vaults that are meant to stay closed. */
   closed?: string[];
   run(f: StartVaults): Promise<void>;
@@ -150,9 +152,8 @@ export function withServerStarts(
 ): Promise<void> {
   return identityFixture(async (root) => {
     for (const [index, start] of starts.entries()) {
-      const { before, builtIn, env, closed, run } = typeof start === "function"
-        ? { run: start } as ServerStart
-        : start;
+      const { before, builtIn, env, closed, run, updateClock } =
+        typeof start === "function" ? { run: start } as ServerStart : start;
       before?.(root);
       await fixtureScope(async (scope) => {
         await scope.admit(async () =>
@@ -161,6 +162,7 @@ export function withServerStarts(
               env: env?.(root),
               bundledRoot: builtIn?.(root),
               closed,
+              updateClock,
               reopen: index > 0,
             }),
           )
@@ -175,11 +177,12 @@ async function startVaults(
   scope: FixtureScope,
   names: string[],
   prepare: (instancePath: string) => void = () => {},
-  { env = {}, closed = [], reopen = false, bundledRoot }: {
+  { env = {}, closed = [], reopen = false, bundledRoot, updateClock }: {
     env?: Record<string, string | undefined>;
     closed?: string[];
     reopen?: boolean;
     bundledRoot?: string;
+    updateClock?: UpdateCheckClock;
   } = {},
 ) {
   const starts = new PluginStarts(scope);
@@ -195,6 +198,7 @@ async function startVaults(
   const fixture = vaultServicesFixture(root, scope, undefined, variables, {
     scheduler: starts.clock,
     bundledRoot,
+    updateClock,
     ...(reopen ? { reopen } : {}),
   });
   if (!reopen) {
