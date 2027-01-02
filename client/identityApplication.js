@@ -266,7 +266,8 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
     },
   });
   custody.defer(async () => { (await setup.dispose()).throwIfFailed(); });
-  return Object.freeze({ session, setup, index, runtime, changes, vaults, captureVault, pageCheckFailed,
+  return Object.freeze({ session, setup, index, runtime, changes, vaults, captureVault,
+    pages: Object.freeze({ checkFailed: pageCheckFailed, started: pageRetry.started, ended: pageRetry.ended }),
     bindVaultTransport() {
       custody.assertCurrent();
       if (!vaults) throw new Error("No vault state was provided.");

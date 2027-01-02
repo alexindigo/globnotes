@@ -84,10 +84,18 @@ export async function navigateCreatedVault(router, path, { replace, force, vault
   } finally { stop(); }
 }
 
-/** The code of a page is loaded when it is first opened. */
-export const pageCode = load => () => load().catch(cause => {
-  throw Object.assign(new Error("The code of this page could not be loaded.", { cause }), { code: PAGE_CODE_LOST });
-});
+/** The code of a page is loaded when it is first opened. A browser does not say
+ * why that failed. Code that could not be fetched fails with a new error each
+ * time; code that arrived and fails to run fails with the same one for good,
+ * and is an error of our own. */
+export function pageCode(load) {
+  let previous;
+  return () => load().catch(cause => {
+    if (cause === previous) throw cause;
+    previous = cause;
+    throw Object.assign(new Error("The code of this page could not be loaded.", { cause }), { code: PAGE_CODE_LOST });
+  });
+}
 
 const routes = [
     {
@@ -142,7 +150,7 @@ const routes = [
  * home/picker slot using the accepted logical route in route.meta. */
 export function createClientRouter({ prefix = pathPrefix, history = createWebHistory(prefix + "/"),
   session = () => null, vaults = () => null, publishFact = (...args) => publish(...args), setTitle = () => setDocTitleBase(),
-  checkFailed = () => {}, routeTable = routes } = {}) {
+  checkFailed = () => {}, started = () => {}, ended = () => {}, routeTable = routes } = {}) {
   const visited = new Map();
   const departure = createRouteSettlement(history, (to, from, position) => {
     const owner = vaults();
@@ -175,6 +183,7 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
   let preparingRoute;
   router.beforeEach(async (to, from) => {
     preparingRoute = to;
+    started(to);
     const owner = vaults();
     if (owner) {
       const identity = session();
@@ -271,17 +280,19 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
       publishFact(TOPICS.SEARCH_PERFORM, { term: to.query[constants.params.searchTerm], ...scope });
     }
   });
+  router.afterEach(to => ended(to));
   return router;
 }
 
-let routeSession, routeVaults, routeCheckFailed;
+let routeSession, routeVaults, routePages;
 const router = createClientRouter({ session: () => routeSession, vaults: () => routeVaults,
-  checkFailed: (error, to) => routeCheckFailed?.(error, to) });
-export function bindIdentityRouteSession(session, vaults, checkFailed) {
+  checkFailed: (error, to) => routePages?.checkFailed(error, to), started: to => routePages?.started(to), ended: to => routePages?.ended(to) });
+/** `pages` hears how navigations go: `started`, `ended` and `checkFailed`. */
+export function bindIdentityRouteSession(session, vaults, pages) {
   routeSession = session;
   routeVaults = vaults;
-  routeCheckFailed = checkFailed;
-  return () => { if (routeSession === session) routeSession = routeVaults = routeCheckFailed = null; };
+  routePages = pages;
+  return () => { if (routeSession === session) routeSession = routeVaults = routePages = null; };
 }
 
 export default router;

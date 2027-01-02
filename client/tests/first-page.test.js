@@ -36,7 +36,7 @@ async function start(address, { change = () => {}, note = view, token = "alice-t
   Object.assign(io, { getStatus: () => read("status"), getVaults: () => read("vaults"), bindVault: (target, current) => ({ ...bindVault(target, current), getConfig: () => read("config") }) });
   window.history.pushState(null, "", address); const entries = window.history.length;
   const history = createWebHistory();
-  const router = createClientRouter({ history, session: () => app.session, vaults: () => app.vaults, publishFact() {}, setTitle() {}, checkFailed: (error, to) => app.pageCheckFailed(error, to),
+  const router = createClientRouter({ history, session: () => app.session, vaults: () => app.vaults, publishFact() {}, setTitle() {}, checkFailed: (error, to) => app.pages.checkFailed(error, to), started: to => app.pages.started(to), ended: to => app.pages.ended(to),
     routeTable: [{ path: "/", name: "home", component: view }, ...["login", "setup", "account"].map(name => ({ path: `/_/${name}`, name, component: view })), { path: "/:path(.*)", name: "note", component: note }] });
   const app = createIdentityApplication({ config: () => config.value, setConfig: value => { config.value = value; }, tokens, transport: io, vaults: { prefix: "" },
     store: { notePaths: [], noteMeta: [], recentlyOpened: [] }, currentRoute: () => router.currentRoute.value, navigate: target => router.push(target), applyBrand() {}, pageLifetime: lifetime,
@@ -105,6 +105,22 @@ it("code that is lost on a first load is asked for again, until the page opens",
   let turn = 0; const f = await start("/a/Note", { note: pageCode(() => ++turn < 3 ? missing() : Promise.resolve(view)) });
   expect(f.messages.at(-1)).toBe("waiting"); await f.next(); expect(f.messages.at(-1)).toBe("waiting"); await f.next();
   expect([turn, f.page()[0], f.messages.filter(state => state !== "app"), f.messages.at(-1), f.toasts]).toEqual([3, "/a/Note", ["waiting"], "app", []]);
+});
+it("code that arrives but fails to run is final: it fails with the same error again", async () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {}); cleanups.push(() => error.mockRestore());
+  const broken = new TypeError("x is undefined"), load = vi.fn(() => Promise.reject(broken)), f = await start("/a/Note", { note: pageCode(load) });
+  for (let turn = 0; turn < 4; turn++) await f.next();
+  expect([f.messages.at(-1), load.mock.calls.length, error.mock.calls.at(-1)]).toEqual(["failed", 2, [broken]]);
+});
+it("a newer navigation while the message shows is not overridden by the next try", async () => {
+  const f = await start("/a/Note"); await f.router.push("/a/Other"); const { status } = f.script, held = Promise.withResolvers();
+  f.script.status = () => { throw lost; }; await f.app.session.logout(); await f.idle(); expect(f.messages.at(-1)).toBe("waiting");
+  f.script.status = async () => { await held.promise; return status(); };
+  const before = f.asked.length, going = f.router.push("/a/Note"); await f.idle(); const asked = [...f.asked]; expect(asked.slice(before)).toEqual(["status"]);
+  await f.next(); await f.next(); expect(f.asked).toEqual(asked);
+  held.resolve(); await going; await f.idle();
+  // The guest can't read this vault, so the navigation itself leads to the sign-in page.
+  expect([f.page()[0], f.messages.at(-1)]).toEqual(["/_/login?redirect=/a/Note", "app"]);
 });
 it("an error of our own while a first page opens is final, and in the console", async () => {
   const own = new TypeError("x is undefined"), error = vi.spyOn(console, "error").mockImplementation(() => {}); cleanups.push(() => error.mockRestore());

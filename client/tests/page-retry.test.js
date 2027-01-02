@@ -7,13 +7,18 @@ const closes = [];
 afterEach(() => { closes.splice(0).forEach(close => close()); vi.useRealTimers(); });
 const lost = Object.assign(Error("no reply"), { code: "ERR_NETWORK" }), refused = status => Object.assign(Error("refused"), { response: { status } });
 
-/** `outcome(retry, address)` is what the router and the shell say about each try. */
+/** Each try is a navigation: the router says when it starts and ends, and
+ * `outcome(retry, address)` is what is reported in between. */
 function fixture(outcome = () => {}) {
   vi.useFakeTimers();
   const opened = [], gaveUp = vi.fn(), lifetime = createConnectionLifetime();
-  const retry = createPageRetry({ startAddress: () => "/start#L3", gaveUp, lifetime, async open(address) { opened.push(address); await outcome(retry, address); } });
+  async function navigate(address, report = outcome) {
+    const to = { fullPath: address };
+    retry.started(to); await report(retry, address); retry.ended(to);
+  }
+  const retry = createPageRetry({ startAddress: () => "/start#L3", gaveUp, lifetime, async open(address) { opened.push(address); await navigate(address); } });
   closes.push(retry.dispose);
-  return { retry, opened, gaveUp, lifetime, next: () => vi.runOnlyPendingTimersAsync() };
+  return { retry, opened, gaveUp, lifetime, navigate, next: () => vi.runOnlyPendingTimersAsync() };
 }
 
 it("opens the refused page again until it opened", async () => {
@@ -57,4 +62,29 @@ it("an opened page and disposal end it, also during a try", async () => {
   f.retry.refused(lost, "/a/Note"); f.retry.opened(); await f.next(); expect(f.opened).toEqual([]);
   f.retry.refused(lost, "/a/Note"); await f.next(); f.retry.dispose(); held.resolve(); await f.next();
   expect([f.opened, f.gaveUp.mock.calls, vi.getTimerCount()]).toEqual([["/a/Note"], [], 0]);
+});
+
+// --- Somebody goes elsewhere while the message shows ------------------------------
+
+it("a newer navigation holds the planned try back, and takes its place if it is refused", async () => {
+  const held = Promise.withResolvers(), f = fixture(retry => retry.opened());
+  f.retry.refused(lost, "/a/Note"); const going = f.navigate("/b/Other", async retry => { await held.promise; retry.refused(lost, "/b/Other"); });
+  await f.next(); expect([f.opened, vi.getTimerCount()]).toEqual([[], 0]);
+  held.resolve(); await going; await f.next();
+  expect([f.opened, f.gaveUp.mock.calls]).toEqual([["/b/Other"], []]);
+});
+it("a newer navigation that is refused without a reason ends the wait", async () => {
+  const f = fixture(); f.retry.refused(lost, "/a/Note"); await f.navigate("/b/Other");
+  expect([f.gaveUp.mock.calls.length, vi.getTimerCount()]).toEqual([1, 0]);
+});
+it("the end of a replaced try says nothing about the newer navigation", async () => {
+  const first = Promise.withResolvers(), second = Promise.withResolvers(), f = fixture(() => first.promise);
+  f.retry.refused(lost, "/a/Note"); await f.next();
+  const going = f.navigate("/b/Other", async retry => { await second.promise; retry.opened(); });
+  first.resolve(); await f.next(); expect(f.gaveUp).not.toHaveBeenCalled();
+  second.resolve(); await going; expect(f.gaveUp).not.toHaveBeenCalled();
+});
+it("navigations say nothing while no message waits", async () => {
+  const f = fixture(); await f.navigate("/a/Note"); await f.navigate("/b/Other", retry => retry.opened()); await f.navigate("/a/Note");
+  expect([f.gaveUp.mock.calls, vi.getTimerCount()]).toEqual([[], 0]);
 });

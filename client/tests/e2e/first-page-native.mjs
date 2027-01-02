@@ -23,6 +23,13 @@ const sameDocument = page => page.session.evaluate("[window.__sameDocument === t
 /** Loads `path` in a new document, without waiting for its page. */
 const visit = ({ page, baseUrl }, path) => page.session.goto(`${baseUrl}/notes${path}`);
 
+/** Starts the server while the next try is kept back, so that the page finds it
+ * however long the start takes: each lost try doubles the wait for the next. */
+async function startForNextTry({ page, start }) {
+  await page.intercept(url => isCheck(url) && "hold"); await page.asked();
+  await start(); await page.release();
+}
+
 /** Loses the first matching request and keeps back every later one. */
 function loseOne(page, match) {
   let lost = false;
@@ -45,7 +52,7 @@ start["the server stops after the page was sent, and starts again: the note open
   await visit(f, "/alpha/Same"); await page.asked(); await mark(page);
   await f.stop(); await page.release();
   await page.session.poll(says(WAITING));
-  await f.start(); await page.shows("alphacanary");
+  await startForNextTry(f); await page.shows("alphacanary");
   assertEquals([(await page.view()).path, await sameDocument(page)], ["/alpha/Same", [true, true]]);
   // Everything in the app works, not only the note.
   await openNativeSettings(page.session, "core:account");
@@ -62,7 +69,7 @@ const later = {
     // Also after another try.
     const tries = page.checks.length; await waitUntil(() => page.checks.length > tries + 1 ? done() : pending(page.checks.length), { label: "it is tried again", intervalMs: 25 });
     assertEquals([await page.session.evaluate(says(WAITING)), await page.session.evaluate(left)], [true, [0, "globnotes", []]]);
-    await f.start();
+    await startForNextTry(f);
     await page.session.poll("!!document.querySelector('#identity-login-name')"); await page.quiet();
     const shown = await page.session.evaluate(`[location.pathname + location.search, document.querySelectorAll("[role=dialog]").length, ["alphacanary", "Same", "Second"].filter(word => document.body.outerHTML.includes(word)), window.__sameDocument]`);
     assertEquals(shown, ["/notes/_/login", 0, [], true]);
@@ -109,7 +116,7 @@ const code = {
 const VIEWS = [["desktop", 1280, 900], ["phone", 360, 740]].flatMap(([device, width, height]) => ["light", "dark"].map(theme => ({ device, width, height, theme })));
 const settle = "document.fonts.ready.then(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))))";
 
-/** `text` is complete inside the element that holds it, and on the screen, in each size and theme. */
+/** `text` is complete inside the element that holds it, and that is on the screen, in each size and theme. */
 async function look({ page, artifacts }, name, { text, holder, before = async () => {} }) {
   const { session } = page;
   for (const { device, width, height, theme } of VIEWS) {
@@ -121,8 +128,8 @@ async function look({ page, artifacts }, name, { text, holder, before = async ()
     await session.poll(`!!${held}`); await session.evaluate(settle); await session.evaluate(`Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {}))).then(() => true)`);
     const inside = await session.evaluate(`(() => { const element = ${held}, range = document.createRange(); range.selectNodeContents(element);
       const text = range.getBoundingClientRect(), box = element.getBoundingClientRect();
-      return [text.left >= box.left - 1, text.right <= box.right + 1, box.left >= 0, box.right <= innerWidth, box.top >= 0, box.bottom <= innerHeight, document.documentElement.scrollWidth <= innerWidth]; })()`);
-    assertEquals([name, device, theme, inside], [name, device, theme, Array(7).fill(true)]);
+      return [text.left >= box.left - 1, text.right <= box.right + 1, text.top >= box.top - 1, text.bottom <= box.bottom + 1, box.left >= 0, box.right <= innerWidth, box.top >= 0, box.bottom <= innerHeight, document.documentElement.scrollWidth <= innerWidth]; })()`);
+    assertEquals([name, device, theme, inside], [name, device, theme, Array(9).fill(true)]);
     const { data } = await session.send("Page.captureScreenshot", { format: "png" });
     await Deno.writeFile(`${artifacts}/${name}-${device}-${theme}.png`, Uint8Array.from(atob(data), char => char.charCodeAt(0)), { createNew: true });
   }

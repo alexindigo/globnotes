@@ -163,7 +163,7 @@ watch(() => app.session.state.reloadRequired, notice => {
 });
 const identityControllers = app.createSettings();
 app.bindVaultTransport();
-const releases = [bindIdentityRouteSession(app.session, app.vaults, app.pageCheckFailed), bindVaultChanges(app.changes), bindPluginRuntime(app.runtime), bindNoteIndex(app.index)];
+const releases = [bindIdentityRouteSession(app.session, app.vaults, app.pages), bindVaultChanges(app.changes), bindPluginRuntime(app.runtime), bindNoteIndex(app.index)];
 onBeforeUnmount(() => { releases.forEach(release => release()); void app.dispose(); });
 watch(() => route.name, app.routeChanged);
 const conflictInbox = createConflictInbox();
