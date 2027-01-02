@@ -19,25 +19,31 @@ export function createSourceLists({ browse, getCatalog, getSession, refresh }) {
     try {
       const { commit, plugins } = await browse(source, { signal });
       if (!current()) return null;
-      // What the vault has now belongs to the list: a change of it makes the
-      // list's offer old. A hidden page reads nothing; then what it had before.
+      // What the vault has belongs to the list: a change of it makes the list's
+      // offer old, also one while the list was read: nobody knows which of both
+      // the server saw. A hidden page reads nothing; then what it had before.
       await refresh();
-      const catalog = getCatalog() ?? before;
-      return { name: "listed", commit, plugins, entries: Object.fromEntries(plugins.map(({ id }) => [id, entryOf(id, catalog)])) };
+      const after = getCatalog() ?? before, unchanged = id => { const entry = entryOf(id, after); return entry === entryOf(id, before) ? entry : null; };
+      return { name: "listed", commit, plugins, entries: Object.fromEntries(plugins.map(({ id }) => [id, unchanged(id)])) };
     } catch (error) {
       const { code, data, signIn } = outcomeOf(error);
       if (signIn) return lastOf(source);
       return { name: "failed", text: code ? failureText({ ...data, source: data.source ?? source }, { wholeSource: true }).text : NOT_REACHED };
     }
   }
-  /** Returns the new state, or null if another read or `stop` took its place. */
-  async function read(source) {
-    reads.get(source)?.abort();
-    const own = new AbortController(), session = getSession(), current = () => reads.get(source) === own && session === getSession();
+  /** Returns the new state, also if a newer read brought it, or null after `stop`. */
+  function read(source) {
+    reads.get(source)?.abort.abort();
+    const own = { abort: new AbortController() };
     reads.set(source, own);
+    return own.done = finish(source, own);
+  }
+  async function finish(source, own) {
+    const session = getSession(), current = () => reads.get(source) === own && session === getSession();
     const before = getCatalog();
     set(source, { name: "reading", last: lastOf(source) });
-    const state = await readList(source, own.signal, current, before);
+    const state = await readList(source, own.abort.signal, current, before), newest = reads.get(source);
+    if (newest && newest !== own) return await newest.done;
     if (!current()) return null;
     reads.delete(source);
     set(source, state);
@@ -45,7 +51,7 @@ export function createSourceLists({ browse, getCatalog, getSession, refresh }) {
   }
   /** Ends every read. What a source listed before stays. */
   function stop() {
-    for (const [source, own] of [...reads]) { reads.delete(source); own.abort(); set(source, lastOf(source)); }
+    for (const [source, own] of [...reads]) { reads.delete(source); own.abort.abort(); set(source, lastOf(source)); }
   }
   return { snapshot: () => lists.value, read, stop };
 }

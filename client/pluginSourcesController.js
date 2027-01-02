@@ -85,8 +85,8 @@ export function createPluginSourcesController({ readReview = (version, options) 
     if (!go("closed") || !result) return;
     say(target, result, asked);
   }
-  function say({ id, name }, { text, tone, provisional }, asked) {
-    notice.value = Object.freeze({ id, name, text, tone, asked: provisional ? asked : null });
+  function say({ id, name, browsing }, { text, tone, provisional }, asked) {
+    notice.value = Object.freeze({ id, name, browsing, text, tone, asked: provisional ? asked : null });
   }
   /** `promise` or `late`, after at most `ms`. The promise itself goes on. */
   async function within(promise, ms, late) {

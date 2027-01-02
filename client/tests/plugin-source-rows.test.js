@@ -93,6 +93,8 @@ describe("an update from a list", () => {
     const one = plugin({ id: null, version: null, code: "missing" }), now = catalog({ plugins: [one] }), from = list(now, listed("draw", download));
     expect(offered(one, now, { official: from })).toMatchObject({ text: "Version 1.3.0 can replace it.", update: { target: atSource } });
     expect(offered(one, now, { official: from, attic: from })).toEqual({ text: "It can be installed again from Browse.", turnOn: null, update: null });
+    // Unless a version is on this server: that one needs no choice.
+    const two = plugin({ review: newer }), then = catalog({ plugins: [two] }), both = list(then, listed("draw", download)); expect(offered(two, then, { official: both, attic: both }).update).toEqual(button);
     // A source that can't be used any more offers nothing.
     expect(offered(one, now, { homelab: from })).toBeNull();
   });
@@ -119,7 +121,7 @@ describe("Browse", () => {
   const idle = { step: { name: "idle" }, notice: null }, only = [sources[0]];
   const sections = (now, lists, options = {}) => browseSections({ catalog: now, lists, canOffer: true, appVersion: "3.1.3", ...idle, ...options });
   const shown = (now, lists, options) => { const [{ rows: [{ note, problem, status, action }] }] = sections(now, lists, options); return [action && [action.name, action.target], note || problem || status]; };
-  const base = catalog({ sources: only }), target = { id: "draw", name: "The draw", version: "1.3.0", source: "official", commit: "c1", browsing: true }, fingerprint = { id: "draw", name: "The draw", version: "1.3.0", fingerprint: "f3", browsing: true };
+  const base = catalog({ sources: only }), target = { id: "draw", name: "The draw", version: "1.3.0", source: "official", commit: "c1", browsing: "official" }, fingerprint = { id: "draw", name: "The draw", version: "1.3.0", fingerprint: "f3", browsing: "official" };
   const has = (source, changes) => catalog({ sources: only, plugins: [plugin(source, changes)] }), waits = catalog({ sources: only, notAccepted: [{ id: "draw", source: "official", version: "1.3.0", fingerprint: "f3" }] });
   const install = ["Install The draw", target], update = one => ["Review update of The draw", one];
   const newerApp = listed("draw", none("needs-newer-app"), { minAppVersion: "3.2.0" });
@@ -151,6 +153,18 @@ describe("Browse", () => {
     ["it is gone", waits, listed("draw", stored), base, install, ""],
     ["it is gone, and still needs a newer globnotes", waits, newerApp, base, null, "Needs globnotes 3.2.0 or later. This server runs 3.1.3."],
   ])("after the list was read, %s", (_name, seen, one, now, action, text) => expect(shown(now, { official: list(seen, one) })).toEqual([action, text]));
+  it("names the version its review opens, and the installed one", () => {
+    const line = (now, offer) => sections(now, { official: list(base, listed("draw", offer)) })[0].rows[0].line;
+    expect([has({ review: { version: "1.4.0", fingerprint: "f4" } }), has({ version: "1.4.0" }), base].map(now => line(now, download))).toEqual(["Version 1.4.0 by Tomas", "Version 1.4.0 by Tomas", "Version 1.3.0 by Tomas"]);
+  });
+  it("two sources with the same plugin: what was said is only in the section it came from", () => {
+    const now = catalog(), from = list(now, listed("draw", download)), lists = { official: from, attic: from }, about = { id: "draw", name: "Drawings" };
+    const where = step => sections(now, lists, step).map(({ rows: [row] }) => !!(row.notice || row.opening || row.unknown));
+    const steps = browsing => [{ notice: { ...about, browsing, text: "x" } }, { step: { name: "opening", target: { ...about, browsing }, asked: null } }, { step: { name: "unknown", target: { ...about, browsing }, checking: false } }];
+    for (const [browsing, expected] of [["official", [true, false]], ["attic", [false, true]], [undefined, [true, false]]]) expect(steps(browsing).map(where)).toEqual([expected, expected, expected]);
+    // Its source is read again: not in another section meanwhile.
+    expect(sections(now, { official: { name: "reading", last: from }, attic: from }, steps("official")[0]).flatMap(({ rows }) => rows.map(row => row.notice))).toEqual([null]);
+  });
   it("8, 9, 10: a source that is read, failed or empty, in the order of the configuration; one not read yet is left out", () => {
     const names = [{ id: "a", usable: true }, { id: "b", usable: true }, { id: "c", usable: true }, { id: "d", usable: true }, { id: "e", usable: false }], now = catalog({ sources: names });
     const view = sections(now, { c: list(now), b: { name: "failed", text: "B can't be reached right now." }, a: { name: "reading", last: list(now, listed("draw", download)) }, e: list(now) });

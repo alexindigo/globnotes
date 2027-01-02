@@ -354,9 +354,10 @@ describe("reading sources", () => {
     const f = ready(); f.io.browse.mockResolvedValueOnce("<html>"); await f.controller.openBrowse(); expect(names(f).official).toBe("failed");
     f.io.browse.mockRejectedValueOnce(fails(401, { detail: "no" })); await f.controller.retrySource("homelab"); expect(names(f).homelab).toBe("listed");
   });
-  it("keeps what the vault had right after the list arrived; on a hidden page, what it had before", async () => {
+  it("a plugin that changed while the list was read has no offer from it; on a hidden page, what the vault had before counts", async () => {
     const f = ready(), later = { ...now, notAccepted: [{ id: "journal", source: "official", version: "1.1.0", fingerprint: "f1" }] }; f.server.list = later;
-    await f.controller.retrySource("official"); const after = f.lists().official.entries.journal; expect(after).toContain("1.1.0");
+    await f.controller.retrySource("official"); expect(f.lists().official.entries.journal).toBeNull();
+    await f.controller.retrySource("official"); expect(f.lists().official.entries.journal).toContain("1.1.0");
     const g = ready(), held = Promise.withResolvers(); g.io.browse.mockReturnValueOnce(held.promise); const reading = g.controller.retrySource("official"); g.current.value = null; held.resolve(from("official")); await reading;
     const before = g.lists().official.entries.journal; expect([before.includes("1.1.0"), typeof before]).toEqual([false, "string"]);
     g.current.value = later; expect(g.lists().official.entries.journal).toBe(before);
@@ -376,6 +377,19 @@ describe("reading sources", () => {
     const f = ready(), checked = () => f.controller.snapshot().checked, checking = f.controller.checkForUpdates(); void f.controller.checkForUpdates(); expect([checked(), asked(f)]).toEqual(["running", ["official", "homelab"]]);
     await checking; expect([checked(), f.controller.snapshot().browsing]).toEqual(["done", false]);
     f.io.browse.mockReturnValue(new Promise(() => {})); void f.controller.checkForUpdates(); await f.controller.resolveDeparture(); expect([checked(), names(f)]).toEqual(["none", { official: "listed", homelab: "listed" }]);
+  });
+  it("a check whose source is read again meanwhile ends with that read", async () => {
+    const f = ready(), [first, again] = [Promise.withResolvers(), Promise.withResolvers()], checked = () => f.controller.snapshot().checked;
+    f.io.browse.mockReturnValueOnce(first.promise).mockResolvedValueOnce(from("homelab")).mockReturnValueOnce(again.promise);
+    const checking = f.controller.checkForUpdates(); f.io.readReview.mockRejectedValueOnce(fails(409, { code: "unknown-commit", detail: "x", source: "official" })); await f.controller.openReview(download);
+    first.resolve(from("late")); await flush(); expect([checked(), asked(f)]).toEqual(["running", ["official", "homelab", "official"]]);
+    again.resolve(from("official")); await checking; expect([checked(), f.lists().official.commit]).toEqual(["done", "c-official"]);
+    await f.controller.checkForUpdates(); expect(asked(f).length).toBe(5);
+  });
+  it("what is said keeps the section it came from", async () => {
+    const f = ready(); f.io.readReview.mockRejectedValueOnce(lost()); await f.controller.openReview({ ...download, browsing: "homelab" }); expect(f.notice().browsing).toBe("homelab");
+    f.io.readReview.mockRejectedValueOnce(fails(409, { code: "unknown-commit", detail: "x", source: "official" })); f.io.browse.mockRejectedValueOnce(lost());
+    await f.controller.openReview({ ...download, browsing: "official" }); await flush(); expect([f.said()[2], f.notice().browsing]).toEqual(["globnotes can't be reached right now.", "official"]);
   });
   it("sources can be read while an outcome is unknown, but not without the right to change plugins", async () => {
     const f = fixture({ catalog: { ...waiting, sources } }); await f.unknown(); await f.controller.openBrowse(); expect([asked(f).length, f.step().name]).toEqual([2, "unknown"]);

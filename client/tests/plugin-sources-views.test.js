@@ -113,6 +113,13 @@ describe("the Browse page", () => {
     wrapper.get('[aria-label="Retry Homelab"]').element.focus(); await wrapper.get('[aria-label="Retry Homelab"]').trigger("click"); await flushPromises();
     expect([document.activeElement.dataset.pluginSource, status.isConnected, status.textContent]).toEqual(["Homelab", true, "Looking in Homelab..."]);
   });
+  it("two sources with the same plugin: the focus goes to the row that says what happened", async () => {
+    const both = first => ["Official", "Homelab"].map((id, index) => section(id, { rows: [plugin("book", { status: "Installed", notice: first === index ? { text: "Done.", tone: "status" } : null })] }));
+    for (const index of [0, 1]) {
+      const wrapper = show(both(null), { reviewing: "book" }); await flushPromises(); document.activeElement.blur(); await wrapper.setProps({ reviewing: undefined, sections: both(index) }); await flushPromises();
+      expect(document.activeElement.closest("[data-plugin-source]")?.dataset.pluginSource).toBe(["Official", "Homelab"][index]); wrapper.unmount();
+    }
+  });
   it("after an install the focus goes to the plugin's name", async () => {
     const wrapper = show([section("Official", { rows: [plugin("book", { action: install })] })]); await wrapper.setProps({ reviewing: "book" }); document.activeElement.blur();
     await wrapper.setProps({ reviewing: undefined, sections: [section("Official", { rows: [plugin("book", { status: "Installed", notice: { text: "Version 1 is installed.", tone: "status" } })] })] }); await flushPromises();

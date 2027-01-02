@@ -278,9 +278,9 @@ export function createSettingsSession({
   /** What a version step says about a plugin that has no row any more. */
   const pluginStepNotice = computed(() => {
     if (!catalog.value) return null;
-    const { step, notice } = sourcesSnapshot.value, rows = pluginBrowse.value?.sections.flatMap(section => section.rows) ?? pluginRows.value, hasRow = id => rows.some(row => row.id === id);
-    if (step.name === 'unknown' && !hasRow(step.target.id)) return { unknown:{ text:lostText(step.target.name), checking:step.checking }, notice:null };
-    return notice && !hasRow(notice.id) ? { unknown:null, notice:{ ...notice, text:`${notice.name}: ${notice.text}` } } : null;
+    const { step, notice } = sourcesSnapshot.value, rows = pluginBrowse.value?.sections.flatMap(section => section.rows) ?? pluginRows.value;
+    if (step.name === 'unknown' && !rows.some(row => row.unknown)) return { unknown:{ text:lostText(step.target.name), checking:step.checking }, notice:null };
+    return notice && !rows.some(row => row.notice) ? { unknown:null, notice:{ ...notice, text:`${notice.name}: ${notice.text}` } } : null;
   });
   const pluginReview = computed(() => {
     const { step } = sourcesSnapshot.value;

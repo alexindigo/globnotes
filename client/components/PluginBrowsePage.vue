@@ -15,7 +15,7 @@
           </div>
           <CustomButton size="settings" type="button" label="Retry" variant="secondary" :aria-label="section.retryName" @click="retry(section.id)" />
         </div>
-        <article v-for="row in section.rows" :key="row.id" :ref="element=>{ rowViews[row.id] = element; }" class="browse-row" :data-plugin-browse-id="row.id">
+        <article v-for="row in section.rows" :key="row.id" :ref="element=>{ rowViews[`${section.id}/${row.id}`] = element; }" class="browse-row" :data-plugin-browse-id="row.id">
           <div class="browse-text">
             <div class="browse-copy">
               <h4 tabindex="-1">{{ row.name }}</h4>
@@ -43,7 +43,8 @@ import SettingsPage from './settings/SettingsPage.vue';
 import SettingsSection from './settings/SettingsSection.vue';
 const props = defineProps({ sections:{type:Array,default:()=>[]}, restart:String, stepNotice:Object, reviewing:String,
   onBack:Function, onRetry:Function, onVersionReview:Function, onVersionCheck:Function });
-const rows = computed(() => props.sections.flatMap(section => section.rows));
+// Two sources can have the same plugin.
+const rows = computed(() => props.sections.flatMap(section => section.rows.map(row => ({ ...row, id:`${section.id}/${row.id}` }))));
 const rowViews = {}, sectionViews = {}, pageNotice = ref(null);
 useStepFocus({ reviewing:() => props.reviewing, rows:() => rows.value, stepNotice:() => props.stepNotice, focusNotice:() => pageNotice.value?.focus(),
   focusRow:id => (rowViews[id]?.querySelector('[data-plugin-step-notice] button') ?? rowViews[id]?.querySelector('button, h4'))?.focus() });

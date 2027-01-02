@@ -49,10 +49,10 @@ function updateOf(plugin, catalog, lists) {
   const offered = usableLists(catalog, lists).flatMap(({ source, list }) => list.plugins
     .filter(({ id, offer }) => id === plugin.id && ["download", "stored"].includes(offer.kind) && list.entries[id] === entryOf(id, catalog))
     .map(listed => offeredTarget({ ...listed, name: plugin.name }, { offer: listed.offer, source, commit: list.commit })));
-  if (offered.length > 1) return { again: true };
-  if (offered.length) return { version: offered[0].version, target: offered[0] };
+  if (offered.length === 1) return { version: offered[0].version, target: offered[0] };
   const review = plugin.source?.review;
-  return review ? { version: review.version, target: storedTarget(plugin, review) } : null;
+  if (review) return { version: review.version, target: storedTarget(plugin, review) };
+  return offered.length ? { again: true } : null;
 }
 const isFromSource = ({ source }) => !!source && source.code !== "hidden";
 
@@ -110,9 +110,10 @@ export function sourceRow(plugin, catalog, { canOffer, lists = {} }) {
   return row;
 }
 
-/** What the step in hand says at the row of a plugin. */
-export function stepAtRow(id, { step, notice }) {
-  const isHere = target => target.id === id;
+/** What the step in hand says at the row of a plugin. `isShown`: more than one
+ * row can have that plugin, and only one of them says it. */
+export function stepAtRow(id, { step, notice, isShown = () => true }) {
+  const isHere = target => target.id === id && isShown(target);
   return { opening: step.name === "opening" && !step.asked && isHere(step.target),
     unknown: step.name === "unknown" && isHere(step.target) ? { text: lostText(step.target.name), checking: step.checking } : null,
     notice: notice && isHere(notice) ? notice : null };
@@ -128,7 +129,7 @@ function offerNow({ id, offer }, source, catalog) {
   const owner = plugin?.source?.id ?? waiting?.source;
   if (owner && owner !== source) return { kind: "none", reason: "other-source" };
   if (plugin?.source?.review) return { kind: "stored", ...plugin.source.review };
-  if (plugin) return { kind: plugin.source?.code === "ready" ? "current" : "gone" };
+  if (plugin) return plugin.source?.code === "ready" ? { kind: "current", version: plugin.source.version } : { kind: "gone" };
   if (waiting) return { kind: "stored", version: waiting.version, fingerprint: waiting.fingerprint };
   return offer.reason === "needs-newer-app" ? offer : { kind: "download" };
 }
@@ -137,7 +138,7 @@ const REASONS = { "operator-folder": "A folder on the server replaces this plugi
 function browseRow(listed, { source, list, catalog, canOffer, appVersion, ...at }) {
   const { id, name, version, author, description, minAppVersion } = listed, plugin = catalog.plugins.find(plugin => plugin.id === id);
   const offer = list.entries[id] === entryOf(id, catalog) ? listed.offer : offerNow(listed, source, catalog);
-  const row = { id, name, line: `Version ${version} by ${author}`, description, note: "", problem: "", status: "", action: null, ...stepAtRow(id, at) };
+  const row = { id, name, line: `Version ${offer.version ?? version} by ${author}`, description, note: "", problem: "", status: "", action: null, ...stepAtRow(id, at) };
   const isUpdate = plugin && ["download", "stored", "gone"].includes(offer.kind);
   if (isUpdate) {
     const { broken } = presentOf(plugin), runs = plugin.source?.version;
@@ -147,7 +148,7 @@ function browseRow(listed, { source, list, catalog, canOffer, appVersion, ...at 
   else if (offer.kind === "none" && offer.reason === "needs-newer-app") row.problem = `Needs globnotes ${minAppVersion} or later.${appVersion ? ` This server runs ${appVersion}.` : ""}`;
   else if (offer.kind === "none") row.note = REASONS[offer.reason];
   else if (offer.kind !== "gone" && canOffer) {
-    const target = { ...offeredTarget(listed, { offer, source, commit: list.commit }), browsing: true };
+    const target = { ...offeredTarget(listed, { offer, source, commit: list.commit }), browsing: source };
     row.action = isUpdate ? action("Review update", "Review update of", target) : action("Install", "Install", target);
   }
   // Nobody knows now whether it is still true.
@@ -155,11 +156,14 @@ function browseRow(listed, { source, list, catalog, canOffer, appVersion, ...at 
 }
 /** One section for each usable source that was read, in the order of the configuration. */
 export function browseSections({ catalog, lists, ...options }) {
+  // What was said stays in the section it came from. From the Plugins page it
+  // came from none: then the first one with that plugin.
+  const firstWith = id => catalog.sources.find(source => source.usable && lists[source.id]?.name === "listed" && lists[source.id].plugins.some(plugin => plugin.id === id))?.id;
   return (catalog?.sources ?? []).filter(({ id, usable }) => usable && lists[id]).map(({ id }) => {
     const state = lists[id], name = sourceName(id), section = { id, name, status: "", failure: "", rows: [], retryName: `Retry ${name}` };
     if (state.name === "reading") return { ...section, status: `Looking in ${name}...` };
     if (state.name === "failed") return { ...section, failure: state.text };
     if (!state.plugins.length) return { ...section, status: `${name} has no plugins yet.` };
-    return { ...section, rows: state.plugins.map(plugin => browseRow(plugin, { source: id, list: state, catalog, ...options })) };
+    return { ...section, rows: state.plugins.map(plugin => browseRow(plugin, { source: id, list: state, catalog, isShown: target => (target.browsing ?? firstWith(target.id)) === id, ...options })) };
   });
 }
