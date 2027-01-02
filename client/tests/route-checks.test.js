@@ -155,7 +155,7 @@ it("opening a page asks the server each time, also the one opened before", async
 it("the address of a note that was just saved asks nothing, once", async () => {
   const f = await fixture(), { config } = f.answers;
   f.answers.config = () => { throw lost; };
-  announceSavedAddress(f.router, "/b/Renamed#source:L1", () => true);
+  announceSavedAddress(f.router, { fullPath: "/b/Renamed#source:L1", path: "Renamed" }, () => true);
   expect(await f.router.replace("/b/Renamed#source:L1")).toBeUndefined();
   expect([f.where(), f.asked, f.opened.at(-1)]).toEqual([["/b/Renamed#source:L1", "/b/Renamed", 2, "B"], [], "Renamed"]);
   f.answers.config = config;
@@ -165,9 +165,9 @@ it("the address of a note that was just saved asks nothing, once", async () => {
 });
 
 it.each([
-  ["withdrawn", f => announceSavedAddress(f.router, "/b/Renamed", () => true)()],
-  ["no longer current", f => { announceSavedAddress(f.router, "/b/Renamed", () => false); }],
-  ["for another address", f => { announceSavedAddress(f.router, "/b/Other", () => true); }],
+  ["withdrawn", f => announceSavedAddress(f.router, { fullPath: "/b/Renamed", path: "Renamed" }, () => true)()],
+  ["no longer current", f => { announceSavedAddress(f.router, { fullPath: "/b/Renamed", path: "Renamed" }, () => false); }],
+  ["for another address", f => { announceSavedAddress(f.router, { fullPath: "/b/Other", path: "Other" }, () => true); }],
 ])("an announcement %s opens nothing unasked", async (_label, announce) => {
   const f = await fixture();
   announce(f);
@@ -177,7 +177,7 @@ it.each([
 
 it("an announced address in another vault is refused quietly", async () => {
   const f = await fixture(), before = f.where();
-  announceSavedAddress(f.router, "/a/Renamed", () => true);
+  announceSavedAddress(f.router, { fullPath: "/a/Renamed", path: "Renamed" }, () => true);
   expect(aborted(await f.router.replace("/a/Renamed"))).toBe(true);
   expect([f.where(), f.asked, f.checkFailed.mock.calls]).toEqual([before, [], []]);
 });

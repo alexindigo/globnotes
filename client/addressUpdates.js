@@ -13,20 +13,21 @@ export function onlyFragmentDiffers(to, from) {
     to.fullPath.split("#", 1)[0] === from.fullPath.split("#", 1)[0];
 }
 
-/** The note on screen was saved and `fullPath` is its address now. Good for one
- * navigation, while `current` holds. Returns the withdrawal. */
-export function announceSavedAddress(router, fullPath, current) {
-  const announcement = { fullPath, current };
+/** The note on screen was saved as `path`, and `fullPath` is its address now.
+ * Good for one navigation, while `current` holds. Returns the withdrawal. */
+export function announceSavedAddress(router, { fullPath, path }, current) {
+  const announcement = { fullPath, path, current };
   saved.set(router, announcement);
   return () => { if (saved.get(router) === announcement) saved.delete(router); };
 }
 
-/** Uses up a matching announcement. */
+/** Null, or an update with the `path` of the saved note if it is that kind.
+ * Uses up a matching announcement. */
 export function takeAddressUpdate(router, to, from) {
   const announcement = saved.get(router);
   if (announcement?.fullPath === to.fullPath) {
     saved.delete(router);
-    if (announcement.current()) return true;
+    if (announcement.current()) return { path: announcement.path };
   }
-  return onlyFragmentDiffers(to, from);
+  return onlyFragmentDiffers(to, from) ? {} : null;
 }

@@ -172,7 +172,7 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
       // the navigation the user still waits for is worth a message.
       const refuse = error => { if (preparingRoute === to) checkFailed(error); return false; };
       const addressUpdate = takeAddressUpdate(router, to, from);
-      let admitted = addressUpdate ? owner.admitAddress(href) : await owner.prepare(href, options);
+      let admitted = addressUpdate ? owner.admitAddress(href, addressUpdate.path) : await owner.prepare(href, options);
       if (addressUpdate && !admitted) return false;
       if (vaults() !== owner) return false;
       if (admitted?.checkFailed) return refuse(admitted.error);

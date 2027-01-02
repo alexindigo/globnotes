@@ -293,6 +293,7 @@ describe("real App/Note session integration", () => {
       await open();
       updateNote.mockImplementation(async (_from, path, content) => ({ path, content }));
       const content = await editImmediately(), before = window.location.href;
+      wrapper.findComponent({ name: "MarkdownEditor" }).vm.setMarkdown("immediate dirty marker, saved\n");
       visibleButton("Save").click(); await flushPromises();
       state.toasts.length = 0;
       serverDown();
@@ -301,6 +302,12 @@ describe("real App/Note session integration", () => {
       expect(document.querySelector(".cm-content")).toBe(content);
       expect([window.location.href, content.textContent, state.toasts]).toEqual([before, expect.stringContaining("immediate dirty marker"),
         [{ detail: "That page can't be opened right now. Please try again.", severity: "error", closable: false, life: 5000 }]]);
+      // Typing goes on, and the caret's new line reaches the address without the server.
+      state.toasts.length = 0; getConfig.mockClear();
+      await editImmediately(false);
+      expect(await state.router.replace("/NoteA#source:L2")).toBeUndefined();
+      expect([document.querySelector(".cm-content") === content, hasUnsavedWork(), window.location.hash, getConfig.mock.calls, state.toasts])
+        .toEqual([true, true, "#source:L2", [], []]);
     });
 
     it("logging out shows the full-page message and nothing of the vault", async () => {
