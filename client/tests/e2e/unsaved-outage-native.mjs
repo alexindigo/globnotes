@@ -155,6 +155,7 @@ async function admin(baseUrl) {
       const { revision, signature, grants } = await call("access?vault=alpha");
       await call("access?vault=alpha", "PUT", { everybody: level, revision, signature, grants, updateId: createUuid() });
     },
+    brandName: async () => (await call("config?vault=alpha")).brand.name ?? null,
     /** A change that makes every open page of the vault check what it may do. */
     async change() {
       const { policy: { revision, signature }, plugins } = await call("plugin-host?vault=alpha"), { id, enabled } = plugins.find(plugin => plugin.id === "globnotes-callout");
@@ -380,6 +381,15 @@ const session = {
     await page.session.poll(shownButton("Save")); await page.quiet();
     await page.session.button("Save", ".content-column"); await until(async () => await disk("Same") === `${SAME}KEPT`, "all of it is on the disk");
     assertEquals([await page.session.evaluate("window.__sameDocument"), (await page.view()).toasts], [true, []]);
+  },
+
+  async "one 503 to the config: a Settings form keeps its edits, and saves"({ page, baseUrl }) {
+    const { change, brandName } = await admin(baseUrl);
+    await page.load("/alpha/Same", "alphacanary"); await openNativeSettings(page.session, "core:branding"); await fillNativeInput(page.session, "#brand-name", "Draft name"); await page.quiet();
+    let asked = 0; await page.intercept(url => isConfig(url) && asked++ === 0 && "503"); await change();
+    await until(() => asked > 1, "the config is asked again"); await page.session.poll(`document.querySelector("#brand-name")?.value === "Draft name"`); await page.quiet();
+    assertEquals(await brandName(), null);
+    await page.session.button("Save branding", "[data-settings-content]"); await until(async () => await brandName() === "Draft name", "the name is saved");
   },
 
   async "a restart whose first check meets a proxy's 503: the open note can be edited again"({ page, baseUrl, stop, start, disk }) {

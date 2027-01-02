@@ -114,7 +114,7 @@ unsaved text, and asks again until it has an answer.
 |---|---|---|
 | 1 | The config | What the page may do now |
 | 2 | 404 | The vault is not there for this user |
-| 3 | 503, and the vault list says `unavailable` | The vault can't be opened on the server; it is held back without asking again |
+| 3 | 503, and the vault list does not have the vault, or calls it `unavailable` | It can't be opened now; it is held back without asking again |
 | 4 | Anything else: no reply, 408, 429, any other 5xx or 503, a proxy's page | No answer |
 
 A lost vault list is no answer either. An ended sign-in leads to the sign-in page.
