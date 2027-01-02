@@ -570,6 +570,11 @@ catalog, reactivates contributions and subscribes again. The stream's initial
 `hello` refetches once more, covering changes between the read and subscription.
 Vault changes retain their cursor across suspension.
 
+The same owner repeats the session's recovery after an outage
+([vaults](vaults.md#when-the-server-gives-no-answer)). Row 1 does not apply to
+it: until the server has answered, it goes on with the delays of row 2, and
+pauses as in row 5.
+
 `event: conflicts` carries only `{revision}`, with no SSE `id`, paths or count.
 It uses the same authenticated emission queue and lifetime as file events and
 sends the current metadata revision on every reconnect. `vaultChanges.js`

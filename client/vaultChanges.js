@@ -144,7 +144,8 @@ export function createVaultChanges({ open = options => openVaultChanges(options)
     } catch (error) {
       const status = error?.status;
       if (!current()) return;
-      if (TERMINAL_STATUSES.has(status)) { retire(); return; }
+      // A recovery returns its answers. What it throws is none, whatever a proxy calls it.
+      if (!recovery && TERMINAL_STATUSES.has(status)) { retire(); return; }
       // No HTTP answer at all: the stream path itself failed.
       if (mode === "stream" && status === undefined) {
         const at = now(); if (!current()) return;

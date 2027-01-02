@@ -75,7 +75,8 @@ export async function open(scope, { baseUrl }) {
     const { requestId, request } = params, act = rule?.(request.url, request.method);
     const go = () => session.send("Fetch.continueRequest", { requestId });
     if (act === "hold") held.push(Object.assign(go, { url: request.url }));
-    else (act === "drop" ? session.send("Fetch.failRequest", { requestId, errorReason: "ConnectionReset" }) : go()).catch(() => {});
+    else (act === "drop" ? session.send("Fetch.failRequest", { requestId, errorReason: "ConnectionReset" })
+      : act === "503" ? session.send("Fetch.fulfillRequest", { requestId, responseCode: 503 }) : go()).catch(() => {});
   });
   const view = () => session.evaluate(`(() => ({
     path: location.pathname.slice(${prefix.length}) + location.hash, position: history.state?.position,
@@ -84,7 +85,7 @@ export async function open(scope, { baseUrl }) {
   }))()`);
   const page = { session, view, checks,
     quiet: () => waitUntil(() => open.size === 0 ? done() : pending([...open.values()]), { label: "no request is on the way", intervalMs: 25 }),
-    /** From here on, `next(url, method)` decides: "drop" loses the request, "hold" keeps it back. */
+    /** From here on, `next(url, method)` decides: "drop" loses the request, "hold" keeps it back, "503" answers as a proxy does. */
     async intercept(next) { rule = next; await session.send("Fetch.enable", { patterns: [{ urlPattern: "*/_/api/*", requestStage: "Request" }] }); },
     async clear() { rule = null; await session.send("Fetch.disable"); },
     /** The first request that is kept back; call it to let it go. */
@@ -141,6 +142,28 @@ async function refused(page, go, before) {
   assertEquals(await page.view(), { ...before, toasts: [...toasts, REFUSED] });
 }
 
+/** The API as the account that manages both vaults. */
+async function admin(baseUrl) {
+  let token;
+  const call = async (path, method = "GET", body) => {
+    const reply = await fetch(`${baseUrl}${prefix}/_/api/${path}`, { method, headers: { "content-type": "application/json", ...(token && { authorization: `Bearer ${token}` }) }, body: body && JSON.stringify(body) });
+    assertEquals(reply.status, 200); return reply.json();
+  };
+  token = (await call("token", "POST", { username: account.login, password: account.password })).access_token;
+  return {
+    async everybody(level) {
+      const { revision, signature, grants } = await call("access?vault=alpha");
+      await call("access?vault=alpha", "PUT", { everybody: level, revision, signature, grants, updateId: createUuid() });
+    },
+    brandName: async () => (await call("config?vault=alpha")).brand.name ?? null,
+    /** A change that makes every open page of the vault check what it may do. */
+    async change() {
+      const { policy: { revision, signature }, plugins } = await call("plugin-host?vault=alpha"), { id, enabled } = plugins.find(plugin => plugin.id === "globnotes-callout");
+      await call(`plugin-host/${id}/enabled?vault=alpha`, "PUT", { enabled: !enabled, revision, signature });
+    },
+  };
+}
+
 const pages = {
   async "link, quick switcher, other vault, Back, two steps Back and Forward stay, then work"({ page }) {
     await page.load("/alpha/Second", "secondcanary"); await page.push("/beta/Same"); await page.shows("betacanary");
@@ -195,15 +218,7 @@ const pages = {
   },
 
   async "access withdrawn between the click and its check shows nothing of the new page"({ page, baseUrl }) {
-    const call = async (path, method, body, token) => {
-      const reply = await fetch(`${baseUrl}${prefix}/_/api/${path}`, { method, headers: { "content-type": "application/json", ...(token && { authorization: `Bearer ${token}` }) }, body: body && JSON.stringify(body) });
-      assertEquals(reply.status, 200); return reply.json();
-    };
-    const { access_token: token } = await call("token", "POST", { username: account.login, password: account.password });
-    const everybody = async level => {
-      const { revision, signature, grants } = await call("access?vault=alpha", "GET", undefined, token);
-      await call("access?vault=alpha", "PUT", { everybody: level, revision, signature, grants, updateId: createUuid() }, token);
-    };
+    const { everybody } = await admin(baseUrl);
     await everybody("view");
     await page.load("/alpha/Same", "alphacanary");
     await page.intercept(url => url.includes("/_/api/config?") && "hold");
@@ -352,11 +367,59 @@ const drafts = {
   },
 };
 
-const GUEST = new Set(["access withdrawn between the click and its check shows nothing of the new page"]);
+// --- The background check gets no answer ---------------------------------------
+
+const isConfig = url => url.includes("/_/api/config?");
+const shownButton = name => `[...document.querySelectorAll(".content-column button")].some(button => button.innerText.trim() === "${name}" && !button.disabled && button.getClientRects().length)`;
+const session = {
+  async "one 503 to the config: an editor with unsaved text has its vault back without a reload, and saves"({ page, baseUrl, disk }) {
+    const { change } = await admin(baseUrl);
+    await page.load("/alpha/Same", "alphacanary"); await page.source(); await page.session.type("KEPT");
+    await page.session.evaluate("window.__sameDocument = true"); let asked = 0;
+    await page.intercept(url => isConfig(url) && asked++ === 0 && "503"); await change();
+    await until(() => asked > 1, "the config is asked again");
+    await page.session.poll(shownButton("Save")); await page.quiet();
+    await page.session.button("Save", ".content-column"); await until(async () => await disk("Same") === `${SAME}KEPT`, "all of it is on the disk");
+    assertEquals([await page.session.evaluate("window.__sameDocument"), (await page.view()).toasts], [true, []]);
+  },
+
+  async "one 503 to the config: a Settings form keeps its edits, and saves"({ page, baseUrl }) {
+    const { change, brandName } = await admin(baseUrl);
+    await page.load("/alpha/Same", "alphacanary"); await openNativeSettings(page.session, "core:branding"); await fillNativeInput(page.session, "#brand-name", "Draft name"); await page.quiet();
+    let asked = 0; await page.intercept(url => isConfig(url) && asked++ === 0 && "503"); await change();
+    await until(() => asked > 1, "the config is asked again"); await page.session.poll(`document.querySelector("#brand-name")?.value === "Draft name"`); await page.quiet();
+    assertEquals(await brandName(), null);
+    await page.session.button("Save branding", "[data-settings-content]"); await until(async () => await brandName() === "Draft name", "the name is saved");
+  },
+
+  async "a restart whose first check meets a proxy's 503: the open note can be edited again"({ page, baseUrl, stop, start, disk }) {
+    const { change } = await admin(baseUrl);
+    await page.load("/alpha/Same", "alphacanary"); await page.session.evaluate("window.__sameDocument = true"); let refused = 0;
+    await page.intercept(url => isConfig(url) && refused++ === 0 && "503"); await change();
+    await until(() => refused > 0, "the page checks"); await stop(); await start();
+    await page.session.poll(shownButton("Edit"));
+    await page.source(); await page.session.type("AFTER"); await page.session.button("Save", ".content-column");
+    await until(async () => await disk("Same") === `${SAME}AFTER`, "the text is on the disk"); assertEquals(await page.session.evaluate("window.__sameDocument"), true);
+  },
+
+  async "access withdrawn during the outage: nothing newer is shown, and the next answer takes the vault away"({ page, baseUrl, root }) {
+    const { everybody, change } = await admin(baseUrl); await everybody("view");
+    await page.load("/alpha/Same", "alphacanary"); let asked = 0;
+    await page.session.evaluate(`window.__seen = ""; new MutationObserver(() => { window.__seen += document.body.innerText; }).observe(document.body, { childList: true, subtree: true, characterData: true }); true`);
+    await page.intercept(url => isConfig(url) && ++asked && "503"); await change(); await until(() => asked > 1, "the page asks again");
+    await everybody("none"); await Deno.writeTextFile(`${root}/alpha/Same.md`, "# Same\n\nnewercanary\n");
+    page.checks.length = 0; await page.intercept(() => null);
+    await until(() => page.checks.some(isConfig), "the config is answered"); await page.quiet();
+    assertEquals(await page.session.evaluate(`[(window.__seen + document.body.innerHTML).includes("newercanary"), document.body.innerText.trim(), !!document.querySelector('[title="Search"]')]`), [false, "", false]);
+  },
+};
+
+const GUEST = new Set(["access withdrawn between the click and its check shows nothing of the new page",
+  "access withdrawn during the outage: nothing newer is shown, and the next answer takes the vault away"]);
 
 // --- The case ---------------------------------------------------------------
 
-const VARIANTS = { pages, typing, drafts };
+const VARIANTS = { pages, typing, drafts, session };
 async function run() {
   const { variant } = parseFixtureArguments("unsaved-outage-native", Deno.args);
   const parent = Deno.env.get("GLOBNOTES_E2E_ARTIFACTS") ?? await Deno.makeTempDir({ prefix: "unsaved-outage-native-" });
