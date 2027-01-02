@@ -120,7 +120,7 @@ export const VERSION_FILES: VersionFiles = Object.freeze({
     await out.sync();
   },
   async syncDirectory(dir: string) {
-    using handle = openStateDirectory(dir);
+    using handle = await Deno.open(dir, { read: true });
     await handle.sync();
   },
   entries: (dir: string) => Array.fromAsync(Deno.readDir(dir)),

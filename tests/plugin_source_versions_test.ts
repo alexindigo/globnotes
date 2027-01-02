@@ -645,6 +645,28 @@ Deno.test("plugin versions: other work runs while the files are stored", () =>
     assertEquals(order, ["other work", "stored"]);
   }));
 
+Deno.test("plugin versions: no file or folder of a version is opened synchronously while it is stored", () =>
+  withSourceVersions(async (f) => {
+    const versions = f.open();
+    const open = Deno.openSync;
+    const opened: string[] = [];
+    try {
+      Deno.openSync = (file, options) => {
+        if (String(file).startsWith(f.folders)) opened.push(String(file));
+        return open(file, options);
+      };
+      await versions.publish(
+        f.admin(),
+        pluginPackage(ID, "1.0.0", { files: { "lib/deep/x.js": "x" } }),
+        null,
+      );
+    } finally {
+      Deno.openSync = open;
+    }
+    assertEquals(opened, []);
+    assertEquals(numbers(versions), [[ID, "official", ["1.0.0"]]]);
+  }));
+
 Deno.test("plugin versions: a version must be newer than the newest stored one", () =>
   withSourceVersions(async (f) => {
     const versions = f.open();
