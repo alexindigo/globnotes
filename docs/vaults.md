@@ -120,8 +120,9 @@ the index and external-fact subscriptions. Bootstrap, provisioning, their
 identity transaction, version, instance credentials, static app assets, and the
 [shared plugin code and stored source plugin versions](plugin-api.md#shared-installed-code)
 remain instance-wide. Each bundle's plugin manager makes the vault's own plugin
-list from them. Versions no vault accepted are deleted when the service owner is
-created, before any bundle opens.
+list from them. When the service owner is created, before any bundle opens, it
+deletes the versions no vault accepted. It keeps each plugin's newest version, and
+everything while the choices of one registered vault are not known.
 
 1. `preflight` checks the folder, layout, metadata location, and ACL without
    writing anything. Permission checks do not guarantee a later writable open.

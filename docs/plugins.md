@@ -174,7 +174,9 @@ secret redaction and approval handling; they do not create new saved copies.
 Production startup uses this vocabulary.
 
 `<state dir>/plugins.json` is vault policy: `order`, `disabled`, `enabled`,
-`autoEnable` and `revision`. Explicit disabled wins over explicit enabled,
+`accepted`, `autoEnable` and `revision`. A source plugin is on once the vault
+accepted a version, unless it is in `disabled`. For built-in plugins and folders,
+explicit disabled wins over explicit enabled,
 which wins over the auto-enable default (a stated
 `GLOBNOTES_GLOBNOTES_PLUGINS_AUTOENABLE` pins that default and is shown as such in
 Settings). The host Settings modal (gear, bottom-right) owns

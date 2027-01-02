@@ -770,10 +770,23 @@ Deno.test("vault plugins: a start deletes nothing while one vault's choices cann
       return Promise.resolve();
     },
   }, {
+    // Its metadata has a disk of its own, which is not mounted: the empty
+    // mount point is there, and looks like a vault without any choices.
+    before: (root) => Deno.mkdirSync(`${root}/beta/.globnotes`),
+    run(f) {
+      assertEquals(
+        [storedNumbers(f), keptFor(f)],
+        [["1.0.0", "2.0.0", "3.0.0"], kept("beta")],
+      );
+      return Promise.resolve();
+    },
+  }, {
     // A declared vault whose disk was never mounted on this server: what it
     // accepted elsewhere is not known.
-    before: (root) =>
-      Deno.renameSync(`${root}/metadata-of-beta`, `${root}/beta/.globnotes`),
+    before(root) {
+      Deno.removeSync(`${root}/beta/.globnotes`, { recursive: true });
+      Deno.renameSync(`${root}/metadata-of-beta`, `${root}/beta/.globnotes`);
+    },
     env: (root) => ({ GLOBNOTES_GAMMA_PATH: `${root}/never-mounted` }),
     run(f) {
       assertEquals(
@@ -783,8 +796,11 @@ Deno.test("vault plugins: a start deletes nothing while one vault's choices cann
       return Promise.resolve();
     },
   }, {
-    before: (root) =>
-      Deno.mkdirSync(`${root}/never-mounted/.globnotes`, { recursive: true }),
+    before(root) {
+      const metadata = `${root}/never-mounted/.globnotes`;
+      Deno.mkdirSync(metadata, { recursive: true });
+      Deno.writeTextFileSync(`${metadata}/plugins.json`, "{}");
+    },
     env: (root) => ({ GLOBNOTES_GAMMA_PATH: `${root}/never-mounted` }),
     run(f) {
       assertEquals([storedNumbers(f), keptFor(f)], [["1.0.0", "3.0.0"], []]);
@@ -823,7 +839,20 @@ Deno.test("vault plugins: an inactive vault keeps its accepted version, and its 
       return Promise.resolve();
     },
   }, {
-    before: (root) => Deno.renameSync(`${root}/away`, `${root}/gamma`),
+    // Only the empty mount point of its metadata disk is there.
+    before: (root) => Deno.mkdirSync(gamma(root), { recursive: true }),
+    run(f) {
+      assertEquals(
+        [storedNumbers(f), keptFor(f)],
+        [["1.0.0", "2.0.0", "3.0.0", "4.0.0"], kept("gamma")],
+      );
+      return Promise.resolve();
+    },
+  }, {
+    before(root) {
+      Deno.removeSync(`${root}/gamma`, { recursive: true });
+      Deno.renameSync(`${root}/away`, `${root}/gamma`);
+    },
     run(f) {
       assertEquals(
         [storedNumbers(f), keptFor(f)],

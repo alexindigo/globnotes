@@ -44,7 +44,7 @@ the server: a hand edit in the folder is noticed at the next start.
 | 3 | Version | Exactly `x.y.z`, and higher than the newest stored one. The same number is taken only to replace a missing or damaged copy with the same bytes |
 | 4 | Accepting | A vault records the fingerprint and the blocking hooks in `accepted` in its `plugins.json`. It runs that version until it accepts another one |
 | 5 | On or off | On unless the vault turned it off. The automatic switch, its pin and `enabled` do not count |
-| 6 | Cleanup | At start, before any vault opens, versions no vault accepted are deleted, except the newest of each plugin. Nothing is deleted while the choices of one registered vault cannot be read; the log names that vault |
+| 6 | Cleanup | At start, before any vault opens, versions no vault accepted are deleted, except the newest of each plugin. Nothing is deleted while the choices of one registered vault cannot be read; the log names that vault. Without a `plugins.json`, the vault's own `access.json` must be there: an empty folder can be the mount point of a missing disk |
 
 Two vaults can run two versions of one plugin at the same time. Plugin authors:
 a file outside the vaults that your plugin shares must stay readable by both.

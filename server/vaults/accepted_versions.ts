@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 /** Which stored plugin versions some vault still runs, read before any vault
  * opens. */
+import { join } from "@std/path";
+import { validateAcl } from "../auth/acl.ts";
+import { BoundFileStore } from "../config/file_store.ts";
 import { PluginPolicyStore } from "../plugins/data.ts";
 import { matchesObservedRoot, observeRoot } from "./layout.ts";
 import type { VaultRecord, VaultRegistry } from "./registry.ts";
@@ -14,31 +17,37 @@ export type AcceptedVersions =
   /** The name of the first vault whose choices are not known. */
   | { readonly unreadable: string };
 
-/** The vault's own metadata folder is there now. A missing one proves nothing:
- * its disk may not be mounted. */
-function hasOwnMetadata({ metadata }: VaultRecord): boolean {
+/** The folder that is there now belongs to this vault. A readable folder alone
+ * proves nothing: it can be the empty mount point of a disk that is missing. */
+function hasOwnMetadata({ id, metadata }: VaultRecord): boolean {
   const root = observeRoot(metadata.configured, true);
-  return root.identity !== null && root.readable &&
-    matchesObservedRoot(metadata.canonical, root);
+  if (!root.readable || !matchesObservedRoot(metadata.canonical, root)) {
+    return false;
+  }
+  const { raw } = new BoundFileStore(join(root.configured, "access.json"))
+    .capture();
+  // Throws when the file belongs to another vault.
+  return raw !== null && validateAcl(JSON.parse(raw), id).vaultId === id;
 }
 
 /** Undefined when the vault's choices are not known. */
 function acceptedBy(
   vault: VaultRecord,
   active: Snapshot["active"],
-): string[] | undefined {
+): readonly string[] | undefined {
   if (vault.state === "active") {
     const entry = active.find(({ record }) => record.id === vault.id);
     if (!entry?.available) return undefined;
+    // A new vault has no metadata folder until it is opened.
+    if (!vault.metadataObserved) return [];
   }
-  // A new vault has no metadata folder until it is opened.
-  const isNew = vault.state === "active" && !vault.metadataObserved;
   try {
     const accepted = PluginPolicyStore.acceptedFingerprints(
       vault.metadata.configured,
     );
-    // Only now does a policy that does not exist mean "accepts nothing".
-    return isNew || hasOwnMetadata(vault) ? accepted : undefined;
+    if (accepted) return accepted;
+    // Only for its own folder does a missing policy mean "accepts nothing".
+    return hasOwnMetadata(vault) ? [] : undefined;
   } catch {
     return undefined;
   }
