@@ -26,8 +26,11 @@ Built-in plugins and folders are checked on every read. A change reaches every
 vault, whichever vault noticed it. Browser code is identified by its installed
 fingerprint across server restarts.
 
-Nothing is fetched on startup or when plugins are listed, and vault-local plugin
-folders are not moved by themselves.
+Nothing is fetched on startup or when plugins are listed. Without the press of a
+button, only the [daily check](#the-daily-check) contacts a source, and it is off
+by default.
+
+Vault-local plugin folders are not moved by themselves.
 
 ### Source plugins
 
@@ -39,7 +42,7 @@ the server: a hand edit in the folder is noticed at the next start.
 
 | # | Rule | Detail |
 |---|---|---|
-| 1 | Who stores | A live Admin of a vault on this server, from a source the operator allows and gave an address |
+| 1 | Who stores | A live Admin of a vault on this server, from a source the operator allows and gave an address. Without an Admin, only the [daily check](#the-daily-check), and only newer versions of a plugin that a vault updates by itself |
 | 2 | Who owns an ID | The source it was first installed from. Another source is refused, and so is an ID that is built in or has a folder. If an app upgrade makes an installed ID built in, its source can still update it. Only vaults that accepted a version before keep it and its updates; the others get the built-in plugin |
 | 3 | Version | Exactly `x.y.z`, and higher than the newest stored one. The same number is taken only to replace a missing or damaged copy with the same bytes |
 | 4 | Commit | Only the newest commit this server read from the source since it started. Any other one is refused: browse again. A version the source withdrew can't be installed once the server read a newer commit |
@@ -109,16 +112,17 @@ The Admin plugin list (`GET /_/api/plugin-host`) says where each plugin came fro
 
 #### Automatic updates
 
-"Update plugins automatically" is a setting of each vault, off by default. There
-is no button for it yet: a vault Admin sends `PUT /_/api/plugin-host/policy` with
-`autoUpdate`, `revision` and `signature`, and the operator can
-[pin it](configuration.md#plugin-deployment-pins). It belongs to the vault, and
+"Update plugins automatically" in Settings -> Plugins is a setting of each vault,
+off by default. It is shown when the server has a source it can use. A script of
+a vault Admin sends `PUT /_/api/plugin-host/policy` with `autoUpdate`, `revision`
+and `signature`. The operator can [pin it](configuration.md#plugin-deployment-pins);
+then Settings shows its value without a switch. It belongs to the vault, and
 stays when the Admin who turned it on leaves.
 
 **What it means:** new code from the source runs in the vault without anyone
-looking at it first. The limits below are all that is checked. The setting
-contacts no source: it takes versions that are already on the server, such as one
-another vault installed.
+looking at it first. The limits below are all that is checked. The versions come
+from the [daily check](#the-daily-check), or from another vault that installed
+them.
 
 The vault takes the newest stored version of a source plugin if all of this is
 true, and everything is checked again right before the vault's choice is written:
@@ -140,6 +144,31 @@ approval, a blocked one stays blocked. The vault looks when it opens, and when a
 version is stored or its plugins, choices or approvals change.
 
 Versions that no vault runs any more stay on disk until the next server start.
+
+#### The daily check
+
+The server looks for new versions once a day at each source that is wanted: an
+open vault has automatic updates on, and runs a plugin from that source that is
+on and intact. While no source is wanted, no timer runs and nothing is sent.
+
+It reads the source's `registry.json`, then downloads each plugin that a vault
+updates by itself and that is newer than the newest stored version. It only
+stores them. Each vault then decides by the limits above, so a version that wants
+more waits for a review, already downloaded. It never installs a new plugin.
+
+| # | Rule | Detail |
+|---|---|---|
+| 1 | When | The server looks every 15 minutes for a source that is due, never in the first 15 minutes, and checks one after the other |
+| 2 | How often | At most one check per source in 24 hours, also after a failure or a restart, or when the setting is turned off and on. Browsing and installing do not count |
+| 3 | Record | `plugin-source-checks.json` in the instance metadata. The time is saved before the request; if that fails, nothing is sent |
+| 4 | Wrong times | A record that can't be read, or has a time in the future, starts the 24 hours again. A clock that was wrong before a restart can't be noticed |
+| 5 | Turned off meanwhile | Turning the setting or the plugin off, closing the vault or stopping the server cancels a running check |
+| 6 | Failures | One warning in the log, with the source, the plugin and a code. One plugin or source that fails does not stop the others |
+
+In the Admin plugin list, a source this vault wants has `lastCheck`: null before
+the first check, else `at` (a date) and `failure` (null or a code). The codes are
+those of [installing](#installing-and-updating), `postponed` for a check that
+waits because of rule 4, and `check-failed` for an error on this server.
 
 ### Pinned settings
 

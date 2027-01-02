@@ -4,10 +4,8 @@
     <PluginTrustNotice />
     <p v-if="sources?.restart" role="alert" class="settings-help text-theme-danger" data-plugin-sources-restart>{{ sources.restart }}</p>
     <PluginStepNotice v-if="stepNotice" ref="pageNotice" :notice="stepNotice.notice" :unknown="stepNotice.unknown" :on-check="onVersionCheck" />
-    <SettingRow class="plugin-policy-row" :class="{ 'mb-2': autoEnable.help }" label="Turn on new plugins automatically" :help="autoEnable.help || undefined" :as="autoEnable.canToggle ? 'control' : 'value'" :pin="autoEnable.note" short>
-      <template #default="{ id, labelledby, describedby }"><Toggle v-if="autoEnable.canToggle" :id="id" :aria-labelledby="labelledby" :aria-describedby="describedby" :is-on="autoEnable.value" @click="onAutoEnable" /><span v-else class="settings-text">{{ autoEnable.value ? 'On' : 'Off' }}</span></template>
-    </SettingRow>
-    <InventoryRecovery v-if="autoEnable.recovery" :recovery="autoEnable.recovery" :on-review="onPolicyReview" :on-retry="onPolicyRetry" :on-discard="onPolicyDiscard" />
+    <PluginPolicyRow name="auto-enable" label="Turn on new plugins automatically" :view="autoEnable" :on-toggle="onAutoEnable" :on-review="onPolicyReview" :on-retry="onPolicyRetry" :on-discard="onPolicyDiscard" />
+    <PluginPolicyRow v-if="autoUpdate" name="auto-update" label="Update plugins automatically" :view="autoUpdate" :on-toggle="onAutoUpdate" :on-review="onPolicyReview" :on-retry="onPolicyRetry" :on-discard="onPolicyDiscard" />
     <PluginSourcesRow v-if="sources" :text="sources.text" />
     <p class="sr-only" role="status" data-plugin-opening>{{ rows.some(row => row.opening) ? 'Opening...' : '' }}</p>
     <SettingsSection v-for="group in groups" :key="group.id" :title="group.title" :class="{ 'mt-4': group.title }" :data-plugin-group="group.id"><div>
@@ -35,15 +33,15 @@ import Toggle from './Toggle.vue';
 import CustomButton from './CustomButton.vue';
 import InventoryRecovery from './settings/InventoryRecovery.vue';
 import PluginTrustNotice from './PluginTrustNotice.vue';
-import SettingRow from './settings/SettingRow.vue';
+import PluginPolicyRow from './settings/PluginPolicyRow.vue';
 import SettingsSection from './settings/SettingsSection.vue';
 import PluginSourcesRow from './settings/PluginSourcesRow.vue';
 import PluginStepNotice from './settings/PluginStepNotice.vue';
 import PluginRow from './settings/PluginRow.vue';
 import PluginPermissions from './settings/PluginPermissions.vue';
-const props = defineProps({ groups:{type:Array,default:()=>[]}, autoEnable:{type:Object,default:()=>({})},
+const props = defineProps({ groups:{type:Array,default:()=>[]}, autoEnable:{type:Object,default:()=>({})}, autoUpdate:Object,
   sources:Object, stepNotice:Object, reviewing:String, onVersionReview:Function, onVersionCheck:Function,
-  onOpenPage:Function, onAutoEnable:Function, onEnabled:Function, onExpansion:Function,
+  onOpenPage:Function, onAutoEnable:Function, onAutoUpdate:Function, onEnabled:Function, onExpansion:Function,
   onPolicyReview:Function, onPolicyRetry:Function, onPolicyDiscard:Function,
   onMaster:Function, onHost:Function, onReview:Function, onRetry:Function, onDiscard:Function });
 const rows = computed(() => props.groups.flatMap(group => group.rows));

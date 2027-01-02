@@ -21,6 +21,15 @@ vi.mock("../api.js", () => ({
   getPluginHostCatalog: vi.fn(async () => ({ plugins: [] })), openPluginHostEvents: vi.fn(async () => () => {}),
 }));
 vi.mock("../noteIndex.js", () => ({ refreshNoteIndex: vi.fn() }));
+// The real draft timer, with its calls on record.
+const draftTimer = vi.hoisted(() => vi.fn());
+vi.mock("../draftSchedule.js", async importOriginal => {
+  const { createDraftSchedule } = await importOriginal();
+  return { createDraftSchedule(write) {
+    const schedule = createDraftSchedule(write);
+    return { changed() { draftTimer("changed"); schedule.changed(); }, cancel() { draftTimer("cancel"); schedule.cancel(); } };
+  } };
+});
 
 const controllers = [];
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
@@ -367,14 +376,16 @@ describe("a note load whose reply was lost", () => {
   });
 
   it("a later try resets no draft, save owner or edit state", async () => {
-    const reset = vi.fn();
-    const f = fixture({ read: vi.fn().mockRejectedValueOnce(lost).mockResolvedValue(good),
-      saveOwnerFactory: options => { const owner = createNoteSaveOwner(options); return { ...owner, reset() { reset(); owner.reset(); } }; } });
-    const calls = () => [reset, f.drafts.release, f.drafts.captureRecovery, f.drafts.clear, f.preview.cancel].map(spy => spy.mock.calls.length);
+    const reset = vi.fn(), persist = vi.fn();
+    const f = fixture({ read: vi.fn().mockRejectedValueOnce(lost).mockRejectedValueOnce(lost).mockResolvedValue(good),
+      saveOwnerFactory: options => { const owner = createNoteSaveOwner(options); return { ...owner, reset() { reset(); owner.reset(); }, persistDraft() { persist(); owner.persistDraft(); } }; } });
+    const calls = () => [reset, f.drafts.release, draftTimer, persist, f.drafts.save, f.drafts.captureRecovery, f.drafts.clear, f.preview.cancel].map(spy => spy.mock.calls.length);
     await f.controller.mount();
     const before = calls();
-    expect(before.slice(0, 2)).toEqual([1, 1]);
+    expect(before.slice(0, 3)).toEqual([1, 1, 1]);
     await vi.advanceTimersByTimeAsync(500);
+    expect([f.controller.state.loadStatus, calls()]).toEqual(["retrying", before]);
+    await vi.advanceTimersByTimeAsync(1000);
     expect([f.controller.state.loadStatus, calls()]).toEqual(["loaded", before]);
   });
 
@@ -427,6 +438,103 @@ describe("a note load whose reply was lost", () => {
     expect(f.adapters.read).toHaveBeenCalledOnce();
     pageLifetime.setVisible(true); await vi.advanceTimersByTimeAsync(500);
     expect(shown(f)).toEqual(["loaded", "# Loaded", false]);
+  });
+});
+
+describe("a draft of unsaved text", () => {
+  // Before, not after: the editors of the test before this one leave theirs when they close.
+  beforeEach(() => { localStorage.clear(); sessionStorage.clear(); });
+  const store = (account = "alice", vaultId = "vault") => createIdentityNoteDraftStore({ prefix: "/drafts", identity: () => ({
+    principal: { kind: "account" }, accountId: account, vaultId }), tokens: { isCurrentTokenStored: () => true } });
+  /** What a reload would offer. */
+  const offered = (path = "folder/P") => { const draft = store().captureRecovery(path, 0); return draft && [draft.content, draft.base]; };
+  async function editing(options, context) {
+    const f = fixture({ drafts: store(), ...options }, context); await f.controller.mount();
+    if (!context?.query) f.enter(); else { f.port.setMarkdown(""); f.controller.registerEditor(f.port); }
+    return f;
+  }
+
+  it("holds the newest text and its merge base when the editor is removed", async () => {
+    const f = await editing();
+    f.input("first"); await vi.advanceTimersByTimeAsync(1000); f.input("first, newer");
+    expect(offered()).toEqual(["first", "Seed"]);
+    f.controller.dispose();
+    expect(offered()).toEqual(["first, newer", "Seed"]);
+  });
+
+  it("holds text typed right before a change from Source to WYSIWYG, if the editor is removed in between", async () => {
+    const f = await editing();
+    f.input("typed just now");
+    f.controller.setEditorMode("wysiwyg", false); f.controller.registerEditor(null);
+    f.controller.dispose();
+    expect(offered()).toEqual(["typed just now", "Seed"]);
+  });
+
+  it("holds the newest text when another note takes the editor's place", async () => {
+    const f = await editing();
+    f.input("typed just now"); f.context.path = "Latest"; await f.controller.init();
+    expect([offered(), offered("Latest")]).toEqual([["typed just now", "Seed"], null]);
+  });
+
+  it("holds text that a Save did not get through", async () => {
+    updateNote.mockRejectedValue(new Error("Network Error"));
+    const f = await editing();
+    f.input("sent"); f.controller.saveHandler(); await flush(); f.input("sent, newer");
+    f.controller.dispose();
+    expect(offered()).toEqual(["sent, newer", "Seed"]);
+  });
+
+  it("holds the text of a new note", async () => {
+    const f = await editing({}, { path: undefined, query: { path: "Idea" } });
+    f.input("new text"); f.controller.dispose();
+    expect(offered("Idea")).toEqual(["new text", undefined]);
+  });
+
+  it.each([
+    ["a clean editor", () => {}],
+    ["text typed and taken back", f => { f.input("x"); f.input("Seed"); }],
+    ["text the user discarded", f => { f.input("x"); f.participant().discard({ departing: true }); }],
+    ["a full save", async f => { updateNote.mockImplementation(async (_from, path, content) => ({ path, content })); f.input("saved"); f.controller.saveHandler(); await flush(); }],
+  ])("is not left by %s", async (_label, act) => {
+    const f = await editing();
+    await act(f); f.controller.dispose();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(offered()).toBeNull();
+  });
+
+  it.each([
+    ["nothing typed", () => {}], ["discarded", f => { f.input("x"); f.participant().discard(); }],
+  ])("is not left by a new note with %s", async (_label, act) => {
+    const f = await editing({}, { path: undefined, query: { path: "Idea" } });
+    act(f); f.controller.dispose();
+    expect(offered("Idea")).toBeNull();
+  });
+
+  it("is written for the same account only", async () => {
+    const identity = ref("alice"), f = await editing({ sessionKey: () => identity.value, ownerScope: () => identity.value });
+    f.input("Alice's text"); identity.value = "bob";
+    f.controller.dispose();
+    expect([offered(), store("bob").captureRecovery("folder/P", 0)]).toEqual([null, null]);
+  });
+
+  it("is written during steady typing without a pause", async () => {
+    const f = await editing();
+    for (let word = 1; word <= 12; word++) { f.input(`${word} words`); await vi.advanceTimersByTimeAsync(500); }
+    // The first word came at 0 s; the eleventh after the 5 s were up.
+    expect(offered()).toEqual(["10 words", "Seed"]);
+  });
+
+  it("is not put off by session renewals during steady typing", async () => {
+    const session = ref(0), f = await editing({ sessionKey: () => session.value, ownerScope: () => "alice" });
+    for (let word = 1; word <= 10; word++) { f.input(`${word} words`); if (word % 3 === 0) session.value++; await vi.advanceTimersByTimeAsync(500); }
+    expect(offered()).toEqual(["10 words", "Seed"]);
+  });
+
+  it("is still written when the session is renewed while typing", async () => {
+    const session = ref("first"), f = await editing({ sessionKey: () => session.value, ownerScope: () => "alice" });
+    f.input("typed before the renewal"); session.value = null; session.value = "renewed";
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(offered()).toEqual(["typed before the renewal", "Seed"]);
   });
 });
 
@@ -1378,6 +1486,17 @@ describe("note workflow ownership", () => {
     expect(f.port.setMarkdown).toHaveBeenCalledWith("Seed"); expect(f.controller.state.editMode).toBe(false);
     expect(f.adapters.publish).toHaveBeenCalledWith(TOPICS.NOTE_EDIT_END, { path: "folder/P" });
   });
+  it("a discard on the way to another page closes the editor only when that page opens", async () => {
+    const f = fixture(); await f.controller.mount(); f.enter(); f.input("Work");
+    expect(f.participant().discard({ departing: true })).toBe(true);
+    // The other page may still be refused; the address says the editor is open.
+    expect([f.controller.state.editMode, f.controller.currentBuffer(), f.controller.isDirty()]).toEqual([true, "Seed", false]);
+    const target = f.to();
+    expect(await f.controller.gateNavigation(target)).toBe(true);
+    expect(f.controller.state.editMode).toBe(true);
+    f.commitRoute(target);
+    expect(f.controller.state.editMode).toBe(false);
+  });
   it("delete rechecks work that appeared after confirmation opened", async () => {
     const f = fixture(); await f.controller.mount(); f.enter(); await f.controller.deleteHandler();
     expect(f.controller.state.isDeleteModalVisible).toBe(true); f.input("New work");
@@ -1574,14 +1693,14 @@ describe("note workflow ownership", () => {
     await vi.advanceTimersByTimeAsync(120);
     expect(f.router.replace).not.toHaveBeenCalled(); expect(f.router.push).not.toHaveBeenCalled();
   });
-  it.each(["exit", "resource-reset"])("%s retires new-note title and draft timers", async ending => {
+  it.each([["exit", []], ["resource-reset", [["Initial", "# Obsolete title", 1]]]])("%s retires new-note title and draft timers", async (ending, kept) => {
     const f = fixture({}, { path: undefined, query: { path: "Initial" } }); await f.controller.mount();
     f.controller.registerEditor(f.port); f.input("# Obsolete title");
-    expect(vi.getTimerCount()).toBe(2);
+    expect(vi.getTimerCount()).toBe(3);
     if (ending === "exit") f.participant().discard();
     else { f.context.path = "Latest"; await f.controller.init(); }
-    expect(vi.getTimerCount()).toBe(0);
-    await vi.advanceTimersByTimeAsync(1000); expect(f.drafts.save).not.toHaveBeenCalled();
+    expect([vi.getTimerCount(), f.drafts.save.mock.calls]).toEqual([0, kept]);
+    await vi.advanceTimersByTimeAsync(5000); expect(f.drafts.save.mock.calls).toEqual(kept);
     expect(f.controller.state.editBasename).not.toBe("Obsolete title");
   });
   it.each(["exit", "mode-switch", "resource-reset"])("%s retires the pending preview timer", async ending => {

@@ -4,7 +4,6 @@
 import * as path from "@std/path";
 import { sourceName } from "../../shared/plugin_source.ts";
 import { createUuid } from "../../shared/uuid.ts";
-import type { VaultAuthorityLease } from "../auth/authority.ts";
 import type { InstanceSessions } from "../auth/sessions.ts";
 import {
   type PublicationOutcome,
@@ -28,7 +27,11 @@ import {
   text,
 } from "./contracts.ts";
 import { blockingHooks, guardsOf } from "./guards.ts";
-import { assertMayInstallOrUpdate } from "./installation_policy.ts";
+import {
+  assertMayStore,
+  assertMayStoreFrom,
+  type StoreAuthority,
+} from "./installation_policy.ts";
 import {
   type CodeFile,
   codeFingerprint,
@@ -73,7 +76,7 @@ interface VersionsRecord {
   readonly plugins: readonly StoredPlugin[];
 }
 
-/** A plugin as `readPluginFiles` returns it. */
+/** A plugin as the source reader returns it. */
 export interface PluginPackage {
   readonly sourceId: string;
   readonly commit: string;
@@ -495,7 +498,7 @@ export function openSourceVersions(options: {
 
   /** Every condition of a publication, as the facts are now. */
   function assertMayPublish(
-    owner: VaultAuthorityLease,
+    authority: StoreAuthority,
     { id, sourceId, version }: ReadPackage,
     { expected, assertSource }: PublicationTerms,
     fingerprint?: string,
@@ -523,6 +526,7 @@ export function openSourceVersions(options: {
       refuse("plugin_built_in", `Plugin '${id}' is built in.`);
     }
     const newest = plugin?.versions.at(-1)?.version ?? null;
+    let repair = false;
     if (newest !== expected) {
       refuse(
         "plugin_version_changed",
@@ -543,9 +547,14 @@ export function openSourceVersions(options: {
           `The source changed plugin '${id}' without a new version number.`,
         );
       }
+      repair = true;
     }
     // The checks above can outlast the session. Authority is always the last.
-    assertMayInstallOrUpdate(owner, sourceId, policy);
+    assertMayStore(
+      authority,
+      { id, sourceId, owner: plugin?.sourceId, repair },
+      policy,
+    );
   }
 
   /** The record with this version added, or its damaged copy replaced. */
@@ -618,15 +627,15 @@ export function openSourceVersions(options: {
   /** Has its own turn. Other work runs while the files are stored, so every
    * condition is checked again in the last step, which does not wait. */
   async function commit(
-    owner: VaultAuthorityLease,
+    authority: StoreAuthority,
     code: ReadPackage,
     terms: PublicationTerms,
   ): Promise<PublishedVersion> {
     function assertActive(): void {
       admission.assertCurrent();
-      owner.lease.assertCurrent();
+      authority.lease.assertCurrent();
     }
-    assertMayPublish(owner, code, terms);
+    assertMayPublish(authority, code, terms);
     const folder = createUuid();
     const generation = path.join(folders, folder);
     const dir = path.join(generation, code.id);
@@ -642,8 +651,8 @@ export function openSourceVersions(options: {
       operation = createOperationLease("live", [() => {
         assertGeneration(generation, owned);
         plainDirectory(dir);
-        assertMayPublish(owner, code, terms, fingerprint);
-      }], [admission, owner.lease]);
+        assertMayPublish(authority, code, terms, fingerprint);
+      }], [admission, authority.lease]);
       const outcome = publishRecord(
         withVersion(code, fingerprint, folder),
         operation.lease,
@@ -684,15 +693,15 @@ export function openSourceVersions(options: {
    * newest stored version the caller saw, or null. `assertSource` refuses what
    * the source does not offer any more. */
   async function publish(
-    owner: VaultAuthorityLease,
+    authority: StoreAuthority,
     input: PluginPackage,
     expected: string | null,
     assertSource: () => void = () => {},
   ): Promise<PublishedVersion> {
-    assertMayInstallOrUpdate(owner, input.sourceId, policy);
+    assertMayStoreFrom(authority, input.sourceId, policy);
     const code = readPackage(input);
     return await turns.run(() =>
-      commit(owner, code, { expected, assertSource })
+      commit(authority, code, { expected, assertSource })
     );
   }
 

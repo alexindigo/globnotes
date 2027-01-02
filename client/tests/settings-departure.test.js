@@ -276,21 +276,21 @@ describe("every row of the silent refusals", () => {
     g.update.mockResolvedValue({ id: "home", revision: 2 }); g.read.mockRejectedValue(lost());
     expect(await g.controller.resolveDeparture("leaving", "save")).toEqual(PROCEED);
   });
-  it("row 7: a lost plugin switch is unconfirmed, a slow one busy, a refused one can be discarded", async () => {
-    const f = inventory(); f.writePolicy.mockRejectedValueOnce(lost()); await f.controller.setAutoEnable(false);
+  it.each(["setAutoEnable", "setAutoUpdate"])("row 7: a lost plugin switch is unconfirmed, a slow one busy, a refused one can be discarded: %s", async set => {
+    const f = inventory(); f.writePolicy.mockRejectedValueOnce(lost()); await f.controller[set](false);
     expect(await f.controller.resolveDeparture("leaving")).toEqual(blocked("unconfirmed", pluginsPage));
     const read = Promise.withResolvers(); f.refreshCatalog.mockReturnValueOnce(read.promise);
     const review = f.controller.review(), leaving = f.controller.resolveDeparture("leaving"); read.resolve({ status: "accepted", catalog: f.catalog });
     expect([await review, await leaving]).toEqual([true, KEPT]);
     vi.useFakeTimers(); const slow = inventory(), wire = Promise.withResolvers(); slow.writePolicy.mockReturnValueOnce(wire.promise);
-    void slow.controller.setAutoEnable(false); const waiting = slow.controller.resolveDeparture("leaving"); await vi.advanceTimersByTimeAsync(10_002);
+    void slow.controller[set](false); const waiting = slow.controller.resolveDeparture("leaving"); await vi.advanceTimersByTimeAsync(10_002);
     expect(await waiting).toEqual(blocked("busy", pluginsPage)); wire.reject(lost());
-    const no = inventory({ confirm: async () => "discard" }); no.writePolicy.mockRejectedValueOnce({ response: { data: { code: "policy_pinned" } } }); await no.controller.setAutoEnable(false);
+    const no = inventory({ confirm: async () => "discard" }); no.writePolicy.mockRejectedValueOnce({ response: { data: { code: "policy_pinned" } } }); await no.controller[set](false);
     expect([await no.controller.resolveDeparture("leaving"), no.controller.hasWork()]).toEqual([PROCEED, false]);
   });
-  it("row 7: a saved switch whose result was not read says that it was saved", async () => {
+  it.each(["setAutoEnable", "setAutoUpdate"])("row 7: a saved switch whose result was not read says that it was saved: %s", async set => {
     const f = inventory(); f.writePolicy.mockResolvedValueOnce({ policy: { revision: 1, signature: "n" } }); f.refreshCatalog.mockResolvedValueOnce({ status: "error" });
-    await f.controller.setAutoEnable(false);
+    await f.controller[set](false);
     expect(await f.controller.resolveDeparture("leaving")).toEqual(blocked("unconfirmed", pluginsPage, { saved: true }));
   });
   it("row 8: a permission write that ends unknown while leaving waits is unconfirmed until a check answers", async () => {

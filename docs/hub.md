@@ -586,9 +586,18 @@ instance API after this fact; local drafts and key-input ownership survive reads
 Failed list/comparison reads retry independently with bounded backoff, paused
 while the page lifetime is inactive and retired with their account/selection.
 `client/readRetry.js` owns that repeat for every read that uses it, with the
-outcomes and delays of row 2 of the reconnect rule above.
+outcomes and delays of row 2 of the reconnect rule above. The open note's render
+(`client/serverViewer.js`), including the plugin list it reads first, and the
+first read of a note (`client/noteController.js`) use it too: the page says it is
+trying again until the note is there. Any other refusal and an error of the
+client itself are final.
 Definitive authority/identity rejections retain explicit recovery. Read retries
 never resend resolutions or accept a stale pair on the person's behalf.
+
+Editing does not depend on the server answering. Moving through the open note,
+changing the editor mode and typing send no request that could fail; a page that
+can't be checked is not opened, and the open one stays
+([vaults](vaults.md#when-a-page-cant-be-opened)).
 
 This keeps open streams to visible tabs: on plain HTTP each stream holds one of
 the browser's few HTTP/1.1 connections per host, shared by all tabs.

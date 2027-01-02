@@ -76,7 +76,7 @@ export function canonicalVaultRoute(route, target, prefix = "") {
 export function createVaultState({ prefix = readPathPrefix(),
   io = createIdentityApi({ tokens: activeTokenStorage(), prefix }),
   captureCredential = () => activeTokenStorage().capture(),
-  resolve = resolveParticipants, acceptProjection = () => true, refused = () => {},
+  resolve = resolveParticipants, acceptProjection = () => true, liveProjection = () => null,
 } = {}) {
   const registry = shallowRef(empty), selected = shallowRef(null);
   let disposed = false, latestRead, latestRoute, selection, principal = null, acceptedRoute;
@@ -134,6 +134,45 @@ export function createVaultState({ prefix = readPathPrefix(),
     return target ? canonicalVaultRoute(acceptedRoute, target, prefix) : null;
   }
 
+  function select({ credential }, target, config) {
+    // Retained work belongs to the account and vault, not one login.
+    // Live route admissions and requests still check their credential.
+    const previous = selection, ownerKey = identityOwnerKey(config);
+    const lineage = previous?.ownerKey === ownerKey && previous.target?.id === target?.id ? previous.lineage : {};
+    return selection = Object.freeze({ target, ownerKey, lineage, current: bindContext(() =>
+      !disposed && selection?.lineage === lineage && credential()) });
+  }
+
+  /** Admits an address of the page that is already open (addressUpdates.js).
+   * It shows nothing new, so the live session answers instead of the server:
+   * it must still read the accepted vault, and the address must mean the open
+   * page in it, or the note `path` that was just saved. The same address can
+   * come to mean another note when the layout changes. */
+  function admitAddress(href, path = acceptedRoute?.path) {
+    if (disposed) return null;
+    const entry = latestRoute = { credential: captureCredential() };
+    const opened = selection, route = locate(href), target = route.target ?? null;
+    function admissible() {
+      const live = liveProjection();
+      if (!owns(entry, () => latestRoute) || !opened || selection !== opened || !live) return null;
+      const now = locate(href);
+      if (["invalid", "unavailable"].includes(now.kind) || now.target?.id !== opened.target?.id || now.path !== path) return null;
+      return !target || live.vaultId === target.id && live.capabilities?.canRead && !live.principal?.passwordChangeRequired ? live : null;
+    }
+    const projection = admissible();
+    let committed = false;
+    return projection && Object.freeze({ route: Object.freeze(route), target, projection, current: () => !!admissible(), commit() {
+      const live = admissible();
+      if (committed || !live) return false;
+      committed = true;
+      select(entry, target, live);
+      acceptedRoute = route; selected.value = target;
+      return true;
+    } });
+  }
+
+  /** Asks the server whether this address may be shown. An error is not an
+   * answer: it is reported as `checkFailed`, and the caller stays where it is. */
   function prepare(href, options) {
     if (disposed) return Promise.resolve(null);
     const entry = latestRoute = { credential: captureCredential() };
@@ -155,13 +194,7 @@ export function createVaultState({ prefix = readPathPrefix(),
         return Object.freeze({ route: Object.freeze(route), target, projection: config, current, commit() {
           if (committed || !current() || selection !== previous) return false;
           committed = true;
-          // Retained work belongs to the account and vault, not one login.
-          // Live route admissions and requests still check their credential.
-          const ownerKey = identityOwnerKey(config);
-          const lineage = previous?.ownerKey === ownerKey && previous.target?.id === target?.id ? previous.lineage : {};
-          const scope = Object.freeze({ target, ownerKey, lineage, current: bindContext(() =>
-            !disposed && selection?.lineage === lineage && entry.credential()) });
-          selection = scope;
+          const scope = select(entry, target, config);
           if (acceptProjection(config, scope, previous) === false) {
             if (selection === scope) selection = previous;
             return false;
@@ -177,15 +210,14 @@ export function createVaultState({ prefix = readPathPrefix(),
         if ((error.response?.status ?? error.status) === 401) {
           return Object.freeze({ authenticationRefused: true, current: ownsRoute });
         }
-        refused(error);
-        return null;
+        return Object.freeze({ checkFailed: true, error, current: ownsRoute });
       }
     });
   }
 
   return Object.freeze({
     snapshot: () => Object.freeze({ ...visibleRegistry(), selected: currentScope()?.target ? selected.value : null }),
-    currentScope, retainedTarget: () => selection?.target ?? null, latestTarget, locate, canonical, refresh, prepare,
+    currentScope, retainedTarget: () => selection?.target ?? null, latestTarget, locate, canonical, refresh, prepare, admitAddress,
     transportScope() {
       const retained = selection;
       if (disposed || !retained?.target) return null;

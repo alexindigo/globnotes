@@ -81,7 +81,7 @@
             <PluginInventorySettingsPage v-else-if="currentPage.kind === 'plugins'"
               :groups="pluginRowGroups" :sources="pluginSources" :step-notice="pluginStepNotice" :reviewing="pluginReview?.id"
               :on-version-review="target=>session.sources.openReview(target)" :on-version-check="()=>session.sources.check()"
-              :auto-enable="autoEnableView" :on-expansion="toggleExpansion"
+              :auto-enable="autoEnableView" :auto-update="autoUpdateView" :on-auto-update="toggleAutoUpdate" :on-expansion="toggleExpansion"
               :on-open-page="selectPage" :on-auto-enable="toggleAutoEnable" :on-enabled="togglePluginRow"
               :on-policy-review="session.inventory.review" :on-policy-retry="session.inventory.retry" :on-policy-discard="discardInventoryChoice"
               :on-master="session.togglePermissionMaster" :on-host="session.permissionHostAction"
@@ -195,7 +195,7 @@ const session = createSettingsSession({
 });
 const { core, permissions, pageState,
   openSettings, selectPage, requestClose, requestCreateVault, requestSelectVault, reloadCurrentPage, decideDeparture,
-   togglePluginRow, toggleAutoEnable, discardInventoryChoice, managePlugin, toggleExpansion,
+   togglePluginRow, toggleAutoEnable, toggleAutoUpdate, discardInventoryChoice, managePlugin, toggleExpansion,
    discardPermission, resolveRisk,
   resetCoreBranding, parentPath, closePathChoice, browseField, loadPathChoices, selectPath,
 } = session;
@@ -203,7 +203,7 @@ const { brandingSnapshot, keybindingSnapshot, appearanceSnapshot, driverSnapshot
   riskVisible, riskTitle, riskMessage, riskConfirmText, riskConfirmStyle, pathChoice, pathEntries, pathChoiceError, pathLoading, pathCrumbs,
   departureVisible, departureMessage, departureCanSave, departureConfirmText, departureNotice,
     groupedPages, currentSnapshot, currentPage, currentPageStatus,
-   pluginRowGroups, pluginSources, pluginStepNotice, pluginReview, autoEnableView, pluginPageHeader,
+   pluginRowGroups, pluginSources, pluginStepNotice, pluginReview, autoEnableView, autoUpdateView, pluginPageHeader,
 } = toRefs(session.state);
 
 function captureKey(event) {

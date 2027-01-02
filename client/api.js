@@ -538,10 +538,11 @@ export async function putPluginEnabled(id, enabled, policy) {
   }
 }
 
-export async function putPluginPolicy(autoEnable, policy) {
+/** `setting` is `{ autoEnable }` or `{ autoUpdate }`. */
+export async function putPluginPolicy(setting, policy) {
   try {
     const response = await api.put("plugin-host/policy", {
-      autoEnable,
+      ...setting,
       revision: policy.revision,
       signature: policy.signature,
     });
