@@ -36,6 +36,12 @@ export function operationError(error) {
         message: data.detail ||
           "Some changes could not be completed. Do not retry blindly.",
       };
+    case "write_failed":
+      return {
+        code: data.code,
+        title: "Not saved",
+        message: data.detail || "The server could not write the file. Nothing was changed.",
+      };
     case "base_stale":
       return {
         code: data.code,

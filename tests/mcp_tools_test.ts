@@ -25,7 +25,8 @@ import {
 import { logger } from "../server/logger.ts";
 import { contentVersion } from "../server/hub/merge.ts";
 import { assertExpected } from "../server/notes/expectation.ts";
-import { OperationError } from "../server/plugins/errors.ts";
+import { VaultWriteError } from "../server/hub/effects.ts";
+import { OperationError, writeFailed } from "../server/plugins/errors.ts";
 import type { NoteMutationLease } from "../server/plugins/lifecycle.ts";
 import { MARK_CLOSE, MARK_OPEN } from "../server/search/fts5.ts";
 import { createMcpEndpoint, foreignOrigin } from "../server/mcp/endpoint.ts";
@@ -1124,6 +1125,26 @@ Deno.test("mcp tools: writes carry the lease and map domain errors", async () =>
       "The plugin 'guard' cancelled this save: no blocked content " +
         "Nothing was written.",
     );
+    for (
+      const [cause, said] of [
+        [
+          Object.assign(new Error("/srv/a.md"), { code: "ENOSPC" }),
+          "The server's disk is full. Nothing was changed. (write_failed) Try again later.",
+        ],
+        [
+          new Deno.errors.PermissionDenied("/srv/a.md"),
+          "globnotes has no permission to access 'a' on the server's disk, so nothing was read or changed. The server's administrator can fix the file permissions.",
+        ],
+      ] as const
+    ) {
+      fake.failWrites(writeFailed(new VaultWriteError("/srv/a.md", cause)));
+      const failed = await mcp.call("globnotes_update_note", {
+        path: "a",
+        content: "new",
+        expected_hash: ANY_HASH,
+      });
+      assertEquals([failed.isError, textOf(failed)], [true, said]);
+    }
     fake.failWrites(new HttpError(401, "Invalid authentication credentials"));
     const expired = await mcp.call("globnotes_delete_note", {
       path: "a",

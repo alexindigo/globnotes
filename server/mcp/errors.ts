@@ -72,8 +72,15 @@ function domainMessage(error: unknown, path?: string): string | undefined {
     return `${error.message} Try again shortly.`;
   }
   if (error instanceof OperationError) {
+    // A refused permission keeps its own advice (internalMessage).
+    if (
+      error.code === "write_failed" &&
+      error.cause instanceof Deno.errors.PermissionDenied
+    ) return undefined;
     const nothing = error.code === "operation_partial"
       ? "Some effects may have been applied; re-read the note."
+      : error.code === "write_failed"
+      ? "Try again later."
       : "Nothing was written.";
     if (error.code === "plugin_cancelled") {
       return `The plugin '${error.pluginId}' cancelled this ${
@@ -133,7 +140,8 @@ function internalMessage(error: unknown, path?: string): string {
   }
   if (
     error instanceof Deno.errors.PermissionDenied ||
-    (error instanceof VaultStorageIoError &&
+    ((error instanceof VaultStorageIoError ||
+      error instanceof OperationError) &&
       error.cause instanceof Deno.errors.PermissionDenied)
   ) {
     return `globnotes has no permission to access ${named} on the server's ` +

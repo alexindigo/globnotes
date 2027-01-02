@@ -14,18 +14,23 @@ import { createUuid } from "../../shared/uuid.ts";
 import { containsDirectoryPath } from "../vaults/layout.ts";
 import { isStagingName, STAGING_PREFIX, within } from "./paths.ts";
 import { hasReservedSegment } from "./reserved_roots.ts";
+import { versionOf } from "./merge.ts";
 import { assertNoVaultSymlinks, isAbsenceError } from "./vault_fs.ts";
 
 export interface StorageEffect {
   kind: "write" | "rename" | "remove" | "mkdir";
   path: string;
   oldPath?: string;
+  /** A failed write whose previous content could not be put back. */
+  damaged?: true;
 }
 
 export interface Displacement {
   kind: "replace" | "delete" | "move";
   file: string;
   destination?: string;
+  /** The file's bytes, when the effect has already read them. */
+  bytes?: Uint8Array;
 }
 
 export { isStagingName, STAGING_PREFIX } from "./paths.ts";
@@ -51,6 +56,82 @@ export class UngatedVaultWrite extends Error {
     super(`Vault write outside the hub gate: '${target}'`);
     this.name = "UngatedVaultWrite";
   }
+}
+
+/** A write failed. The file is as it was before, unless `damaged`: then the
+ * previous bytes could not be put back, and the effect is in the journal. */
+export class VaultWriteError extends Error {
+  constructor(
+    readonly file: string,
+    override readonly cause: unknown,
+    readonly damaged = false,
+  ) {
+    super(
+      `Could not write '${file}'${
+        damaged ? ", and its previous content could not be put back" : ""
+      }: ${cause instanceof Error ? cause.message : cause}`,
+      { cause },
+    );
+    this.name = "VaultWriteError";
+  }
+  /** The disk or the quota is full. */
+  get full(): boolean {
+    return hasSystemCode(this.cause, ["ENOSPC", "EDQUOT"]);
+  }
+}
+
+/** Deno names a system error in `code`, or only by its Linux number. */
+const ERROR_NUMBERS: Record<string, string> = {
+  ENOSPC: "28",
+  EDQUOT: "122",
+};
+export function hasSystemCode(
+  error: unknown,
+  codes: readonly string[],
+): boolean {
+  if (!(error instanceof Error)) return false;
+  const { code } = error as { code?: unknown };
+  const number = /\(os error (\d+)\)/.exec(error.message)?.[1];
+  return codes.some((name) =>
+    code === name ||
+    (number !== undefined && ERROR_NUMBERS[name] === number)
+  );
+}
+
+function writeAll(handle: Deno.FsFile, bytes: Uint8Array): void {
+  let offset = 0;
+  while (offset < bytes.length) {
+    const count = handle.writeSync(bytes.subarray(offset));
+    if (count <= 0) throw new Error("The file accepted no more bytes");
+    offset += count;
+  }
+}
+
+/** Write a file's previous bytes back after a failed write, and confirm them.
+ * The times go back too: for every reader the file is unchanged. */
+function putBack(
+  handle: Deno.FsFile,
+  file: string,
+  previous: { bytes: Uint8Array; info: Deno.FileInfo },
+): boolean {
+  try {
+    handle.truncateSync(0);
+    handle.seekSync(0, Deno.SeekMode.Start);
+    writeAll(handle, previous.bytes);
+    handle.syncSync();
+    if (versionOf(Deno.readFileSync(file)) !== versionOf(previous.bytes)) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  const { atime, mtime } = previous.info;
+  try {
+    if (mtime) handle.utimeSync(atime ?? mtime, mtime);
+  } catch {
+    // Another owner's file: its content is back, only its time is newer.
+  }
+  return true;
 }
 
 export class ProtectedVaultRootError extends Error {
@@ -200,17 +281,55 @@ export class VaultEffects {
       this.#record({ kind: "write", path: file });
     }
   }
-  /** In-place replacement (the existing note and file-write mechanics). */
+  /** In-place replacement. If the write fails, the previous content is put
+   * back: nothing is then recorded or offered, and the error says so. */
   replace(file: string, data: string | Uint8Array): void {
     this.#admit(file);
-    const committed = active?.capture?.([{ kind: "replace", file }]);
+    const bytes = typeof data === "string"
+      ? new TextEncoder().encode(data)
+      : data;
+    let previous: { bytes: Uint8Array; info: Deno.FileInfo };
+    let handle: Deno.FsFile;
+    let committed: (() => void) | undefined;
     try {
-      if (typeof data === "string") Deno.writeTextFileSync(file, data);
-      else Deno.writeFileSync(file, data);
-    } finally {
-      this.#record({ kind: "write", path: file });
-      committed?.(); // An in-place write may have partially displaced bytes.
+      const info = Deno.statSync(file);
+      previous = { bytes: Deno.readFileSync(file), info };
+    } catch (cause) {
+      // Removed by another program since the caller looked.
+      if (isAbsenceError(cause)) return this.writeNew(file, bytes);
+      throw new VaultWriteError(file, cause);
     }
+    try {
+      committed = active?.capture?.([{
+        kind: "replace",
+        file,
+        bytes: previous.bytes,
+      }]);
+      handle = Deno.openSync(file, { write: true, truncate: true });
+    } catch (cause) {
+      throw new VaultWriteError(file, cause);
+    }
+    let failure: VaultWriteError | undefined;
+    try {
+      writeAll(handle, bytes);
+    } catch (cause) {
+      failure = new VaultWriteError(
+        file,
+        cause,
+        !putBack(handle, file, previous),
+      );
+    } finally {
+      handle.close();
+    }
+    if (!failure || failure.damaged) {
+      this.#record({
+        kind: "write",
+        path: file,
+        ...(failure ? { damaged: true } : {}),
+      });
+      committed?.();
+    }
+    if (failure) throw failure;
   }
   mkdir(directory: string): void {
     this.#admit(directory, true);

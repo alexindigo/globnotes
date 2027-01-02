@@ -569,7 +569,7 @@ export class FileSystemNotes {
    * completed set plus the failing path — never a fabricated aggregate. */
   applyRefsRewrite(changes: PreparedRefsRewrite[]): {
     written: string[];
-    failed?: { path: string; error: string };
+    failed?: { path: string; error: string; cause: unknown };
   } {
     const written: string[] = [];
     for (const change of changes) {
@@ -578,7 +578,11 @@ export class FileSystemNotes {
       } catch (e) {
         return {
           written,
-          failed: { path: change.path, error: (e as Error).message },
+          failed: {
+            path: change.path,
+            error: (e as Error).message,
+            cause: e,
+          },
         };
       }
       written.push(change.path);

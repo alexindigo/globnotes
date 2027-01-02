@@ -319,6 +319,27 @@ describe("foreground FIFO through the real Note", () => {
     expect(updateNote).not.toHaveBeenCalled(); expect(createNote).not.toHaveBeenCalled();
   });
 
+  // A write that failed without changing anything is known, like a refusal:
+  // Save then does for it what it does after any known failure.
+  it.each([
+    ["operation_conflict", 409, "Conflict", "Owned refusal"],
+    ["write_failed", 507, "Not saved", "The server's disk is full. Nothing was changed."],
+  ])("rejected Save %s keeps the text, holds the next Save, and lets Discard leave the editor", async (code, status, summary, detail) => {
+    await enter(); await content("A"); await clickSave();
+    const editor = document.querySelector(".cm-content");
+    pending[0].reject({ response: { status, data: { code, detail } } }); await flushPromises();
+    expect(toastConsumer.add).toHaveBeenCalledWith(expect.objectContaining({ summary, detail, severity: "error" }));
+    const paused = document.querySelector("[data-note-save-status]").textContent;
+    expect(paused).toContain("Saving paused"); expect(paused).not.toContain("outcome is unknown");
+    expect(document.querySelector(".cm-content")).toBe(editor); expect(live()).toBe("A"); expect(hasUnsavedWork()).toBe(true);
+    await content("B"); await clickSave();
+    expect(live()).toBe("B"); expect(pending).toHaveLength(1);
+    expect(document.querySelector("[data-note-save-status]").textContent).toContain("1 held saves");
+    button("Edit").click(); await flushPromises();
+    button("Discard", document.querySelector('[data-modal-top="true"]')).click(); await flushPromises();
+    expect(hasUnsavedWork()).toBe(false); expect(pending).toHaveLength(1);
+  });
+
   it("unstructured Delete failure keeps work and reaches the existing fallback", async () => {
     await enter();
     const editor = document.querySelector(".cm-content"), buffer = live(), url = holder.router.currentRoute.value.fullPath;

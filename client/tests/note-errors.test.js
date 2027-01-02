@@ -11,6 +11,7 @@ describe("note operation errors", () => {
     ["plugin_guard_failed", "Plugin guard failed", "A required plugin guard failed or is unavailable. (plugin: guard)"],
     ["operation_conflict", "Conflict", "The vault changed while this operation was pending; it was not applied."],
     ["operation_partial", "Partial failure", "Some changes could not be completed. Do not retry blindly."],
+    ["write_failed", "Not saved", "The server could not write the file. Nothing was changed."],
   ])("maps %s identically for delete, save and upload before status branches", (code, title, message) => {
     const error = response(409, { code, pluginId: "guard" });
     const expected = { title, message };
@@ -39,6 +40,12 @@ describe("save error policy", () => {
     ["known-committed", "The write committed, but its UI update failed. Retained work is paused; do not resend this submission."],
   ])("prioritizes %s queue certainty over response codes and status", (certainty, message) => {
     expect(noteSaveError(response(409, { code: "plugin_cancelled" }), { certainty })).toEqual({ title: "Save paused", message });
+  });
+
+  it("says that a note may be damaged although the outcome is unknown", () => {
+    const detail = "The note may be damaged: check it before you save again.";
+    const error = response(500, { code: "operation_partial", detail, partial: { completedPaths: ["A"], damaged: true } });
+    expect(noteSaveError(error, { certainty: "unknown" })).toEqual({ title: "Partial failure", message: detail });
   });
 
   it("keeps known rejections eligible for guarded classification", () => {
