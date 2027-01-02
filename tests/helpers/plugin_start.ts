@@ -5,6 +5,7 @@ import { assertEquals } from "@std/assert";
 import type { HostMessage } from "../../server/plugins/contracts.ts";
 import type { VaultServices } from "../../server/vaults/services.ts";
 import { createUuid } from "../../shared/uuid.ts";
+import { adminAuthority } from "../../server/plugins/installation_policy.ts";
 import type { PluginPackage } from "../../server/plugins/source_versions.ts";
 import { type FixtureScope, fixtureScope } from "./fixture_scope.ts";
 import { ACCOUNT_A, identityFixture, VAULT_A, VAULT_B } from "./identity.ts";
@@ -249,7 +250,12 @@ async function startVaults(
     bundle: VaultServices,
     input: PluginPackage,
     expected: string | null = null,
-  ) => fixture.services.sourceVersions.publish(admin(bundle), input, expected);
+  ) =>
+    fixture.services.sourceVersions.publish(
+      adminAuthority(admin(bundle)),
+      input,
+      expected,
+    );
   /** Turn a stored version on in one vault. */
   const accept = (bundle: VaultServices, id: string, fingerprint: string) =>
     bundle.plugins.accept(

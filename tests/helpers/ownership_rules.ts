@@ -52,6 +52,7 @@ export const OPERATION_OWNERSHIP: OwnershipRules = {
       "server/auth/acl.ts",
       "server/vaults/services.ts",
       "server/plugins/source_versions.ts",
+      "server/plugins/installation_policy.ts",
       "tests/helpers/vault_services.ts",
       "tests/helpers/source_versions.ts",
       "server/auth/provisioning.ts",

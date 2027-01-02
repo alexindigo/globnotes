@@ -2,10 +2,7 @@
 /** The version store of one instance with a real account, vault policy and
  * session: the facts its publications depend on can change under a test. */
 import { AclRepository } from "../../server/auth/acl.ts";
-import {
-  InstanceAuthority,
-  type VaultAuthorityLease,
-} from "../../server/auth/authority.ts";
+import { InstanceAuthority } from "../../server/auth/authority.ts";
 import {
   type AccountPrincipal,
   GUEST,
@@ -13,6 +10,10 @@ import {
 } from "../../server/auth/sessions.ts";
 import { createOperationLease } from "../../server/operation_lease.ts";
 import { openSharedPlugins } from "../../server/plugins/catalog.ts";
+import {
+  adminAuthority,
+  type StoreAuthority,
+} from "../../server/plugins/installation_policy.ts";
 import {
   openSourceVersions,
   VERSION_FILES,
@@ -132,8 +133,9 @@ async function openFixture(root: string, scope: FixtureScope) {
     expiresAt,
     passwordChangeRequired,
   });
-  const admin = (expiresAt = Number.MAX_SAFE_INTEGER) =>
+  const session = (expiresAt = Number.MAX_SAFE_INTEGER) =>
     authority.lease(principal(alice.id, expiresAt), "manageVault");
+  const admin = (expiresAt?: number) => adminAuthority(session(expiresAt));
   const instancePath = Deno.realPathSync(context.accounts.root);
   const bundledRoot = `${root}/built-in`,
     operatorRoot = `${instancePath}/plugins`;
@@ -163,20 +165,21 @@ async function openFixture(root: string, scope: FixtureScope) {
     level,
     admin,
     /** Every caller that may not install anything. */
-    refused(): Record<string, () => VaultAuthorityLease> {
+    refused(): Record<string, () => StoreAuthority> {
       return {
-        guest: () => authority.lease(GUEST, "editNotes"),
+        guest: () => adminAuthority(authority.lease(GUEST, "editNotes")),
         "another operation": () =>
-          authority.lease(
+          adminAuthority(authority.lease(
             principal(alice.id, Number.MAX_SAFE_INTEGER),
             "editNotes",
-          ),
+          )),
         "a password to change": () =>
-          authority.lease(
+          adminAuthority(authority.lease(
             principal(ACCOUNT_B, Number.MAX_SAFE_INTEGER, true),
             "manageVault",
-          ),
-        "a copied lease": () => ({ ...admin() }),
+          )),
+        "a copied lease": () => adminAuthority({ ...session() }),
+        "a copied authority": () => ({ ...admin() }),
       };
     },
     addBuiltIn: (id: string) => addPlugin(bundledRoot, id),
