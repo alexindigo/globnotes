@@ -18,10 +18,13 @@ import { canCreateNote } from "./noteCreation.js";
 import { createVaultState } from "./vaultState.js";
 import { createVaultCreationState } from "./vaultCreationState.js";
 import { bindVaultTransport } from "./api.js";
-import { appRelativePath, bindVaultPaths, notePath, vaultPageTarget } from "./notePath.js";
+import { appRelativePath, basenameOf, bindVaultPaths, notePath, vaultPageTarget } from "./notePath.js";
 import { bindVaultPreferences } from "./vaultPreferenceScope.js";
 import { settingsVaultScopePresentation, showVaultLanding, vaultPickerPresentation, vaultSwitcherPresentation, visibleVaultEntries } from "./vaultPickerState.js";
 import { navigationCommitted } from "./routeCommitChecks.js";
+import { createPageRetry } from "./pageRetry.js";
+import { refusedText } from "./pageTexts.js";
+import { PAGE_CODE_LOST } from "./readRetry.js";
 
 export const IDENTITY_APPLICATION = Symbol("identity application");
 
@@ -29,15 +32,23 @@ export const IDENTITY_APPLICATION = Symbol("identity application");
  * transport, route or active application. All workflows stay in plain modules. */
 export function createIdentityApplication({ config, setConfig, tokens, transport, store,
   navigate, navigateVault, toast, loaded = () => {}, failed = () => {}, outage = () => {}, currentRoute = () => null,
-  reauthenticate, resolve = resolveParticipants, settle = resolve === resolveParticipants ? resolveParticipantSettlement : resolve, applyBrand,
+  startAddress = () => currentRoute()?.fullPath ?? "/", pageLifetime = connectionLifetime, reauthenticate, resolve = resolveParticipants, settle = resolve === resolveParticipants ? resolveParticipantSettlement : resolve, applyBrand,
   index: indexAdapters, runtime: runtimeAdapters, changes: changesAdapters,
   setup: setupAdapters, account, access, confirmDeparture, setSettingsVisible = () => {}, openSettings = () => {}, vaults: vaultAdapters } = {}) {
   const custody = createOwnershipScope(), signInVisible = ref(false);
   let index, runtime, changes, vaults, closing, startup;
   const shell = createAppShell({ loaded, hasUnsavedWork,
-    failed() { setDocTitleBase(); failed(); } });
+    failed(state) { setDocTitleBase(); failed(state); } });
+  const pageRetry = createPageRetry({ startAddress, lifetime: pageLifetime, gaveUp: () => shell.unavailable(),
+    // A failed navigation reports itself (pageCheckFailed).
+    async open(address) { try { await navigate(address); } catch { /* reported */ } } });
+  custody.defer(pageRetry.dispose);
+  /** A page can't be opened. Answers whether the full-page message shows; then
+   * it is opened again if that can help. */
+  const pageUnavailable = (error, to) => shell.unavailable(() => pageRetry.refused(error, to?.fullPath));
+  function pageOpened() { pageRetry.opened(); shell.opened(); }
   const session = createIdentityAppSession({ config, setConfig, tokens, transport, navigate, outage, currentRoute,
-    failed: shell.unavailable, loggedOut: shell.loggedOut,
+    failed: error => pageUnavailable(error), loggedOut: shell.loggedOut,
     resolve, applyBrand, retainedWork: hasUnsavedWork, reauthenticate,
     ...(vaultAdapters && { captureVault: () => captureVault(), latestVault: () => vaults.latestTarget() }),
     ...(vaultAdapters && { readConfig: readVaultConfig }),
@@ -53,7 +64,7 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
       liveProjection: () => session.key() == null ? null : session.snapshot(),
       acceptProjection(projection) {
         const accepted = session.adopt(projection);
-        if (accepted) shell.opened();
+        if (accepted) pageOpened();
         return accepted;
       } });
     custody.defer(() => vaults.dispose());
@@ -140,8 +151,17 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
     vaultCreationVisible.value = true;
     return true;
   }
+  const vaultHome = vault => notePath("", { ...vault, layout: vaults.snapshot().layout });
   function switchVault(vault) {
-    return navigate(notePath("", { ...vault, layout: vaults.snapshot().layout }));
+    return navigate(vaultHome(vault));
+  }
+  /** Settings asks this before it asks about its own edits: nobody decides
+   * about them for a vault that can't open now. Without edits it is the
+   * route's own question. */
+  async function vaultOpens(vault) {
+    const error = hasUnsavedWork() && await vaults.checkError(`${prefix}${vaultHome(vault)}`);
+    if (error) pageCheckFailed(error);
+    return !error;
   }
   async function switchVaultForSettings(vault, pageId) {
     const credential = session.captureCredential();
@@ -185,10 +205,16 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
       throw error;
     }
   }
-  /** The check of a page got no usable answer, so it can't be opened. */
-  function pageCheckFailed() {
-    if (shell.unavailable()) return;
-    toast.add(getToastOptions("That page can't be opened right now. Please try again.", undefined, "error"));
+  function noteNameAt(path) {
+    const route = vaults?.locate(`${prefix}${path}`);
+    return route?.kind === "note" ? basenameOf(route.path).replace(/\.md$/i, "") : null;
+  }
+  /** The check of a page got no usable answer, or its code is missing, so it
+   * can't be opened. */
+  function pageCheckFailed(error, to) {
+    if (pageUnavailable(error, to)) return;
+    const text = refusedText({ note: to ? noteNameAt(to.fullPath) : null, codeLost: error?.code === PAGE_CODE_LOST });
+    toast.add(getToastOptions(text, undefined, "error"));
   }
   async function loadCurrentRoute() {
     const accepted = await session.load();
@@ -196,11 +222,11 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
     const route = currentRoute();
     if (vaults && route?.name && !route.meta?.vaultRoute && route.fullPath) {
       const admission = await vaults.prepare(`${vaultAdapters.prefix ?? ""}${route.fullPath}`, { departureSettled: true });
-      if (admission?.checkFailed) pageCheckFailed();
+      if (admission?.checkFailed) pageCheckFailed(admission.error, route);
       else if (currentRoute() === route) admission?.commit?.();
     }
     if (!session.isDisposed() && session.state.ready) {
-      if (vaults) shell.mounted(); else shell.opened();
+      if (vaults) shell.mounted(); else pageOpened();
     }
     return !session.isDisposed();
   }
@@ -240,7 +266,8 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
     },
   });
   custody.defer(async () => { (await setup.dispose()).throwIfFailed(); });
-  return Object.freeze({ session, setup, index, runtime, changes, vaults, captureVault, pageCheckFailed,
+  return Object.freeze({ session, setup, index, runtime, changes, vaults, captureVault,
+    pages: Object.freeze({ checkFailed: pageCheckFailed, started: pageRetry.started, ended: pageRetry.ended }),
     bindVaultTransport() {
       custody.assertCurrent();
       if (!vaults) throw new Error("No vault state was provided.");
@@ -251,7 +278,7 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
     state: readonly(reactive({ configReady: computed(() => session.state.ready), hasLiveConfig, signInVisible,
        canCreateVault, vaultCreationVisible, vaultCreation: vaultCreationController, noteShell, visibleVaults, vaultPicker, vaultSwitcher, settingsVaultScope,
       showVaultLanding: computed(() => showVaultLanding(currentRoute(), noteShell.value, pickerPrincipal.value)) })),
-    openVaultCreation, closeVaultCreation, switchVault, switchVaultForSettings, openVaultPicker,
+    openVaultCreation, closeVaultCreation, switchVault, vaultOpens, switchVaultForSettings, openVaultPicker,
     createLogin({ redirect, authenticated, isCurrent }) {
       const recovery = matchReauthentication(authenticated, isCurrent);
       async function canReadLanding(path) {

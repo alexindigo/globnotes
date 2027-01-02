@@ -22,14 +22,16 @@ export const BACKUP_CASES = [
 // One server each: every leaf installs its own plugins and ends below the case bound.
 export const PLUGIN_SOURCES_CASES = ["turn-on", "two-admins", "lost-reply", "auto-update", "last-check", "layout", "install", "update", "meanwhile", "during-download", "repair", "browse-layout"].map(label => ({ label }));
 // What is open stays open without an answer; one server and browser per scenario.
-export const UNSAVED_OUTAGE_CASES = ["pages", "typing", "drafts", "session"].map(label => ({ label }));
+export const UNSAVED_OUTAGE_CASES = ["pages", "leaving", "typing", "drafts", "session"].map(label => ({ label }));
+// The first page of a document opens by itself once the server answers.
+export const FIRST_PAGE_CASES = ["start", "later", "code", "texts"].map(label => ({ label }));
 // A list whose reply was lost: it comes back, and what it says until then.
 export const LIST_RETRY_CASES = ["index", "sidebar", "pages", "texts"].map(label => ({ label }));
 export const MATRIX_CASES = {
   "plugin-prefix-auth": PREFIX_AUTH_CASES, "plugin-review-repairs": REVIEW_REPAIR_CASES,
   "settings-ui": SETTINGS_UI_CASES, "access-settings": ACCESS_SETTINGS_CASES, "plugin-permissions": PERMISSION_CASES,
   "backup-plugin": BACKUP_CASES, "plugin-sources-native": PLUGIN_SOURCES_CASES,
-  "unsaved-outage-native": UNSAVED_OUTAGE_CASES, "list-retry-native": LIST_RETRY_CASES,
+  "unsaved-outage-native": UNSAVED_OUTAGE_CASES, "list-retry-native": LIST_RETRY_CASES, "first-page-native": FIRST_PAGE_CASES,
 };
 export const nativeMatrixSelection = driver => matrixSelection(driver, MATRIX_CASES[driver]);
 export const parseFixtureArguments = (driver, args) => parseMatrixArguments(args, MATRIX_CASES[driver]);

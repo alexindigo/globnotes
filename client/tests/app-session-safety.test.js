@@ -21,12 +21,12 @@ import { setDocTitleBase } from "../title.js";
 import { accountProjection, fixtureRegistry, identityFixtureIO, instanceProjection, scopedDraftKey } from "./helpers/account-projection.js";
 import { boundedMilestone as bounded } from "./helpers/bounded-milestone.js";
 
-const state = vi.hoisted(() => ({ router: null, http: null, session: null, vaults: null, checkFailed: null, registry: null, toasts: [] }));
-vi.mock("../router.js", () => ({ bindIdentityRouteSession(session, vaults, checkFailed) {
+const state = vi.hoisted(() => ({ router: null, http: null, session: null, vaults: null, pages: null, registry: null, toasts: [] }));
+vi.mock("../router.js", () => ({ bindIdentityRouteSession(session, vaults, pages) {
   state.session = session;
   state.vaults = vaults;
-  state.checkFailed = checkFailed;
-  return () => { state.session = state.vaults = state.checkFailed = null; };
+  state.pages = pages;
+  return () => { state.session = state.vaults = state.pages = null; };
 }, default: {
   get currentRoute() { return state.router.currentRoute; },
   get options() { return state.router.options; },
@@ -113,7 +113,7 @@ async function mountApp({ projection = accountProjection(), path = "/NoteA", web
   if (webHistory) {
     const { createClientRouter } = await vi.importActual("../router.js");
     state.router = createClientRouter({ history, routeTable: routes, session: () => state.session, vaults: () => state.vaults,
-      checkFailed: error => state.checkFailed(error) });
+      checkFailed: (error, to) => state.pages.checkFailed(error, to), started: to => state.pages?.started(to), ended: to => state.pages?.ended(to) });
   } else state.router = createRouter({ history, routes });
   if (!coldStart) {
     await state.router.push(path);

@@ -2,7 +2,9 @@
 import { connectionLifetime } from "./connectionLifetime.js";
 
 // How api.js reports a request that got no reply: no connection, dropped, timed out.
-const NO_REPLY = new Set(["ERR_NETWORK", "ECONNABORTED", "ETIMEDOUT"]);
+// The browser says no more about the code of a page (router.js).
+export const PAGE_CODE_LOST = "PAGE_CODE_LOST";
+const NO_REPLY = new Set(["ERR_NETWORK", "ECONNABORTED", "ETIMEDOUT", PAGE_CODE_LOST]);
 const isPassingStatus = status => status === 408 || status === 429 || status >= 500;
 
 /** Whether the same read may succeed later: no reply, 408, 429 or 5xx. Another

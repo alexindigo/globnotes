@@ -34,6 +34,7 @@
         :writable="permissionsWritable"
         :can-create-vault="app.state.canCreateVault"
         :vault-scope="app.state.settingsVaultScope"
+        :vault-opens="app.vaultOpens"
         @create-vault="app.openVaultCreation"
         @select-vault="app.switchVaultForSettings"
         @logout="app.logoutFromSettings"
@@ -119,6 +120,7 @@ import CommandPalette from "./components/CommandPalette.vue";
 import LoadingIndicator from "./components/LoadingIndicator.vue";
 import router, { bindIdentityRouteSession, navigateCreatedVault } from "./router.js";
 import { readPathPrefix } from "./pathPrefix.js";
+import { pageMessage } from "./pageTexts.js";
 import { DIALOG_HOST, isActionAvailable, modalStack } from "./modalState.js";
 import Modal from "./components/Modal.vue";
 import LoginForm from "./components/LoginForm.vue";
@@ -145,12 +147,13 @@ const isSettingsVisible = ref(false);
 const app = createIdentityApplication({
   config: () => globalStore.config, setConfig: value => { globalStore.config = value; },
   tokens: activeTokenStorage(), store: globalStore, currentRoute: () => router.currentRoute.value,
+  startAddress: () => router.options.history.location,
   vaults: { prefix: readPathPrefix() },
   confirmDeparture: request => settingsModal.value.confirmDeparture(request),
   setSettingsVisible: value => { isSettingsVisible.value = value; },
   openSettings: page => settingsModal.value?.openSettings(page),
   navigate: target => router.push(target), navigateVault: (path, options) => navigateCreatedVault(router, path, options), toast,
-  loaded: () => loadingIndicator.value.setLoaded(), failed: () => loadingIndicator.value.setFailed(),
+  loaded: () => loadingIndicator.value.setLoaded(), failed: state => loadingIndicator.value.setFailed(pageMessage(state)),
 });
 provide(IDENTITY_APPLICATION, app);
 watch(() => app.session.state.reloadRequired, notice => {
@@ -160,7 +163,7 @@ watch(() => app.session.state.reloadRequired, notice => {
 });
 const identityControllers = app.createSettings();
 app.bindVaultTransport();
-const releases = [bindIdentityRouteSession(app.session, app.vaults, app.pageCheckFailed), bindVaultChanges(app.changes), bindPluginRuntime(app.runtime), bindNoteIndex(app.index)];
+const releases = [bindIdentityRouteSession(app.session, app.vaults, app.pages), bindVaultChanges(app.changes), bindPluginRuntime(app.runtime), bindNoteIndex(app.index)];
 onBeforeUnmount(() => { releases.forEach(release => release()); void app.dispose(); });
 watch(() => route.name, app.routeChanged);
 const conflictInbox = createConflictInbox();

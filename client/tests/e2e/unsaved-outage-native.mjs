@@ -16,7 +16,7 @@ import { fillNativeInput, openNativeSettings, signInNative } from "./settings-ac
 import { showSidebar } from "./sidebar-navigation-native.mjs";
 
 const prefix = "/notes", account = { login: "alex", password: "native-vault-fixture-password" };
-const REFUSED = "That page can't be opened right now. Please try again.";
+const refusal = name => `${name ? `"${name}"` : "That page"} can't be opened right now. Please try again.`;
 const editor = ".content-column .cm-content[contenteditable=true]";
 const top = '[data-modal-top="true"]';
 const isCheck = url => /\/_\/api\/(vaults|config|auth-check)(\?|$)/.test(url);
@@ -76,7 +76,7 @@ export async function open(scope, { baseUrl }) {
     const go = () => session.send("Fetch.continueRequest", { requestId });
     if (act === "hold") held.push(Object.assign(go, { url: request.url }));
     else (act === "drop" ? session.send("Fetch.failRequest", { requestId, errorReason: "ConnectionReset" })
-      : act === "503" ? session.send("Fetch.fulfillRequest", { requestId, responseCode: 503 }) : go()).catch(() => {});
+      : /^\d+$/.test(act) ? session.send("Fetch.fulfillRequest", { requestId, responseCode: Number(act) }) : go()).catch(() => {});
   });
   const view = () => session.evaluate(`(() => ({
     path: location.pathname.slice(${prefix.length}) + location.hash, position: history.state?.position,
@@ -85,8 +85,8 @@ export async function open(scope, { baseUrl }) {
   }))()`);
   const page = { session, view, checks,
     quiet: () => waitUntil(() => open.size === 0 ? done() : pending([...open.values()]), { label: "no request is on the way", intervalMs: 25 }),
-    /** From here on, `next(url, method)` decides: "drop" loses the request, "hold" keeps it back, "503" answers as a proxy does. */
-    async intercept(next) { rule = next; await session.send("Fetch.enable", { patterns: [{ urlPattern: "*/_/api/*", requestStage: "Request" }] }); },
+    /** From here on, `next(url, method)` decides: "drop" loses the request, "hold" keeps it back, a status like "503" answers as a proxy does. */
+    async intercept(next, urlPattern = "*/_/api/*") { rule = next; await session.send("Fetch.enable", { patterns: [{ urlPattern, requestStage: "Request" }] }); },
     async clear() { rule = null; await session.send("Fetch.disable"); },
     /** The first request that is kept back; call it to let it go. */
     held: () => waitUntil(() => held.length ? done(held.shift()) : pending(held.length), { label: "a request is held" }),
@@ -133,13 +133,13 @@ export async function open(scope, { baseUrl }) {
 // --- Another page can't be opened -------------------------------------------
 
 /** One way to leave while every check is lost: nothing moves, one message. */
-async function refused(page, go, before) {
+async function refused(page, go, before, name) {
   const { toasts } = await page.view();
   await go();
   await until(async () => (await page.view()).toasts.length > toasts.length, "the refusal is said");
   await page.quiet();
   await until(async () => (await page.view()).path === before.path, "the address is back");
-  assertEquals(await page.view(), { ...before, toasts: [...toasts, REFUSED] });
+  assertEquals(await page.view(), { ...before, toasts: [...toasts, refusal(name)] });
 }
 
 /** The API as the account that manages both vaults. */
@@ -175,16 +175,16 @@ const pages = {
     const before = await page.view();
     await page.intercept(loseChecks);
     const forward = () => page.back(-1);
-    await refused(page, link, before);
+    await refused(page, link, before, "Second");
     await refused(page, async () => {
       await page.session.click('[title="Search"]'); await page.session.poll("document.activeElement?.tagName === 'INPUT'");
       await page.session.type("Second"); await page.session.poll(`[...document.querySelectorAll(${JSON.stringify(top)})].some(panel => panel.innerText.includes("Second"))`);
       await page.session.key("Enter", { windowsVirtualKeyCode: 13 });
-    }, before);
-    await refused(page, () => page.push("/beta/Same"), before);
-    await refused(page, () => page.back(), before);
-    await refused(page, () => page.back(2), before);
-    await refused(page, forward, before);
+    }, before, "Second");
+    await refused(page, () => page.push("/beta/Same"), before, "Same");
+    await refused(page, () => page.back(), before, "Same");
+    await refused(page, () => page.back(2), before, "Second");
+    await refused(page, forward, before, "Second");
     await page.clear();
     await page.back(); await page.shows("betacanary"); await forward(); await page.shows("alphacanary");
     await forward(); await page.shows("secondcanary"); await page.back(); await page.shows("alphacanary");
@@ -198,7 +198,7 @@ const pages = {
     await openNativeSettings(page.session, "core:branding"); await fillNativeInput(page.session, "#brand-name", "Draft name"); await page.quiet();
     const before = await page.view();
     await page.intercept(loseChecks);
-    await refused(page, () => page.back(), before);
+    await refused(page, () => page.back(), before, "Second");
     assertEquals(await page.session.evaluate(`document.querySelector("#brand-name")?.value`), "Draft name");
   },
 
@@ -208,9 +208,10 @@ const pages = {
     await page.source(); await page.session.type("GONE"); await page.quiet();
     const before = await page.view(), toSecond = () => page.back(before.position - position);
     assert(before.editor.includes("GONE"));
-    await page.intercept(loseChecks);
+    // The question is asked: the server answers, and is gone by the time of the answer.
+    let checks = 0; await page.intercept(url => isCheck(url) && checks++ > 0 && "drop");
     const saved = { ...before, editor: before.editor.replace("GONE", "") };
-    await refused(page, async () => { await toSecond(); await page.answer("Discard"); }, saved);
+    await refused(page, async () => { await toSecond(); await page.answer("Discard"); }, saved, "Second");
     await page.clear();
     // Nothing is left to ask about.
     await toSecond(); await page.shows("secondcanary");
@@ -227,21 +228,6 @@ const pages = {
     await page.intercept(() => null); await everybody("none"); await release();
     await until(async () => (await page.view()).toasts.length > 0, "the refusal is said"); await page.quiet();
     assertEquals([(await page.view()).path, await page.session.evaluate(`(window.__seen + document.body.innerHTML).includes("secondcanary")`)], ["/alpha/Same", false]);
-  },
-
-  async "logging out with the server down leaves nothing of the vault"({ page, stop }) {
-    await page.load("/alpha/Same", "alphacanary"); await openNativeSettings(page.session, "core:account"); await page.quiet();
-    await stop();
-    await page.session.click("button", { text: "Log out" });
-    await page.session.poll(`!document.querySelector("[data-app-shell]") && document.body.innerText.trim() === "Loading Failed"`);
-    assertEquals(await page.session.evaluate(`[Object.keys(sessionStorage).filter(key => /token/i.test(key)).length,
-      document.title, ["canary", "Same", "Second", "alpha", "beta"].filter(word => document.body.outerHTML.includes(word))]`), [0, "globnotes", []]);
-  },
-
-  async "a first load without an answer keeps its full-page message"({ page, baseUrl }) {
-    await page.intercept(url => url.includes("/_/api/config?") && "drop");
-    await page.session.goto(`${baseUrl}${prefix}/alpha/Same`);
-    await page.session.poll(`!document.querySelector("[data-app-shell]") && document.body.innerText.trim() === "Loading Failed"`);
   },
 };
 // --- Writing goes on while the server gives no answer -------------------------
@@ -406,11 +392,53 @@ const session = {
     const { everybody, change } = await admin(baseUrl); await everybody("view");
     await page.load("/alpha/Same", "alphacanary"); let asked = 0;
     await page.session.evaluate(`window.__seen = ""; new MutationObserver(() => { window.__seen += document.body.innerText; }).observe(document.body, { childList: true, subtree: true, characterData: true }); true`);
-    await page.intercept(url => isConfig(url) && ++asked && "503"); await change(); await until(() => asked > 1, "the page asks again");
+    // The second question is kept back: its answer comes after the withdrawal, however long that takes.
+    await page.intercept(url => isConfig(url) && (++asked === 1 ? "503" : "hold")); await change(); await page.asked(isConfig);
     await everybody("none"); await Deno.writeTextFile(`${root}/alpha/Same.md`, "# Same\n\nnewercanary\n");
-    page.checks.length = 0; await page.intercept(() => null);
-    await until(() => page.checks.some(isConfig), "the config is answered"); await page.quiet();
+    await page.release(); await page.quiet(); await page.session.poll(`!document.querySelector('[title="Search"]')`);
     assertEquals(await page.session.evaluate(`[(window.__seen + document.body.innerHTML).includes("newercanary"), document.body.innerText.trim(), !!document.querySelector('[title="Search"]')]`), [false, "", false]);
+  },
+};
+
+// --- Leaving unsaved text for a page that can't open ---------------------------
+
+const question = `[...document.querySelectorAll(${JSON.stringify(top)})].some(dialog => /Save Changes|Unsaved changes/.test(dialog.innerText))`;
+/** Fails if a question shows up, also for a moment. */
+const watchQuestions = page => page.session.evaluate(`window.__asked = false; new MutationObserver(() => { window.__asked ||= ${question}; }).observe(document.body, { childList: true, subtree: true, characterData: true }); true`);
+const leaving = {
+  async "server stopped: a link asks nothing and the text stays; with the server back the same link asks, saves and opens"({ page, stop, start, disk }) {
+    await page.load("/alpha/Same", "alphacanary"); await page.source(); await page.session.type("KEPT"); await page.quiet();
+    await showSidebar(page.session); await page.session.click('[title="Pin sidebar"]'); const link = `a[href="${prefix}/alpha/Second"]`;
+    await page.session.poll(`!!document.querySelector('${link}')`); await page.quiet();
+    const before = await page.view(); await watchQuestions(page);
+    await stop();
+    await refused(page, () => page.session.click(link), before, "Second");
+    assertEquals([await page.session.evaluate("window.__asked"), await page.status()], [false, ""]);
+    await start();
+    await page.session.click(link); await page.answer("Save"); await page.shows("secondcanary");
+    assertEquals([(await page.view()).path, await disk("Same")], ["/alpha/Second", `${SAME}KEPT`]);
+  },
+
+  async "Back, two steps Back and another vault ask nothing while the check is lost; then Back asks and travels"({ page }) {
+    await page.load("/alpha/Second", "secondcanary"); await page.push("/beta/Same"); await page.shows("betacanary"); await page.push("/alpha/Same"); await page.shows("alphacanary");
+    const { position } = await page.view();
+    await page.source(); await page.session.type("KEPT"); await page.quiet();
+    const before = await page.view(), toBeta = before.position - position + 1; await watchQuestions(page);
+    await page.intercept(loseChecks);
+    for (const [name, go] of [["Same", () => page.back(toBeta)], ["Second", () => page.back(toBeta + 1)], ["Same", () => page.push("/beta/Same")]]) await refused(page, go, before, name);
+    assertEquals(await page.session.evaluate("window.__asked"), false);
+    await page.clear();
+    await page.back(toBeta); await page.answer("Discard"); await page.shows("betacanary");
+    assertEquals([(await page.view()).path, (await page.view()).position], ["/beta/Same", position - 1]);
+  },
+
+  async "the vault selector in Settings asks nothing about a form while the other vault can't open"({ page }) {
+    const { session } = page, form = `document.querySelector("#brand-name")?.value`;
+    await page.load("/alpha/Same", "alphacanary"); await openNativeSettings(session, "core:branding"); await fillNativeInput(session, "#brand-name", "Draft name"); await page.quiet();
+    const before = await page.view(), choose = async () => { await session.click("[data-settings-vault-scope]"); await session.click('[role=menu][aria-label="Manage vault settings"] [role=menuitem]:last-of-type'); };
+    await watchQuestions(page); await page.intercept(loseChecks);
+    await refused(page, choose, before);
+    assertEquals([await session.evaluate(form), await session.evaluate("window.__asked")], ["Draft name", false]);
   },
 };
 
@@ -419,7 +447,7 @@ const GUEST = new Set(["access withdrawn between the click and its check shows n
 
 // --- The case ---------------------------------------------------------------
 
-const VARIANTS = { pages, typing, drafts, session };
+const VARIANTS = { pages, leaving, typing, drafts, session };
 async function run() {
   const { variant } = parseFixtureArguments("unsaved-outage-native", Deno.args);
   const parent = Deno.env.get("GLOBNOTES_E2E_ARTIFACTS") ?? await Deno.makeTempDir({ prefix: "unsaved-outage-native-" });

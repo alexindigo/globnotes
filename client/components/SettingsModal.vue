@@ -177,7 +177,7 @@ import BrandingSettingsPage from "./BrandingSettingsPage.vue";
 import SyncSettingsPage from "./SyncSettingsPage.vue";
 
 const props = defineProps({ permissionController: Object, identityControllers: Object,
-  writable: { type: Boolean, default: false }, canCreateVault: { type: Boolean, default: false }, vaultScope: Object });
+  writable: { type: Boolean, default: false }, canCreateVault: { type: Boolean, default: false }, vaultScope: Object, vaultOpens: Function });
 const isVisible = defineModel({ type: Boolean });
 const emit = defineEmits(["logout", "create-vault", "select-vault"]);
 const globalStore = useGlobalStore();
@@ -197,6 +197,7 @@ const session = createSettingsSession({
   onCreateVault: () => emit("create-vault"),
   showVaultScope: () => props.vaultScope?.showSelector,
   onSelectVault: (vault, page) => emit("select-vault", vault, page),
+  vaultOpens: props.vaultOpens,
 });
 const { core, permissions, pageState,
   openSettings, selectPage, requestClose, requestCreateVault, requestSelectVault, reloadCurrentPage, decideDeparture,

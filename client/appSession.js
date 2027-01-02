@@ -175,11 +175,14 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
     if (entry) entry.read = read;
     const pending = readConfig(read, { ...options, initial: !!entry });
     if (entry) {
-      const finish = (deliver, result) => {
+      const finish = (deliver, result, started) => {
         if (startup !== entry || entry.read !== read) return;
-        startup = null; deliver(result);
+        startup = null;
+        // A start without success is over: the next caller starts again.
+        if (!started) initialLoad = null;
+        deliver(result);
       };
-      pending.then(result => finish(entry.resolve, result), error => finish(entry.reject, error));
+      pending.then(result => finish(entry.resolve, result, result), error => finish(entry.reject, error, false));
     }
     return pending;
   }

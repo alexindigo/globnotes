@@ -5,7 +5,9 @@ import { createWebHistory, isNavigationFailure, NavigationFailureType } from "vu
 import { createClientRouter } from "../router.js";
 import { createVaultState } from "../vaultState.js";
 import { announceSavedAddress } from "../addressUpdates.js";
+import { publishNoteRoute } from "../routeSettlement.js";
 import { boundedMilestone } from "./helpers/bounded-milestone.js";
+import { registerSessionParticipant } from "../sessionActions.js";
 import { clearLastVault, writeLastVault } from "../vaultPreferenceScope.js";
 
 const cleanups = [];
@@ -18,7 +20,7 @@ const view = { render() {} };
 
 /** The real router and vault state; `answers.config` is the server's side of a page's check. */
 async function fixture() {
-  const asked = [], opened = [], checkFailed = vi.fn(), entries = ["a", "b"].map(name => ({ id: name.toUpperCase(), name, status: "active", capabilities }));
+  const asked = [], opened = [], refusedPages = [], checkFailed = vi.fn(), entries = ["a", "b"].map(name => ({ id: name.toUpperCase(), name, status: "active", capabilities }));
   const live = { principal, accountId: "alice", sessionGeneration: "s1", capabilities }, session = { projection: null };
   const answers = { config: target => ({ ...live, vaultId: target.id }), status: () => ({ ...live, capabilities: { ...capabilities, canRead: false } }) };
   const read = async (name, answer) => { asked.push(name); return await answer(); };
@@ -32,7 +34,7 @@ async function fixture() {
     routeStatus: async () => ({ config: await read("route status", () => answers.status()), current: () => true }) };
   window.history.replaceState(null, "", "/");
   const history = createWebHistory(), { position: start } = window.history.state;
-  const router = createClientRouter({ history, session: () => identity, vaults: () => vaults, checkFailed, setTitle() {}, publishFact: (_topic, { path }) => opened.push(path), routeTable: [
+  const router = createClientRouter({ history, session: () => identity, vaults: () => vaults, checkFailed(error, to) { checkFailed(error); refusedPages.push(to.fullPath); }, setTitle() {}, publishFact: (_topic, { path }) => opened.push(path), routeTable: [
     { path: "/", name: "home", component: view }, { path: "/_/login", name: "login", component: view },
     { path: "/_/account", name: "account", component: view }, { path: "/:path(.*)", name: "note", component: view },
   ] });
@@ -48,24 +50,25 @@ async function fixture() {
     if (window.location.pathname !== settled) await boundedMilestone(new Promise(resolve => window.addEventListener("popstate", resolve, { once: true })), "address restored");
     return failure;
   }
-  return { router, vaults, session, asked, opened, answers, checkFailed, where, step };
+  return { router, vaults, session, asked, opened, answers, checkFailed, refusedPages, where, step };
 }
 
-it.each([
-  ["a link in the same vault", f => f.router.push("/b/Four")],
-  ["another vault", f => f.router.push("/a/One")],
-  ["an account page", f => f.router.push("/_/account")],
-  ["the vault list", f => f.router.push("/?choose=1")],
-  ["an unknown vault", f => f.router.push("/c/Five")],
-  ["Back", f => f.step(-1, "/b/Three")],
-  ["two steps Back", f => f.step(-2, "/b/Three")],
-])("a lost check refuses %s, leaves page, address and history position, and reports it once", async (_label, go) => {
+const WAYS = [
+  ["a link in the same vault", f => f.router.push("/b/Four"), "/b/Four"],
+  ["another vault", f => f.router.push("/a/One"), "/a/One"],
+  ["an account page", f => f.router.push("/_/account"), "/_/account"],
+  ["the vault list", f => f.router.push("/?choose=1"), "/?choose=1"],
+  ["an unknown vault", f => f.router.push("/c/Five"), "/c/Five"],
+  ["Back", f => f.step(-1, "/b/Three"), "/a/Two"],
+  ["two steps Back", f => f.step(-2, "/b/Three"), "/a/One"],
+];
+it.each(WAYS)("a lost check refuses %s, leaves page, address and history position, and reports it once", async (_label, go, page) => {
   const f = await fixture(), before = f.where();
   f.answers.config = f.answers.status = () => { throw lost; };
   const failure = await go(f);
   expect(isNavigationFailure(failure, NavigationFailureType.aborted)).toBe(true);
   expect(f.where()).toEqual(before);
-  expect(f.checkFailed.mock.calls).toEqual([[lost]]);
+  expect([f.checkFailed.mock.calls, f.refusedPages]).toEqual([[[lost]], [page]]);
 });
 
 it("the same link, Back and Forward work once the server answers again", async () => {
@@ -180,4 +183,105 @@ it("an announced address in another vault is refused quietly", async () => {
   announceSavedAddress(f.router, { fullPath: "/a/Renamed", path: "Renamed" }, () => true);
   expect(aborted(await f.router.replace("/a/Renamed"))).toBe(true);
   expect([f.where(), f.asked, f.checkFailed.mock.calls]).toEqual([before, [], []]);
+});
+
+// --- Unsaved work ------------------------------------------------------------
+
+/** Unsaved text in the open note. Each question waits for `answer`. */
+function unsaved(f) {
+  const work = { dirty: true, questions: [], saves: 0 }, asked = [];
+  const participant = registerSessionParticipant("note", {
+    needsRouteSettlement: to => work.dirty && !to.fullPath.startsWith("/b/Three"), hasUnsavedChanges: () => work.dirty,
+    requestDecision() { f.asked.push("question"); const question = Promise.withResolvers(); work.questions.push(question); asked.splice(0).forEach(resolve => resolve()); return question.promise; },
+    save() { f.asked.push("save"); work.dirty = false; return true; }, discard() { f.asked.push("discard"); work.dirty = false; return true; },
+  });
+  cleanups.push(participant);
+  work.question = () => work.questions.length ? Promise.resolve() : boundedMilestone(new Promise(resolve => asked.push(resolve)), "the question is asked");
+  return work;
+}
+/** A history step that the router may never hear of, until the page has an answer about it. */
+const travel = delta => window.history.go(delta);
+const reported = f => vi.waitFor(() => expect(f.checkFailed).toHaveBeenCalled());
+const CHECK = { "/b/Four": "config b", "/a/One": "config a", "/_/account": "status", "/?choose=1": "status", "/c/Five": "status", "/a/Two": "config a" };
+
+it.each(WAYS)("with unsaved text and a lost check, %s asks nothing about it and changes nothing", async (_label, go, page) => {
+  const f = await fixture(), before = f.where(), work = unsaved(f);
+  f.answers.config = f.answers.status = () => { throw lost; };
+  if (page.startsWith("/a/") && page !== "/a/One" || _label.includes("Back")) { travel(_label === "Back" ? -1 : -2); await reported(f); }
+  else expect(await go(f)).toBeTruthy();
+  expect([f.where(), work, f.asked, f.checkFailed.mock.calls, f.refusedPages]).toMatchObject([before, { dirty: true, questions: [] }, [CHECK[page]], [[lost]], [page]]);
+});
+
+it.each([["save", ["save"], "/a/One"], ["discard", ["discard"], "/a/One"], ["cancel", [], "/b/Three"]])("with an answered check the question comes as before: %s", async (choice, effect, end) => {
+  const f = await fixture(), work = unsaved(f), going = f.router.push("/a/One");
+  await work.question(); work.questions[0].resolve(choice); await going;
+  expect([f.where()[0], f.asked, f.checkFailed.mock.calls]).toEqual([end, ["config a", "question", ...effect, ...(choice === "cancel" ? [] : ["config a"])], []]);
+});
+it("an answered check lets Back ask, and then travel", async () => {
+  const f = await fixture(), work = unsaved(f), { promise: arrived, resolve } = Promise.withResolvers();
+  f.router.afterEach((_to, _from, failure) => resolve(failure));
+  travel(-1); await work.question(); work.questions[0].resolve("discard");
+  expect(await boundedMilestone(arrived, "Back was replayed")).toBeUndefined();
+  expect([f.where(), f.asked]).toEqual([["/a/Two", "/a/Two", 1, "A"], ["config a", "question", "discard", "config a"]]);
+});
+it("an ended sign-in is left to the route's own check, after the question", async () => {
+  const f = await fixture(), work = unsaved(f), refusal = Object.assign(new Error("ended"), { response: { status: 401 } });
+  f.answers.config = () => { throw refusal; };
+  void f.router.push("/b/Four"); await work.question();
+  expect([f.asked, f.checkFailed.mock.calls]).toEqual([["config b", "question"], []]);
+  work.questions[0].resolve("cancel");
+});
+it("without unsaved work another vault is asked once", async () => {
+  const f = await fixture();
+  expect(await f.router.push("/a/One")).toBeUndefined();
+  expect(f.asked).toEqual(["config a"]);
+});
+
+/** The first check hangs; what comes next is answered. */
+function hang(f) {
+  const { config } = f.answers, entered = Promise.withResolvers(), held = Promise.withResolvers();
+  let first = true;
+  f.answers.config = target => { if (!first) return config(target); first = false; entered.resolve(); return held.promise; };
+  return { entered: () => boundedMilestone(entered.promise, "the first check was sent"), fail: () => held.reject(lost), answer: () => held.resolve({}) };
+}
+const GO = { link: f => void f.router.push("/b/Four"), Back: () => travel(-1) };
+it.each([["link", "link"], ["Back", "link"], ["link", "Back"], ["Back", "Back"]].flatMap(pair => [[...pair, "fail"], [...pair, "answer"]]))("while the check of a %s hangs, a newer %s replaces it, and its late reply (%s) changes nothing", async (older, newer, late) => {
+  const f = await fixture(), work = unsaved(f), first = hang(f);
+  GO[older](f); await first.entered();
+  if (newer === "link") void f.router.push("/a/One"); else travel(-2);
+  await work.question(); const asked = [...f.asked];
+  first[late](); await new Promise(resolve => setTimeout(resolve));
+  expect([f.asked, work.questions.length, f.checkFailed.mock.calls]).toEqual([asked, 1, []]);
+  const { promise: arrived, resolve } = Promise.withResolvers(); f.router.afterEach((_to, _from, failure) => { if (!failure) resolve(); });
+  work.questions[0].resolve("discard"); await boundedMilestone(arrived, "the newer page opened");
+  expect(f.where()[0]).toBe("/a/One");
+});
+it("a changed editor mode replaces a Back whose check hangs", async () => {
+  const f = await fixture(), work = unsaved(f), first = hang(f);
+  travel(-1); await first.entered();
+  await publishNoteRoute(f.router, "/b/Three#edit", true);
+  first.answer(); await new Promise(resolve => setTimeout(resolve));
+  expect([f.router.currentRoute.value.fullPath, f.where()[2], work.questions.length]).toEqual(["/b/Three#edit", 3, 0]);
+});
+it("a changed editor mode replaces a link whose check hangs", async () => {
+  const f = await fixture(), work = unsaved(f), first = hang(f), going = f.router.push("/a/One");
+  await first.entered();
+  await publishNoteRoute(f.router, "/b/Three#edit", true);
+  first.fail();
+  expect(await going).toMatchObject({ departureCancelled: true });
+  expect([f.router.currentRoute.value.fullPath, work.questions.length, f.checkFailed.mock.calls]).toEqual(["/b/Three#edit", 0, []]);
+});
+it("a caret move while the check hangs keeps the navigation and its question", async () => {
+  const f = await fixture(), work = unsaved(f), first = hang(f);
+  const going = f.router.push("/a/One"); await first.entered();
+  await publishNoteRoute(f.router, "/b/Three#source:L2", false);
+  first.answer(); await work.question(); work.questions[0].resolve("discard"); await going;
+  expect(f.where()[0]).toBe("/a/One");
+});
+it("while the question is open, another link is cancelled", async () => {
+  const f = await fixture(), work = unsaved(f), going = f.router.push("/a/One");
+  await work.question();
+  expect(await f.router.push("/b/Four")).toMatchObject({ departureCancelled: true });
+  work.questions[0].resolve("cancel"); await going;
+  expect([f.where()[0], work.questions.length, f.asked]).toEqual(["/b/Three", 1, ["config a", "question"]]);
 });

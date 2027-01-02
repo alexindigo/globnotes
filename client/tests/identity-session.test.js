@@ -63,6 +63,17 @@ it("an initial configuration failure reports its original error without publishi
   cleanups.push(() => session.dispose());
   expect([await session.load(), session.state.ready, session.state.valid, failed.mock.calls, setConfig.mock.calls, applyBrand.mock.calls, refreshNotes.mock.calls]).toEqual([false, false, false, [[error]], [], [], []]);
 });
+it("a start without an answer can be started again, and its callers share one read", async () => {
+  const lost = Error("no reply"), accepted = projection(), stored = ref({}), failed = vi.fn(), held = Promise.withResolvers();
+  const getConfig = vi.fn().mockRejectedValueOnce(lost).mockImplementationOnce(() => held.promise);
+  const session = createIdentityAppSession({ config: () => stored.value, setConfig: value => { stored.value = value; }, stopRuntime() {}, applyBrand() {}, failed,
+    tokens: { getStoredToken: () => null }, transport: { getConfig } });
+  cleanups.push(() => session.dispose());
+  expect([await Promise.all([session.load(), session.load()]), getConfig.mock.calls.length, failed.mock.calls]).toEqual([[false, false], 1, [[lost]]]);
+  const again = Promise.all([session.load(), session.load()]); held.resolve(accepted);
+  expect([await again, getConfig.mock.calls.length, failed.mock.calls.length, stored.value, session.state.ready]).toEqual([[true, true], 2, 1, accepted, true]);
+  expect([await session.load(), getConfig.mock.calls.length]).toEqual([true, 2]);
+});
 it("concurrent startup consumers share remembered-token refusal and adopt a usable guest shell", async () => {
   const stored = ref({}), guest = projection(null, "none"), failed = vi.fn(), navigate = vi.fn();
   const tokens = createIdentityTokenStorage({ prefix: "/one", setCookie() {} });

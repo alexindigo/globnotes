@@ -94,15 +94,41 @@ path, query or vault, asks the server each time.
 Before another page opens, the browser asks the server whether it may be
 shown. If that check fails (no reply, or an error such as 403, 404 or 503),
 the page is not opened: the open page, its address and the history position
-stay as they were, and a message says **That page can't be opened right now.
-Please try again.** Nothing of the refused page is shown. After **Discard**
-the editor stays open with the saved text.
+stay as they were, and a message says so: **"Backups" can't be opened right
+now. Please try again.** for a note, **That page...** for any other page.
+Nothing of the refused page is shown.
 
-`client/appShell.js` decides what the app shows. The full-page **Loading
-Failed** can appear only before the first page is on screen, or after an
-explicit logout whose next page can't be opened, so that nothing of the vault
-stays visible. Once a page is shown, no other failure removes it, with any
-open editor or Settings form in it.
+The code of a page is loaded when it is first opened. If it is missing, as
+after an upgrade with an old tab open, the message also offers to reload the
+page.
+
+With unsaved work this check comes before the question what to do with it:
+nobody saves or discards for a page that can't open, and the work stays as it
+is. The vault selector in Settings checks the same way before it asks about
+edits in Settings. Once the question is answered, the server is asked again. If
+that second check fails after **Discard**, the editor stays open with the saved
+text. While only the check runs, a newer navigation replaces it; while the
+question is open, another one is cancelled.
+
+`client/appShell.js` decides what the app shows. A full-page message can
+appear only before the first page is on screen, or after an explicit logout
+whose next page can't be opened, so that nothing of the vault stays visible.
+Once a page is shown, no other failure removes it, with any open editor or
+Settings form in it.
+
+While the message shows, the wanted page is opened again by itself
+(`client/pageRetry.js`, with the delays and outcomes of
+[reconnecting](hub.md)):
+
+| # | The check of the page gets | The message |
+|---|---|---|
+| 1 | No reply, 408, 429 or 5xx, or the code of the page is lost | **globnotes can't be reached right now. Trying again...** until the page opens |
+| 2 | Any other refusal, or an error of the client itself | **Loading Failed**. Nothing is asked again |
+
+Each try is an ordinary navigation with fresh checks, so an ended sign-in leads
+to the sign-in page and an instance without its set-up to the set-up. After a
+logout the wanted page is the sign-in page. A page that was refused while
+another one is open is not opened later.
 
 ### When the server gives no answer
 

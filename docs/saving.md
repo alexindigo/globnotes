@@ -201,8 +201,9 @@ attempt. If newer work remains, choose Save, Discard or Cancel.
 
 **Exit edit** is separate from Save. **Save & close** and the Save Changes dialog's
 Save save the text, await settlement and then exit edit or commit navigation.
-If the page you leave for can't be opened after a Discard, the editor stays open
-with the saved text ([vaults](vaults.md#when-a-page-cant-be-opened)).
+The dialog appears only when the page you leave for can be opened. If that
+page can't be opened any more after a Discard, the editor stays open with the
+saved text ([vaults](vaults.md#when-a-page-cant-be-opened)).
 Before navigation, logout or exit, pending title/folder input is applied as a
 rename; an invalid name blocks with its validation error. Discard restores only
 text to the acknowledged content; an already-applied rename remains applied.

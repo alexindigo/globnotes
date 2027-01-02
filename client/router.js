@@ -13,9 +13,10 @@ import { canCreateNote } from "./noteCreation.js";
 import { navigationCommitted, stageRouteCommitCheck } from "./routeCommitChecks.js";
 import { createRouteSettlement } from "./routeSettlement.js";
 import { onlyFragmentDiffers, takeAddressUpdate } from "./addressUpdates.js";
-import { noteRouteHasWork, settleRouteDeparture } from "./sessionActions.js";
+import { hasUnsavedWork, noteRouteHasWork, settleRouteDeparture } from "./sessionActions.js";
 import { readLastVault, writeLastVault } from "./vaultPreferenceScope.js";
 import { isReadableVault, resolveLastVaultRedirect } from "./vaultPickerState.js";
+import { PAGE_CODE_LOST } from "./readRetry.js";
 
 const pathPrefix = readPathPrefix();
 
@@ -83,29 +84,42 @@ export async function navigateCreatedVault(router, path, { replace, force, vault
   } finally { stop(); }
 }
 
+/** The code of a page is loaded when it is first opened. A browser does not say
+ * why that failed. Code that could not be fetched fails with a new error each
+ * time; code that arrived and fails to run fails with the same one for good,
+ * and is an error of our own. */
+export function pageCode(load) {
+  let previous;
+  return () => load().catch(cause => {
+    if (cause === previous) throw cause;
+    previous = cause;
+    throw Object.assign(new Error("The code of this page could not be loaded.", { cause }), { code: PAGE_CODE_LOST });
+  });
+}
+
 const routes = [
     {
       path: "/",
       name: "home",
-      component: () => import("./views/Home.vue"),
+      component: pageCode(() => import("./views/Home.vue")),
     },
     {
       path: "/_/login",
       name: "login",
-      component: () => import("./views/LogIn.vue"),
+      component: pageCode(() => import("./views/LogIn.vue")),
       props: (route) => ({ redirect: route.query[constants.params.redirect] }),
     },
     {
       path: "/_/new",
       name: "new",
-      component: () => import("./views/Note.vue"),
+      component: pageCode(() => import("./views/Note.vue")),
     },
-    { path: "/_/setup", name: "setup", component: () => import("./views/Setup.vue") },
-    { path: "/_/account", name: "account", component: () => import("./views/Account.vue") },
+    { path: "/_/setup", name: "setup", component: pageCode(() => import("./views/Setup.vue")) },
+    { path: "/_/account", name: "account", component: pageCode(() => import("./views/Account.vue")) },
     {
       path: "/_/search",
       name: "search",
-      component: () => import("./views/SearchResults.vue"),
+      component: pageCode(() => import("./views/SearchResults.vue")),
       props: (route) => ({
         searchTerm: route.query[constants.params.searchTerm],
         sortBy: Number(route.query[constants.params.sortBy]) || undefined,
@@ -115,19 +129,19 @@ const routes = [
     {
       path: "/_/conflicts",
       name: "conflicts",
-      component: () => import("./views/Conflicts.vue"),
+      component: pageCode(() => import("./views/Conflicts.vue")),
     },
     {
       path: "/_/conflicts/:id",
       name: "conflict",
-      component: () => import("./views/Conflicts.vue"),
+      component: pageCode(() => import("./views/Conflicts.vue")),
       props: true,
     },
     {
       // Notes live in the root URL space; paths may contain slashes.
       path: "/:path(.*)",
       name: "note",
-      component: () => import("./views/Note.vue"),
+      component: pageCode(() => import("./views/Note.vue")),
       props: route => ({ path: route.meta.vaultRoute?.path ?? route.params.path }),
     },
 ];
@@ -136,7 +150,7 @@ const routes = [
  * home/picker slot using the accepted logical route in route.meta. */
 export function createClientRouter({ prefix = pathPrefix, history = createWebHistory(prefix + "/"),
   session = () => null, vaults = () => null, publishFact = (...args) => publish(...args), setTitle = () => setDocTitleBase(),
-  checkFailed = () => {}, routeTable = routes } = {}) {
+  checkFailed = () => {}, started = () => {}, ended = () => {}, routeTable = routes } = {}) {
   const visited = new Map();
   const departure = createRouteSettlement(history, (to, from, position) => {
     const owner = vaults();
@@ -146,13 +160,20 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
     if (owner && previous?.href === to.fullPath && previous.id !== (vaultRoute.target?.id ?? null)) {
       // A pop into a known old-layout URL must not open a different vault.
       // Unlike the active entry this historical URL is not ours to rewrite.
-      return () => false;
+      return { settle: () => false };
     }
     // Preflight runs before the router guard admits and annotates the route.
     const destination = vaultRoute ? { ...to, meta: { ...to.meta, vaultRoute } } : to;
     const cross = owner?.isDeparture(href) === true;
-    if (!cross && (to.fullPath === from.fullPath || !noteRouteHasWork(destination))) return null;
-    return () => settleRouteDeparture(cross);
+    const leavesWork = noteRouteHasWork(destination);
+    if (!cross && (to.fullPath === from.fullPath || !leavesWork)) return null;
+    // Nobody is asked about unsaved work for a page that can't open.
+    async function check() {
+      const error = await owner.checkError(href);
+      return error ? () => checkFailed(error, to) : null;
+    }
+    return { settle: () => settleRouteDeparture(cross),
+      ...(owner && (leavesWork || hasUnsavedWork()) && { check }) };
   });
   const router = createRouter({ history: departure.history, routes: routeTable });
   departure.bind(router);
@@ -162,6 +183,7 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
   let preparingRoute;
   router.beforeEach(async (to, from) => {
     preparingRoute = to;
+    started(to);
     const owner = vaults();
     if (owner) {
       const identity = session();
@@ -170,7 +192,7 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
       const options = { departureSettled: true };
       // A page that can't be checked is refused and the open one stays. Only
       // the navigation the user still waits for is worth a message.
-      const refuse = error => { if (preparingRoute === to) checkFailed(error); return false; };
+      const refuse = error => { if (preparingRoute === to) checkFailed(error, to); return false; };
       const addressUpdate = takeAddressUpdate(router, to, from);
       let admitted = addressUpdate ? owner.admitAddress(href, addressUpdate.path) : await owner.prepare(href, options);
       if (addressUpdate && !admitted) return false;
@@ -233,6 +255,12 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
     return identityGuard(to, from);
   });
 
+  // What a navigation throws: lost page code, or an error of our own.
+  router.onError((error, to) => {
+    console.error(error);
+    if (preparingRoute === to) checkFailed(error, to);
+  });
+
   router.afterEach((to, _from, failure) => {
     const admission = stages.get(to);
     stages.delete(to);
@@ -252,17 +280,19 @@ export function createClientRouter({ prefix = pathPrefix, history = createWebHis
       publishFact(TOPICS.SEARCH_PERFORM, { term: to.query[constants.params.searchTerm], ...scope });
     }
   });
+  router.afterEach(to => ended(to));
   return router;
 }
 
-let routeSession, routeVaults, routeCheckFailed;
+let routeSession, routeVaults, routePages;
 const router = createClientRouter({ session: () => routeSession, vaults: () => routeVaults,
-  checkFailed: error => routeCheckFailed?.(error) });
-export function bindIdentityRouteSession(session, vaults, checkFailed) {
+  checkFailed: (error, to) => routePages?.checkFailed(error, to), started: to => routePages?.started(to), ended: to => routePages?.ended(to) });
+/** `pages` hears how navigations go: `started`, `ended` and `checkFailed`. */
+export function bindIdentityRouteSession(session, vaults, pages) {
   routeSession = session;
   routeVaults = vaults;
-  routeCheckFailed = checkFailed;
-  return () => { if (routeSession === session) routeSession = routeVaults = routeCheckFailed = null; };
+  routePages = pages;
+  return () => { if (routeSession === session) routeSession = routeVaults = routePages = null; };
 }
 
 export default router;
