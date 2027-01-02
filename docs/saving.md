@@ -151,7 +151,8 @@ rejection described below, they do not retry, resume or skip the failed work.
 
 If the server's disk is full or refuses the write, the note keeps its previous
 text and the message says so: **The server's disk is full. Nothing was changed.**
-or **The server could not write the file. Nothing was changed.** The editor and
+or **The server could not write the file. Nothing was changed.** A new note or
+upload leaves no file behind, so its name stays free. The editor and
 its draft keep your text, and the queue pauses as after any known refusal. Only
 if the previous text can't be put back either does the message say that the note
 may be damaged; check it before you save again.

@@ -113,7 +113,7 @@ const MARKDOWN_EXT = ".md";
 const damagedFile = (effects: readonly StorageEffect[]): string | undefined =>
   effects.find((effect) => effect.damaged)?.path;
 const damagedDetail = (name: string): string =>
-  `The server could not write '${name}' and could not put its previous text back. The note may be damaged: check it before you save again.`;
+  `The server could not write '${name}' and could not undo the failed write. The note may be damaged: check it before you save again.`;
 
 export class NoteOperations {
   /** Managed-note-operation serialization boundary: host operations are

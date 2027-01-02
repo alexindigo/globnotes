@@ -129,7 +129,7 @@ failure. Callers run it inside their short commit section after revalidating
 what they checked. Note operations, uploads and the plugin filesystem facade
 all use it, so facade writes are `globnotes` changes with the plugin's origin.
 
-A replacement that fails leaves the file as it was. `replace` writes in place: it
+A write that fails leaves the vault as it was. `replace` writes in place: it
 keeps the previous bytes in memory, and when the write fails (full disk, quota,
 I/O error) it writes them back, reads them back to confirm, and restores the
 file's times. Nothing is then journaled, so nothing is recorded, synced or
@@ -139,6 +139,15 @@ the previous bytes can't be written back either, the effect is journaled with
 `damaged: true` and the operation is an ordinary `operation_partial`, whose text
 says that the note may be damaged. A process that ends during an in-place write
 can still leave the note empty or cut off.
+
+`writeNew` (new notes, uploads, conflict copies, sync imports, plugin files)
+makes a file that is there completely or not at all, also after a crash. It
+writes a staging file in the target folder, syncs it to disk, gives it its name
+with a hard link, which never replaces an existing name, and removes the staging
+name. Mode, group and inherited access list are those of any file created there.
+Where the link is refused, as on file systems without hard links, the file is
+created directly and removed again if the write fails. Folders made for a file
+that could not be written are removed while they are empty.
 
 Staging files (`.globnotes-staging-<uuid>` in the target folder) are not vault
 content: the scanner skips that reserved name and publication records only the

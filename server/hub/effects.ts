@@ -15,7 +15,11 @@ import { containsDirectoryPath } from "../vaults/layout.ts";
 import { isStagingName, STAGING_PREFIX, within } from "./paths.ts";
 import { hasReservedSegment } from "./reserved_roots.ts";
 import { versionOf } from "./merge.ts";
-import { assertNoVaultSymlinks, isAbsenceError } from "./vault_fs.ts";
+import {
+  assertNoVaultSymlinks,
+  isAbsenceError,
+  VaultPathError,
+} from "./vault_fs.ts";
 
 export interface StorageEffect {
   kind: "write" | "rename" | "remove" | "mkdir";
@@ -68,7 +72,7 @@ export class VaultWriteError extends Error {
   ) {
     super(
       `Could not write '${file}'${
-        damaged ? ", and its previous content could not be put back" : ""
+        damaged ? ", and what was there before could not be restored" : ""
       }: ${cause instanceof Error ? cause.message : cause}`,
       { cause },
     );
@@ -104,6 +108,85 @@ function writeAll(handle: Deno.FsFile, bytes: Uint8Array): void {
     const count = handle.writeSync(bytes.subarray(offset));
     if (count <= 0) throw new Error("The file accepted no more bytes");
     offset += count;
+  }
+}
+
+const stagingName = (directory: string): string =>
+  path.join(directory, `${STAGING_PREFIX}${createUuid()}`);
+
+/** These refusals are about the name; callers answer them as a collision. */
+const nameIsTaken = (error: unknown): boolean =>
+  error instanceof Deno.errors.AlreadyExists ||
+  error instanceof Deno.errors.NotADirectory ||
+  error instanceof Deno.errors.IsADirectory;
+
+function assertAbsent(file: string): void {
+  try {
+    Deno.lstatSync(file);
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) return;
+    throw error;
+  }
+  throw new Deno.errors.AlreadyExists(`'${file}' already exists`);
+}
+
+/** Whether `file` is the very file behind `handle`. Only absence is a no: a
+ * caller must not take another error for one. */
+function isSameFile(handle: Deno.FsFile, file: string): boolean {
+  const own = handle.statSync();
+  try {
+    const named = Deno.lstatSync(file);
+    return own.ino !== null && own.ino === named.ino && own.dev === named.dev;
+  } catch (error) {
+    if (isAbsenceError(error)) return false;
+    throw error;
+  }
+}
+
+/** Write the bytes to a staging file and link it to `file`. A link never
+ * replaces a name. Mode, group and ACL are those of any file created in this
+ * folder. False: the link was refused, as on file systems without hard links
+ * (EPERM, ENOTSUP, EXDEV, EMLINK, ENOSYS), and nothing is left. */
+function publishComplete(file: string, bytes: Uint8Array): boolean {
+  const staging = stagingName(path.dirname(file));
+  const handle = Deno.openSync(staging, { write: true, createNew: true });
+  try {
+    writeAll(handle, bytes);
+    handle.syncSync();
+    try {
+      Deno.linkSync(staging, file);
+    } catch (error) {
+      // A network folder can report a failure for a link it has made.
+      if (isSameFile(handle, file)) return true;
+      if (nameIsTaken(error)) throw error;
+      return false;
+    }
+    return true;
+  } finally {
+    handle.close();
+    try {
+      Deno.removeSync(staging);
+    } catch {
+      // Removed when the vault starts next. The result above stands.
+    }
+  }
+}
+
+/** For file systems without hard links: create the file under its own name,
+ * and remove it if the write fails, unless another program replaced it. */
+function createDirectly(file: string, bytes: Uint8Array): void {
+  const handle = Deno.openSync(file, { write: true, createNew: true });
+  try {
+    writeAll(handle, bytes);
+  } catch (cause) {
+    try {
+      if (isSameFile(handle, file)) Deno.removeSync(file);
+    } catch {
+      throw new VaultWriteError(file, cause, true);
+    }
+    throw cause;
+  } finally {
+    handle.close();
   }
 }
 
@@ -264,22 +347,27 @@ export class VaultEffects {
     }
   }
 
-  /** Create-exclusive write. */
+  /** A new file, never over an existing name. It is there completely or not
+   * at all: the bytes are on disk under a staging name before the file gets
+   * its own name. If that fails, the folders made for it go again too. */
   writeNew(file: string, data: string | Uint8Array): void {
     this.#admit(file);
     const bytes = typeof data === "string"
       ? new TextEncoder().encode(data)
       : data;
-    const handle = Deno.openSync(file, { write: true, createNew: true });
     try {
-      let offset = 0;
-      while (offset < bytes.length) {
-        offset += handle.writeSync(bytes.subarray(offset));
+      assertAbsent(file);
+      if (!publishComplete(file, bytes)) createDirectly(file, bytes);
+    } catch (error) {
+      if (error instanceof VaultWriteError) {
+        // What could not be removed is there: record it as the write it is.
+        this.#record({ kind: "write", path: file, damaged: true });
+        throw error;
       }
-    } finally {
-      handle.close();
-      this.#record({ kind: "write", path: file });
+      this.#forgetParents(file);
+      throw nameIsTaken(error) ? error : new VaultWriteError(file, error);
     }
+    this.#record({ kind: "write", path: file });
   }
   /** In-place replacement. If the write fails, the previous content is put
    * back: nothing is then recorded or offered, and the error says so. */
@@ -352,7 +440,30 @@ export class VaultEffects {
       if (next === parent) break;
       parent = next;
     }
-    for (const directory of missing) this.mkdir(directory);
+    try {
+      for (const directory of missing) this.mkdir(directory);
+    } catch (error) {
+      this.#forgetParents(file);
+      throw error instanceof UngatedVaultWrite ||
+          error instanceof VaultPathError || nameIsTaken(error)
+        ? error
+        : new VaultWriteError(file, error);
+    }
+  }
+  /** Remove the still empty folders this pass made for `file`, and their
+   * journal entries: with the file not written, nothing happened. */
+  #forgetParents(file: string): void {
+    const journal = active?.journal ?? [];
+    for (let index = journal.length - 1; index >= 0; index--) {
+      const { kind, path: directory } = journal[index];
+      if (kind !== "mkdir" || !within(directory, file)) continue;
+      try {
+        Deno.removeSync(directory);
+      } catch {
+        return; // Another file is in it: it stays, as recorded.
+      }
+      journal.splice(index, 1);
+    }
   }
   /** Move without replacing: the destination must be absent. */
   move(from: string, to: string): void {
@@ -414,7 +525,7 @@ export class VaultEffects {
    * pass: staging is not vault content and is never reported. */
   async stage(directory: string): Promise<{ path: string; file: Deno.FsFile }> {
     this.#checkRoute(directory);
-    const staging = path.join(directory, `${STAGING_PREFIX}${createUuid()}`);
+    const staging = stagingName(directory);
     const file = await Deno.open(staging, {
       read: true,
       write: true,

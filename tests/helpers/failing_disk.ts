@@ -31,10 +31,11 @@ export function systemError(code: string, number: number): Error {
 }
 
 /** While `run` works, writing to `file` fails once for each fault: after
- * `after` more bytes with its error. Later writes work normally. */
+ * `after` more bytes with its error, and after its `first` effect. Later
+ * writes work normally. */
 export async function withWriteFaults<T>(
   file: string,
-  faults: { after: number; error: Error }[],
+  faults: { after: number; error: Error; first?: () => void }[],
   run: () => T | Promise<T>,
 ): Promise<T> {
   const pending = faults.map((fault) => ({ ...fault }));
@@ -48,6 +49,7 @@ export async function withWriteFaults<T>(
       if (!fault) return write(bytes);
       if (fault.after <= 0) {
         pending.shift();
+        fault.first?.();
         throw fault.error;
       }
       const count = write(bytes.subarray(0, fault.after));
@@ -62,5 +64,24 @@ export async function withWriteFaults<T>(
     return result;
   } finally {
     Deno.openSync = open;
+  }
+}
+
+/** While `run` works, hard links are refused with `error` (if any), after
+ * `first`: what another program does at that moment. */
+export async function withLinks<T>(
+  { first, error }: { first?: (target: string) => void; error?: Error },
+  run: () => T | Promise<T>,
+): Promise<T> {
+  const link = Deno.linkSync;
+  Deno.linkSync = (from, to) => {
+    first?.(String(to));
+    if (error) throw error;
+    link(from, to);
+  };
+  try {
+    return await run();
+  } finally {
+    Deno.linkSync = link;
   }
 }
