@@ -67,8 +67,9 @@ scopes, never discovers folders, creates vaults or moves state. Unavailable note
 paths are not silently created.
 
 Plugin deployment settings remain addressed JSON under `plugins.settings`, not
-arbitrary TOML plugin tables. Installed plugin schemas still own address/field
-validation before workers start. Account credentials and saved access lists are
+arbitrary TOML plugin tables. The launcher checks their form; the plugins a vault
+runs check addresses and fields when it opens, before workers start
+([pinned settings](plugin-api.md#pinned-settings)). Account credentials and saved access lists are
 not vault TOML leaves.
 
 ## Plugin installation source policy
@@ -77,8 +78,8 @@ not vault TOML leaves.
 shipped value is `["official"]`. Override it with `[plugins]` in the operator
 TOML or with `GLOBNOTES__PLUGINS_ALLOWEDSOURCES` (comma-separated; an empty
 value allows no sources). `GLOBNOTES__PLUGINS_ALLOWED_SOURCES` is not an alias.
-Vault settings cannot change it. An allowed ID does not register a producer,
-pick a URL, or grant runtime permissions. Configuration changes use the normal
+Vault settings cannot change it. An allowed ID does not pick a URL or grant
+runtime permissions. Configuration changes use the normal
 restart semantics.
 
 Give a source its address, a git repository, in the operator TOML:
@@ -105,9 +106,13 @@ An address does not allow a source: one that is missing from `allowedsources` is
 not used. An allowed source without an address is reported in the log once at
 startup. `official` has no address yet and is not reported.
 
-The server discovers bundled code and manual overrides in the shared catalog.
-There is no downloader, installation endpoint, or button. No source is
-contacted during startup or plugin listing.
+A source owns the plugins installed from it by its ID, so renaming a source in
+the configuration leaves them without updates. Removing it from
+`allowedsources` stops new versions; what vaults accepted keeps running. See
+[source plugins](plugin-api.md#source-plugins).
+
+There is no installation endpoint or button yet. No source is contacted during
+startup or plugin listing.
 
 ## First-account configuration
 

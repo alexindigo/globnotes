@@ -118,8 +118,10 @@ metadata projection, note operations, plugin manager, actions, private data,
 auxiliary filesystem, endpoints, network approvals, the driver supervisor, and
 the index and external-fact subscriptions. Bootstrap, provisioning, their
 identity transaction, version, instance credentials, static app assets, and the
-[installed code catalog](plugin-api.md#shared-installed-code)
-remain instance-wide.
+[shared plugin code and stored source plugin versions](plugin-api.md#shared-installed-code)
+remain instance-wide. Each bundle's plugin manager makes the vault's own plugin
+list from them. Versions no vault accepted are deleted when the service owner is
+created, before any bundle opens.
 
 1. `preflight` checks the folder, layout, metadata location, and ACL without
    writing anything. Permission checks do not guarantee a later writable open.
