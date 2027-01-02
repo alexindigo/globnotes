@@ -11,10 +11,11 @@
 import { computed, readonly, ref, shallowRef } from "vue";
 import { createUuid } from "../shared/uuid.ts";
 
-import { applicationPluginModuleUrl, getPluginHostCatalog, openPluginHostEvents, pluginStylesUrl } from "./api.js";
+import { applicationPluginModuleUrl, getPluginHostCatalog, openPluginHostEvents } from "./api.js";
 import { publish as publishToBus, TOPICS } from "./bus/index.js";
 import { removeCommandOwner } from "./commands.js";
 import { createPluginSdk } from "./pluginSdk.js";
+import { createPluginStyles } from "./pluginStyles.js";
 import { getStoredToken } from "./tokenStorage.js";
 import { readPathPrefix } from "./pathPrefix.js";
 import { createConnectionLifetime } from "./connectionLifetime.js";
@@ -43,13 +44,6 @@ export function createPluginRuntime({
   getSession = () => getStoredToken() ?? "anonymous",
   prefix = pathPrefix,
   captureVault,
-  mountStyles = href => {
-    const link = document.createElement("link");
-    link.rel = "stylesheet";
-    link.href = href;
-    document.head.appendChild(link);
-    return () => link.remove();
-  },
   report = (...args) => console.error(...args),
   publish = publishToBus,
   setTimer = setTimeout,
@@ -57,7 +51,7 @@ export function createPluginRuntime({
   lifetime = createConnectionLifetime({ setTimer, clearTimer }),
 } = {}) {
   const catalog = ref(null), browserStatus = ref(new Map());
-  const generations = new Map();
+  const generations = new Map(), styles = createPluginStyles();
   let started = false, requested = false, documentActive = lifetime.state().active;
   let epoch = 0, readTicket = 0, publicationSerial = 0, policyFloor = 0;
   let latestRead = null;
@@ -65,7 +59,7 @@ export function createPluginRuntime({
   // open note may have been rendered before the plugin came back.
   let renderReturns = null;
   let sessionKey = "default", activeCredential;
-  let closeEvents = null, reconnectTimer = null, eventController = null, releaseStyles;
+  let closeEvents = null, reconnectTimer = null, eventController = null;
 
   const active = scope => started && documentActive && scope.epoch === epoch &&
     scope.sessionKey === sessionKey && scope.credential === activeCredential && scope.credential === getSession();
@@ -164,6 +158,7 @@ export function createPluginRuntime({
     const revision = fresh.policy?.revision ?? 0;
     if (revision < Math.max(policyFloor, catalog.value?.policy?.revision ?? 0)) return { status: "superseded" };
     catalog.value = structuredClone(fresh);
+    styles.update(fresh.plugins);
     const returned = returnedRenderPlugins(renderReturns ?? new Map(), fresh.plugins);
     const observed = renderReturns !== null;
     renderReturns = returned.seen;
@@ -237,31 +232,32 @@ export function createPluginRuntime({
     }
   }
 
+  /** Ends the live work. The styles stay: a hidden page comes back to them. */
   function halt() {
     started = false; epoch++; readTicket++; publicationSerial++; policyFloor = 0;
     latestRead = null;
     clearTimer(reconnectTimer);
     eventController?.abort(); eventController = null;
     closeEvents?.(); closeEvents = null;
-    releaseStyles?.(); releaseStyles = undefined;
     for (const [id, entry] of [...generations]) disposeEntry(id, entry);
     catalog.value = null;
   }
   async function start(nextSession = sessionKey) {
     requested = true;
-    if (nextSession !== sessionKey) renderReturns = null;
+    if (nextSession !== sessionKey) { renderReturns = null; styles.close(); }
     if (nextSession !== sessionKey || (started && activeCredential !== getSession())) halt();
     sessionKey = nextSession;
     if (!documentActive) return { status: "inactive" };
     if (started) return { status: "accepted", catalog: readonly(catalog.value), serial: publicationSerial };
     started = true; epoch++; activeCredential = getSession();
     const vault = captureVault?.();
-    if (vault) releaseStyles = mountStyles(pluginStylesUrl(vault));
+    if (vault) styles.open(JSON.stringify([sessionKey, activeCredential, vault.stylesUrl()]), vault.stylesUrl);
+    else styles.close();
     const scope = capture(), receipt = await refresh();
     if (active(scope)) await connectEvents();
     return receipt;
   }
-  function stop() { requested = false; halt(); }
+  function stop() { requested = false; halt(); styles.close(); }
   lifetime.subscribe(next => {
     if (next === documentActive) return;
     documentActive = next;

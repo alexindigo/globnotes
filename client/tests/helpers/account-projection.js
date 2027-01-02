@@ -47,7 +47,7 @@ export function identityFixtureIO({ getConfig, getToken, getPluginHostCatalog, g
     bindVault(target, current) {
       const urls = vaultUrls("", target.layout, target.name);
       return { ...io, target, current, captureResult: () => current,
-        stylesUrl: () => urls.app("plugins.css"),
+        stylesUrl: version => urls.app("plugins.css", version === undefined ? undefined : new URLSearchParams({ v: version })),
         brandUrl: file => urls.brand(file),
         pluginUrl: (id, file, fingerprint) => urls.plugin(id, file, fingerprint),
       };

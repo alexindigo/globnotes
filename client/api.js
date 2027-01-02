@@ -46,7 +46,6 @@ export function fileAssetUrl(path, prefix = pathPrefix) {
   return targetStreamUrl(prefix, `files/${encodeVaultFile(path)}`);
 }
 
-export const pluginStylesUrl = (vault, prefix = pathPrefix) => vault ? vault.stylesUrl() : `${prefix}/_/plugins.css`;
 const api = Object.freeze(Object.fromEntries(["get", "post", "patch", "put", "delete"].map(method => [method,
   (...args) => (captureVaultTransport()?.http ?? legacyApi)[method](...args),
 ])));
@@ -128,7 +127,7 @@ export function createIdentityApi({ tokens, sessionKey, context = createSessionC
       openVaultChanges: options => stream(openVaultChanges, options, scope),
       pluginUrl: (id, file, generation, nonce) => urls.app(`plugins/${id}/${file}`,
         new URLSearchParams({ v: generation, ...(nonce === undefined ? {} : { activation: nonce }) })),
-      stylesUrl: () => urls.app("plugins.css"),
+      stylesUrl: version => urls.app("plugins.css", version === undefined ? undefined : new URLSearchParams({ v: version })),
       brandUrl: (file, revision) => urls.app(`brand/${file}`, revision === undefined ? undefined : new URLSearchParams({ v: revision })),
       fileUrl: path => targetStreamUrl(prefix, `files/${encodeVaultFile(path)}`, undefined, scope.target),
     });

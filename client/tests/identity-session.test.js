@@ -131,7 +131,7 @@ it.each(["new credential", "same credential"])("publishes the renewed vault layo
   const app = createIdentityApplication({
     config: () => stored.value, setConfig: value => { stored.value = value; },
     store: { notePaths: [], noteMeta: [], recentlyOpened: [] }, tokens, transport: io, vaults: { prefix: "" },
-    applyBrand() {}, runtime: { mountStyles: () => () => {} },
+    applyBrand() {},
   });
   cleanups.push(() => app.dispose());
   expect(await app.load()).toBe(true);
@@ -170,7 +170,7 @@ it.each([true, false])("an expired token on a cached vault route recovers with g
   const app = createIdentityApplication({
     config: () => stored.value, setConfig: value => { stored.value = value; }, tokens, transport: io,
     store: { notePaths: [], noteMeta: [], recentlyOpened: [] }, vaults: { prefix: "" },
-    applyBrand() {}, runtime: { mountStyles: () => () => {} },
+    applyBrand() {},
   });
   cleanups.push(() => app.dispose());
   const page = { template: "<div />" };

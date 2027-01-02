@@ -23,7 +23,7 @@ export const SELECTION = [
   ["access-extra-states"], ...nativeMatrixSelection("access-settings"),
   ...nativeMatrixSelection("backup-plugin"), ["backup-plugin", "--case", "order"], ["backup-plugin", "--case", "preimage"], ["backup-plugin", "--controls"],
   ["generic-plugin-system"], ["note-naming"], ["note-save-fifo"], ["note-save-owner-guards"],
-  ["plugin-guard-preservation"], ["plugin-start-retry-native"], ...nativeMatrixSelection("plugin-sources-native"), ...nativeMatrixSelection("plugin-permissions"), ...reviewRepairSelection(),
+  ["plugin-guard-preservation"], ["plugin-start-retry-native"], ["plugin-styles-native"], ...nativeMatrixSelection("plugin-sources-native"), ...nativeMatrixSelection("plugin-permissions"), ...reviewRepairSelection(),
   ["settings-design"], ["settings-foundations"], ...nativeMatrixSelection("settings-ui"),
   ["native-consumer-controls"], ["native-result-controls"], ["runner-entrypoint-controls"], ["unit-consumer-controls"],
 ];
@@ -236,6 +236,7 @@ export const CASE_DURATION_MS = {
   "note-save-owner-guards": 73578,
   "plugin-guard-preservation": 20577,
   "plugin-start-retry-native": 40000,
+  "plugin-styles-native": 20000,
   // Measured on Ark with the Chromium sidecar and native concurrency 3.
   "plugin-sources-native": 34480,
   "plugin-sources-native---variant-two-admins": 42324,
