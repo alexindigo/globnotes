@@ -24,7 +24,7 @@ export const PLUGIN_SOURCES_CASES = ["turn-on", "two-admins", "lost-reply", "aut
 // What is open stays open without an answer; one server and browser per scenario.
 export const UNSAVED_OUTAGE_CASES = ["pages", "typing", "drafts"].map(label => ({ label }));
 // A list whose reply was lost: it comes back, and what it says until then.
-export const LIST_RETRY_CASES = ["recovery", "texts"].map(label => ({ label }));
+export const LIST_RETRY_CASES = ["index", "sidebar", "pages", "texts"].map(label => ({ label }));
 export const MATRIX_CASES = {
   "plugin-prefix-auth": PREFIX_AUTH_CASES, "plugin-review-repairs": REVIEW_REPAIR_CASES,
   "settings-ui": SETTINGS_UI_CASES, "access-settings": ACCESS_SETTINGS_CASES, "plugin-permissions": PERMISSION_CASES,

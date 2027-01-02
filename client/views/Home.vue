@@ -98,6 +98,7 @@ import VaultTitleSwitcher from "../components/VaultTitleSwitcher.vue";
 import { useGlobalStore } from "../globalStore.js";
 import { notePath, vaultPageTarget } from "../notePath.js";
 import { canCreateNote } from "../noteCreation.js";
+import { NOTES_RETRYING } from "../listTexts.js";
 import { createIdentityQuickAccess, homeSearchTarget } from "../quickAccess.js";
 import SwitcherInput from "../components/SwitcherInput.vue";
 import { IDENTITY_APPLICATION } from "../identityApplication.js";
@@ -118,10 +119,11 @@ const state = computed(quickAccess.snapshot);
 const notes = computed(() => state.value.notes);
 const loaded = computed(() => state.value.loaded);
 
-watch(() => state.value.load, (load) => {
-  if (load.status === "loading") loadingIndicator.value?.setLoading();
-  else if (load.status === "loaded") loadingIndicator.value.setLoaded();
-  else if (load.status === "failed") loadingIndicator.value.setFailed();
+watch(() => state.value.load.status, (status) => {
+  if (status === "loading") loadingIndicator.value?.setLoading();
+  else if (status === "loaded") loadingIndicator.value.setLoaded();
+  else if (status === "retrying") loadingIndicator.value.setFailed(NOTES_RETRYING);
+  else loadingIndicator.value.setFailed();
 });
 
 // Home's search box is the switcher's bare input. One early hint, then the

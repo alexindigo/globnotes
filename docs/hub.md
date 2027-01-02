@@ -608,6 +608,12 @@ After a change each level stays until its new one arrives. A folder without its
 level is shown closed: opening one whose level is lost opens it once the level is
 there, unless the user closed it again. Recent is a list of its own.
 
+Home (`client/quickAccess.js`) offers a first note only after an answer without
+notes. Search (`client/searchResults.js`) reads the results and, without nested
+folders, the folders below them. If only the folders are lost, the results show
+and only the folders are asked for again. Another search replaces the repeats.
+In both, a final failure shows "Loading Failed" and one message.
+
 Definitive authority/identity rejections retain explicit recovery. Read retries
 never resend resolutions or accept a stale pair on the person's behalf.
 

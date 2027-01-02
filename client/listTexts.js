@@ -8,8 +8,12 @@ const NOTE_INDEX = {
   failed: "The list of notes could not be loaded.",
 };
 
+/** Home's own list. */
+export const NOTES_RETRYING = "Your notes can't be loaded right now. Trying again...";
+export const SEARCH_RETRYING = "Search can't be reached right now. Trying again...";
+
 const SIDEBAR = {
-  retrying: "Your notes can't be loaded right now. Trying again...",
+  retrying: NOTES_RETRYING,
   failed: "Your notes could not be loaded.",
 };
 

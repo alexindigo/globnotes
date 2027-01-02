@@ -143,6 +143,7 @@ import Toggle from "../components/Toggle.vue";
 import { basenameOf, notePath } from "../notePath.js";
 import SearchInput from "../partials/SearchInput.vue";
 import { IDENTITY_APPLICATION } from "../identityApplication.js";
+import { SEARCH_RETRYING } from "../listTexts.js";
 import { createIdentitySearchResults } from "../searchResults.js";
 
 const props = defineProps({
@@ -172,6 +173,7 @@ const state = computed(search.snapshot);
 watch(() => state.value.load, load => {
   if (load.status === "loading") loadingIndicator.value?.setLoading();
   else if (load.status === "loaded") loadingIndicator.value.setLoaded();
+  else if (load.status === "retrying") loadingIndicator.value.setFailed(SEARCH_RETRYING);
   else loadingIndicator.value.setFailed(load.message, load.icon);
 }, { flush: "sync" });
 

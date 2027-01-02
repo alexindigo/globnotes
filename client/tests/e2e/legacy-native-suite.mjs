@@ -242,6 +242,8 @@ export const CASE_DURATION_MS = {
   "plugin-start-retry-native": 40000,
   "read-retry-native": 40000,
   "list-retry-native": 40000,
+  "list-retry-native---variant-sidebar": 50000,
+  "list-retry-native---variant-pages": 50000,
   "list-retry-native---variant-texts": 40000,
   "plugin-styles-native": 20000,
   // Measured on Ark with the Chromium sidecar and native concurrency 3.

@@ -74,7 +74,7 @@ export async function open(scope, { baseUrl }) {
     if (method !== "Fetch.requestPaused") return;
     const { requestId, request } = params, act = rule?.(request.url, request.method);
     const go = () => session.send("Fetch.continueRequest", { requestId });
-    if (act === "hold") held.push(go);
+    if (act === "hold") held.push(Object.assign(go, { url: request.url }));
     else (act === "drop" ? session.send("Fetch.failRequest", { requestId, errorReason: "ConnectionReset" }) : go()).catch(() => {});
   });
   const view = () => session.evaluate(`(() => ({
@@ -90,7 +90,7 @@ export async function open(scope, { baseUrl }) {
     /** The first request that is kept back; call it to let it go. */
     held: () => waitUntil(() => held.length ? done(held.shift()) : pending(held.length), { label: "a request is held" }),
     /** Waits for a request that is kept back, and leaves it there. */
-    asked: () => waitUntil(() => held.length ? done() : pending(held.length), { label: "a request is kept back" }),
+    asked: (match = () => true) => waitUntil(() => held.some(go => match(go.url)) ? done() : pending(held.map(go => go.url)), { label: "a request is kept back" }),
     /** Lets everything go that is kept back, and keeps nothing more. */
     async release() { rule = () => null; for (const go of held.splice(0)) await go(); },
     shows: text => session.poll(`document.querySelector(".toast-viewer")?.getAttribute("aria-busy") === "false" && document.querySelector(".toast-viewer").innerText.includes(${JSON.stringify(text)})`),

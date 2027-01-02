@@ -14,12 +14,14 @@ const INDEX = {
   loading: "Loading the list of notes...",
   retrying: "The list of notes can't be loaded right now. Trying again...",
 };
-const NO_MATCH = "No matching notes.";
+const NO_MATCH = "No matching notes.", NO_RESULTS = "No Results";
+const SEARCH = "Search can't be reached right now. Trying again...";
 const NOTES = "Your notes can't be loaded right now. Trying again...";
 
 const tree = url => /\/_\/api\/tree\?/.test(url);
 const level = path => url => tree(url) && new URL(url).searchParams.get("path") === path;
-const recent = url => /\/_\/api\/search\?/.test(url) && new URL(url).searchParams.get("term") === "*";
+const search = url => /\/_\/api\/search\?/.test(url);
+const recent = url => search(url) && new URL(url).searchParams.get("term") === "*";
 const index = url => /\/_\/api\/note-index(\?|$)/.test(url);
 
 /** Loses the first matching request and keeps back every later one: one lost
@@ -48,7 +50,7 @@ const texts = place => `[...document.querySelectorAll(${JSON.stringify(`${place}
 const says = (page, place, expected) => page.session.poll(`JSON.stringify(${texts(place)}) === ${JSON.stringify(JSON.stringify(expected))}`);
 const links = (page, place) => page.session.evaluate(`[...document.querySelectorAll(${JSON.stringify(`${place} a`)})].filter(element => element.getClientRects().length).map(element => element.innerText.trim())`);
 
-const SWITCHER = ".switcher-results", SIDEBAR = "aside";
+const SWITCHER = ".switcher-results", SIDEBAR = "aside", PAGE = ".content-column";
 async function searchSwitcher(page, query) {
   await page.session.click('[title="Search"]'); await page.session.poll("document.activeElement?.tagName === 'INPUT'");
   await page.session.type(query);
@@ -64,7 +66,7 @@ const row = (place, text) => `[...document.querySelectorAll(${JSON.stringify(`${
 
 // --- One lost reply, then a healthy server -------------------------------------
 
-const recovery = {
+const readers = {
   async "the quick switcher doesn't deny a note while the index is missing, then finds it"(f) {
     const { page } = f;
     await loseOne(page, index, () => visit(f, "/alpha/Same", "alphacanary"));
@@ -95,7 +97,9 @@ const recovery = {
     await page.session.poll(row(SIDEBAR, "Second"));
     assertEquals([await page.session.evaluate(texts(SIDEBAR)), await links(page, SIDEBAR), await sameDocument(page)], [[], ["Second"], true]);
   },
+};
 
+const sidebar = {
   async "the folders in the sidebar say that they are missing, then appear"(f) {
     const { page } = f;
     await loseOne(page, level(""), () => visit(f, "/alpha/Same", "alphacanary"));
@@ -155,6 +159,51 @@ const recovery = {
   },
 };
 
+const pages = {
+  async "Home says that its notes are missing, then shows them"(f) {
+    const { page } = f;
+    await visit(f, "/alpha/Same", "alphacanary"); await page.quiet();
+    await loseOne(page, search, () => page.push("/alpha/"));
+    await says(page, PAGE, [NOTES]);
+    await page.release();
+    await page.session.poll(row(PAGE, "Second"));
+    assertEquals([await page.session.evaluate(texts(PAGE)), (await page.view()).toasts, await sameDocument(page)], [[], [], true]);
+  },
+
+  async "search says that it can't be reached, then shows the results"(f) {
+    const { page } = f;
+    await visit(f, "/alpha/Same", "alphacanary"); await page.quiet();
+    await loseOne(page, search, () => page.push("/_/search?term=secondcanary&vault=alpha"));
+    await says(page, PAGE, [SEARCH]);
+    await page.release();
+    await page.session.poll(row(PAGE, "Second"));
+    assertEquals([await page.session.evaluate(texts(PAGE)), (await page.view()).toasts, await sameDocument(page)], [[], [], true]);
+  },
+
+  async "a vault without notes and a search without a match still say so"(f) {
+    const { page } = f;
+    await visit(f, "/empty/"); await page.session.poll(`document.querySelector(".content-column")?.innerText.includes("No notes yet")`);
+    await showSidebar(page.session); await page.quiet();
+    assertEquals([await rows(page), await page.session.evaluate(texts(SIDEBAR))], [[], []]);
+    await page.session.click('[title="Close sidebar"]');
+    await searchSwitcher(page, "nowhere"); await says(page, SWITCHER, [NO_MATCH]);
+    await visit(f, "/_/search?term=nowhere&vault=alpha"); await says(page, PAGE, [NO_RESULTS]);
+  },
+
+  async "Home and the sidebar are right after the server was stopped and started again"(f) {
+    const { page, root } = f;
+    await visit(f, "/alpha/Same", "alphacanary"); await showSidebar(page.session); await page.session.click('[title="Pin sidebar"]'); await page.quiet();
+    await page.intercept(url => (search(url) || tree(url)) && "hold");
+    await visit(f, "/alpha/"); await page.asked(search); await page.asked(tree);
+    await f.stop(); await page.release();
+    await says(page, PAGE, [NOTES]); await says(page, SIDEBAR, [NOTES]);
+    await Deno.writeTextFile(`${root}/alpha/Third.md`, "# Third\n");
+    await f.start();
+    await page.session.poll(`${row(PAGE, "Third")} && ${row(SIDEBAR, "Third")}`);
+    assertEquals([await rows(page), await page.session.evaluate(texts("body")), await sameDocument(page)], [["Folder", "Same", "Second", "Third"], [], true]);
+  },
+};
+
 // --- What each place says meanwhile ----------------------------------------------
 
 const VIEWS = [["desktop", 1280, 900], ["phone", 360, 800]].flatMap(([device, width, height]) => ["light", "dark"].map(theme => ({ device, width, height, theme })));
@@ -170,7 +219,7 @@ async function look({ page, artifacts }, name, place, expected) {
     await says(page, place, expected); await session.evaluate(settle);
     const outside = await session.evaluate(`[...document.querySelectorAll(${JSON.stringify(`${place} [role=status]`)})].filter(element => element.getClientRects().length).filter(element => {
       const range = document.createRange(); range.selectNodeContents(element);
-      const text = range.getBoundingClientRect(), around = element.closest("aside, ul, .content-column").getBoundingClientRect();
+      const text = range.getBoundingClientRect(), around = (element.closest("aside, ul") ?? document.documentElement).getBoundingClientRect();
       return text.left < Math.max(0, around.left) || text.right > Math.min(innerWidth, around.right) || getComputedStyle(element).textOverflow === "ellipsis";
     }).map(element => element.innerText)`);
     assertEquals([name, device, theme, outside], [name, device, theme, []]);
@@ -201,11 +250,17 @@ const looks = {
     await visit(f, "/alpha/Same", "alphacanary");
     await look(f, "sidebar", SIDEBAR, [NOTES, NOTES]);
   },
+
+  async "the texts of Home and search are complete in every size and theme"(f) {
+    await f.page.intercept(url => search(url) && "drop");
+    await visit(f, "/alpha/"); await look(f, "home", PAGE, [NOTES]);
+    await visit(f, "/_/search?term=canary&vault=alpha"); await look(f, "search", PAGE, [SEARCH]);
+  },
 };
 
 // --- The case ---------------------------------------------------------------
 
-const VARIANTS = { recovery, texts: looks };
+const VARIANTS = { index: readers, sidebar, pages, texts: looks };
 const { variant } = parseFixtureArguments("list-retry-native", Deno.args);
 const artifacts = Deno.env.get("GLOBNOTES_E2E_ARTIFACTS") ?? await Deno.makeTempDir({ prefix: "list-retry-native-" });
 await Deno.mkdir(artifacts, { recursive: true });
