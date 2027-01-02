@@ -6,6 +6,7 @@ import { params, searchSortOptions } from "./constants.js";
 import { directoryFromPath } from "./helpers.js";
 import { tabSearch } from "./icons.js";
 import { decodeRewriteFiles, folderSearchTarget, vaultPageTarget } from "./notePath.js";
+import { createReadRetry } from "./readRetry.js";
 import * as searchPreferences from "./searchPreferences.js";
 import { subscribeVaultNotes } from "./vaultNoteInvalidation.js";
 import { createOperationOwner } from "./operationOwner.js";
@@ -23,6 +24,9 @@ export function createIdentitySearchResults({ session, ...adapters }) {
   });
 }
 
+const sameSearch = (a, b) => !!a && !!b &&
+  ["term", "folder", "nested", "scope"].every(part => a[part] === b[part]);
+
 /** Search policy and reference-rewrite work for one mounted result view. */
 export function createSearchResults({
   query,
@@ -34,14 +38,18 @@ export function createSearchResults({
   reportError = apiErrorHandler,
   publish = publishFact,
   preferences = searchPreferences,
-  sessionKey = () => null, canRead = () => true, canEdit = () => true,
+  sessionKey = () => null, canRead = () => true, canEdit = () => true, lifetime,
 } = {}) {
   const results = ref([]);
   const subdirMatches = ref([]);
   const rewriteFiles = ref(decodeRewriteFiles(initialRewriteFiles));
   const fixInProgress = ref(false);
   const load = ref({ status: "loading" });
-  let requestTicket;
+  // The latest search and its repeated tries. A newer one replaces it.
+  let series;
+  // The search the rows are from, and the one whose answer is on screen.
+  let shown = null, answered = null;
+  const retry = createReadRetry(() => { if (series) void read(series); }, { lifetime });
   let disposed = false;
   let resultOwner = sessionKey();
   const rewriteOwner = sessionKey();
@@ -59,7 +67,7 @@ export function createSearchResults({
     const captured = { ...value };
     const current = captured.write
       ? canRewrite(captured.scope) && captured.vaultCurrent()
-      : captured.ticket === requestTicket && currentRead(captured.scope, captured.vaultCurrent);
+      : captured.search === series && currentRead(captured.scope, captured.vaultCurrent);
     if (!current) void operations.release(captured.operation);
     return { value: captured };
   }, deliver });
@@ -78,16 +86,29 @@ export function createSearchResults({
         if (!currentRead(intent.scope, intent.vaultCurrent)) throw retiredContext();
         return loadNotes(intent.term, undefined, undefined, undefined, nested, intent.folder);
       });
-      const [direct, nested] = await Promise.allSettled([load(intent.nested), intent.nested ? [] : load(true)]);
+      // A repeat asks only for what is still missing.
+      const [direct, nested] = await Promise.allSettled([intent.rows ?? load(intent.nested), intent.nested ? [] : load(true)]);
       if (direct.status === "rejected") throw direct.reason;
-      return [direct.value, intent.nested || nested.status === "rejected" ? [] : nested.value.map(result => result.path)];
+      return { rows: direct.value, ...(nested.status === "rejected" ? { missing: nested.reason } : { subdirs: nested.value.map(result => result.path) }) };
     },
     channels: {
       results: guarded(value => {
+        // "No Results" on screen for this search was an answer, and stays like one.
+        const denied = sameSearch(answered, value.search) && load.value.status !== "loaded";
         resultOwner = value.scope; subdirMatches.value = value.subdirs; results.value = sortResults(value.data);
-        load.value = results.value.length || currentSubdirs.value.length ? { status: "loaded" } : { status: "failed", message: "No Results", icon: tabSearch };
+        shown = value.search;
+        const found = results.value.length || currentSubdirs.value.length;
+        if (!found && value.missing) {
+          // Nothing here, but the folders below are unknown.
+          if (!value.again) searchFailed(value.missing);
+          else if (!denied) { answered = null; load.value = { status: "retrying" }; }
+          return;
+        }
+        answered = value.search;
+        load.value = found ? { status: "loaded" } : { status: "failed", message: "No Results", icon: tabSearch };
       }),
-      failed: guarded(value => { load.value = { status: "failed" }; reportError(value.error, toast); }),
+      lost: guarded(value => tryingAgain(value.search)),
+      failed: guarded(value => searchFailed(value.error)),
       rewritten: guarded(value => publish(TOPICS.NOTE_REFS_REWRITTEN, { oldPath: value.file.oldPath, newPath: value.file.newPath })),
       row: guarded(value => { rewriteFiles.value = rewriteFiles.value.filter(file => file.oldPath !== value.file.oldPath); }),
     },
@@ -148,21 +169,52 @@ export function createSearchResults({
 
   async function init() {
     if (disposed || !canRead()) return;
-    const ticket = {};
-    const scope = sessionKey(), operation = operations.operation();
-    const vaultCurrent = captureVaultResult();
-    requestTicket = ticket;
-    const isCurrent = () => requestTicket === ticket && currentRead(scope, vaultCurrent);
-    load.value = { status: "loading" };
-    const { searchTerm, folder } = query();
+    const { searchTerm: term, folder } = query();
+    const search = { term, folder, nested: includeNested.value, scope: sessionKey(), vaultCurrent: captureVaultResult() };
+    // What is on screen for the same search stays until something newer has arrived.
+    const stays = sameSearch(answered, search) || load.value.status === "retrying" && sameSearch(series, search);
+    series = search;
+    retry.reset();
+    if (!stays) { answered = null; load.value = { status: "loading" }; }
+    await read(search);
+  }
+
+  const isCurrent = search => search === series && currentRead(search.scope, search.vaultCurrent);
+
+  async function read(search) {
+    if (!isCurrent(search)) return;
+    const operation = operations.operation();
+    const deliver = (channel, value) => operations.deliver(operation, channel, { ...value, operation, search, scope: search.scope, vaultCurrent: search.vaultCurrent });
     try {
-      const { value: [data, subdirs] } = await operations.dispatch(operation, { kind: "read", term: searchTerm, nested: includeNested.value, folder, operation, scope, vaultCurrent });
-      if (!isCurrent()) return;
-      operations.deliver(operation, "results", { operation, ticket, scope, vaultCurrent, data, subdirs });
+      const { value } = await operations.dispatch(operation, { ...search, kind: "read", operation });
+      if (!isCurrent(search)) return;
+      search.rows = value.rows;
+      const again = !!value.missing && retry.failed(value.missing);
+      if (!again) retry.reset();
+      // Without the second read, folders that are shown for this search stay.
+      const subdirs = value.subdirs ?? (sameSearch(shown, search) ? subdirMatches.value : []);
+      deliver("results", { data: value.rows, subdirs, missing: value.missing, again });
     } catch (error) {
-      if (!isCurrent()) return;
-      operations.deliver(operation, "failed", { operation, ticket, scope, vaultCurrent, error });
+      if (isCurrent(search)) deliver(retry.failed(error) ? "lost" : "failed", { error });
     } finally { await operations.release(operation); }
+  }
+
+  /** An answer on screen for this search stays; rows of another one don't. */
+  function tryingAgain(search) {
+    if (sameSearch(answered, search)) return;
+    if (!sameSearch(shown, search)) clearRows();
+    load.value = { status: "retrying" };
+  }
+
+  function searchFailed(error) {
+    answered = null;
+    load.value = { status: "failed" };
+    reportError(error, toast);
+  }
+
+  function clearRows() {
+    results.value = []; subdirMatches.value = [];
+    shown = answered = null;
   }
 
   function toggleNested() {
@@ -257,7 +309,8 @@ export function createSearchResults({
   ];
   function dispose() {
     disposed = true;
-    requestTicket = undefined;
+    series = undefined;
+    retry.dispose();
     releaseVault();
     stopSession();
     stopEditing();
@@ -265,7 +318,7 @@ export function createSearchResults({
   }
   function contextChanged() {
     rewriteRetired.value = true;
-    requestTicket = undefined; results.value = []; subdirMatches.value = [];
+    series = undefined; retry.reset(); clearRows();
     load.value = { status: "loading" };
     if (!disposed && canRead()) void init();
   }

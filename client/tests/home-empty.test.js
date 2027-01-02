@@ -157,6 +157,21 @@ describe("Home empty vault", () => {
     }
   });
 
+  it("says that the notes can't be loaded, keeps the search box, and shows them once they are there", async () => {
+    setActivePinia(createPinia());
+    useGlobalStore().config = { ...accountProjection(), quickAccessLimit: 4, quickAccessTerm: "*" };
+    getNotes.mockClear().mockRejectedValueOnce(Object.assign(Error("no reply"), { code: "ERR_NETWORK" })).mockResolvedValueOnce([{ path: "Back" }]);
+    apiErrorHandler.mockClear(); vi.useFakeTimers();
+    const wrapper = mount(Home, { global: { plugins: [router] } });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect([wrapper.get("[role=status]").text(), wrapper.find("input").exists(), wrapper.text().includes("No notes yet")])
+        .toEqual(["Your notes can't be loaded right now. Trying again...", true, false]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect([wrapper.find('a[href="/Back"]').exists(), wrapper.find("[role=status]").exists(), apiErrorHandler.mock.calls]).toEqual([true, false, []]);
+    } finally { wrapper.unmount(); vi.useRealTimers(); }
+  });
+
   it.each(["success", "failure"])("withdraws mounted Quick Access and fences held %s across renewal", async outcome => {
     setActivePinia(createPinia());
     const store = useGlobalStore();

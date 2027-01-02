@@ -591,6 +591,30 @@ outcomes and delays of row 2 of the reconnect rule above. The open note's render
 first read of a note (`client/noteController.js`) use it too: the page says it is
 trying again until the note is there. Any other refusal and an error of the
 client itself are final.
+
+A list that could not be loaded never looks empty. `client/listRead.js` keeps
+that for a list that is read as a whole: it repeats a lost read through
+`client/readRetry.js` and says whether the list is `loading`, `ready`, `retrying`
+or `failed`. A lost reply writes nothing and removes nothing: shown entries stay
+until something newer has arrived, and only a `ready` list may say that nothing
+was found. Another session or vault clears the list at once. The note index
+(`client/noteIndex.js`) publishes its status in the store; the quick switcher and
+the sidebar's filter, which search it, take their text from there
+(`client/listTexts.js`).
+
+The sidebar's folders are one list with a level per folder
+(`client/sidebarTree.js`), with the same rule and one repeat for all lost levels.
+After a change each level stays until its new one arrives. A folder without its
+level is shown closed: opening one whose level is lost opens it once the level is
+there, unless the user closed it again. Recent is a list of its own.
+
+Home (`client/quickAccess.js`) offers a first note only after an answer without
+notes. Search (`client/searchResults.js`) reads the results and, without nested
+folders, the folders below them. If only the folders are lost, the results show
+and only the folders are asked for again. "No Results" needs both answers.
+Another search replaces the repeats.
+In both, a final failure shows "Loading Failed" and one message.
+
 Definitive authority/identity rejections retain explicit recovery. Read retries
 never resend resolutions or accept a stale pair on the person's behalf.
 

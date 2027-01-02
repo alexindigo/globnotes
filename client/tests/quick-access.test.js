@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ref } from "vue";
 import { createQuickAccess, homeSearchTarget, quickAccessQuery, quickAccessTarget } from "../quickAccess.js";
 import { apiErrorHandler, getNotes } from "../api.js";
+import { TOPICS, publish } from "../bus/index.js";
+import { createConnectionLifetime, HIDDEN_GRACE_MS } from "../connectionLifetime.js";
 import { params, searchSortOptions } from "../constants.js";
 
 vi.mock("../api.js", async original => ({ ...await original(), getNotes: vi.fn(), apiErrorHandler: vi.fn() }));
@@ -80,5 +83,86 @@ describe("Home quick access", () => {
     expect(homeSearchTarget("  a #tag  ")).toEqual({ name: "search", query: { [params.searchTerm]: "a #tag" } });
     expect(homeSearchTarget("inbox", { name: "globnotes", layout: { mode: "named" } }))
       .toEqual({ name: "search", query: { term: "inbox", vault: "globnotes" } });
+  });
+});
+
+describe("Home's notes after a lost reply", () => {
+  const lost = () => Object.assign(Error("no reply"), { code: "ERR_NETWORK" });
+  const refused = status => Object.assign(Error("refused"), { response: { status } });
+  const owners = [];
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => { for (const owner of owners.splice(0)) owner.dispose(); vi.useRealTimers(); });
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+
+  /** Every read is held until the test ends it. */
+  function setup(overrides = {}) {
+    const reads = [], reportError = vi.fn();
+    const controller = createQuickAccess({ config: () => config, reportError,
+      loadNotes: () => new Promise((resolve, reject) => reads.push({ resolve, reject })), ...overrides });
+    owners.push(controller);
+    return { controller, reads, reportError,
+      seen: () => { const { notes, loaded, load } = controller.snapshot(); return [load.status, loaded, notes.map(row => row.path)]; } };
+  }
+
+  it("are asked for again until they arrive, and nothing says before that there are none", async () => {
+    const s = setup(); s.controller.init();
+    expect(s.seen()).toEqual(["loading", false, []]);
+    for (let tries = 1; tries < 4; tries++) {
+      s.reads.at(-1).reject(tries === 2 ? refused(503) : lost()); await settle();
+      expect([s.seen(), s.reads.length, vi.getTimerCount()]).toEqual([["retrying", false, []], tries, 1]);
+      await vi.advanceTimersToNextTimerAsync();
+      expect([s.seen(), s.reads.length, vi.getTimerCount()]).toEqual([["retrying", false, []], tries + 1, 0]);
+    }
+    s.reads.at(-1).resolve([{ path: "A" }]); await settle();
+    expect([s.seen(), vi.getTimerCount(), s.reportError.mock.calls]).toEqual([["loaded", true, ["A"]], 0, []]);
+  });
+
+  it("stay while only their refresh is lost", async () => {
+    const s = setup(); s.controller.init(); s.reads[0].resolve([{ path: "Old" }]); await settle();
+    s.controller.init(); s.reads[1].reject(lost()); await settle();
+    expect([s.seen(), vi.getTimerCount()]).toEqual([["loaded", true, ["Old"]], 1]);
+    await vi.advanceTimersToNextTimerAsync(); s.reads[2].resolve([{ path: "New" }]); await settle();
+    expect([s.seen(), s.reportError.mock.calls]).toEqual([["loaded", true, ["New"]], []]);
+  });
+
+  it.each([["a 403", () => refused(403)], ["an error of our own", () => TypeError("ours")]])("are final after %s, with one message", async (_kind, error) => {
+    const s = setup(), final = error(); s.controller.init(); s.reads[0].reject(final); await settle();
+    expect([s.seen(), vi.getTimerCount(), s.reportError.mock.calls]).toEqual([["failed", false, []], 0, [[final, undefined]]]);
+  });
+
+  it.each(["a changed note", "another session", "a closed view", "a hidden section"])("are not asked for again by the old read after %s", async change => {
+    const session = ref("first"); let current = config;
+    const s = setup({ sessionKey: () => session.value, config: () => current });
+    s.controller.init(); s.reads[0].reject(lost()); await settle(); expect(vi.getTimerCount()).toBe(1);
+    if (change === "a changed note") publish(TOPICS.VAULT_RESET, {});
+    if (change === "another session") session.value = "second";
+    if (change === "a closed view") s.controller.dispose();
+    if (change === "a hidden section") { current = { ...config, quickAccessHide: true }; s.controller.init(); }
+    await settle();
+    const asks = ["a changed note", "another session"].includes(change);
+    expect([s.reads.length, vi.getTimerCount(), s.seen()[0]]).toEqual([asks ? 2 : 1, 0, change === "a changed note" || change === "a closed view" ? "retrying" : "loading"]);
+  });
+
+  it.each(["resolve", "reject"])("ignore a late reply (%s) of an older read", async outcome => {
+    const session = ref("first"), s = setup({ sessionKey: () => session.value });
+    s.controller.init(); session.value = "second";
+    s.reads[0][outcome](outcome === "resolve" ? [{ path: "Private" }] : lost()); await settle();
+    expect([s.seen(), s.reads.length, vi.getTimerCount()]).toEqual([["loading", false, []], 2, 0]);
+    s.reads[1].resolve([{ path: "Own" }]); await settle();
+    expect(s.seen()).toEqual(["loaded", true, ["Own"]]);
+  });
+
+  it("are cleared at once by another session", async () => {
+    const session = ref("first"), s = setup({ sessionKey: () => session.value });
+    s.controller.init(); s.reads[0].resolve([{ path: "Private" }]); await settle();
+    session.value = "second";
+    expect(s.seen()).toEqual(["loading", false, []]);
+  });
+
+  it("are not asked for while the page is hidden", async () => {
+    const lifetime = createConnectionLifetime(), s = setup({ lifetime }); s.controller.init();
+    lifetime.setVisible(false); await vi.advanceTimersByTimeAsync(HIDDEN_GRACE_MS);
+    s.reads[0].reject(lost()); await settle(); expect([s.reads.length, vi.getTimerCount()]).toEqual([1, 0]);
+    lifetime.setVisible(true); await vi.advanceTimersToNextTimerAsync(); expect(s.reads.length).toBe(2);
   });
 });

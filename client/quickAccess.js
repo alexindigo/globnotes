@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { apiErrorHandler, captureVaultResult, getNotes } from "./api.js";
 import { identitySessionKey } from "./appSessionPolicy.js";
+import { createListRead } from "./listRead.js";
 import { vaultPageTarget } from "./notePath.js";
 import { params, searchSortOptions } from "./constants.js";
 import { subscribeVaultNotes } from "./vaultNoteInvalidation.js";
@@ -41,37 +42,28 @@ export function createIdentityQuickAccess({ session, ...adapters }) {
 }
 
 export function createQuickAccess({ config, getTarget, toast, loadNotes = getNotes, reportError = apiErrorHandler,
-  sessionKey = () => identitySessionKey(config()), canRead = () => true } = {}) {
+  sessionKey = () => identitySessionKey(config()), canRead = () => true, lifetime } = {}) {
   const notes = ref([]);
+  // Whether `notes` was answered. Only then may Home say that there are none.
   const loaded = ref(false);
-  const load = ref({ status: "loading" });
-  let disposed = false, ticket = 0;
+  let disposed = false, query = null;
   let resultOwner = sessionKey();
-
-  function current(own, scope, vaultCurrent) {
-    return !disposed && own === ticket && scope === sessionKey() && canRead() && vaultCurrent();
-  }
-
-  async function init() {
-    if (disposed || !canRead()) return;
-    const own = ++ticket;
-    const scope = sessionKey();
-    const query = quickAccessQuery(config());
-    if (!query) return;
-    const vaultCurrent = captureVaultResult();
-    try {
-      const rows = await loadNotes(...query);
-      if (!current(own, scope, vaultCurrent)) return;
+  const list = createListRead({ keepsAnswer: false, lifetime, failed: error => reportError(error, toast),
+    async load(isCurrent) {
+      const scope = sessionKey(), rows = await loadNotes(...query);
+      if (!isCurrent()) return;
       resultOwner = scope;
       notes.value = rows;
       loaded.value = true;
-      load.value = { status: "loaded" };
-    } catch (error) {
-      if (!current(own, scope, vaultCurrent)) return;
-      loaded.value = true;
-      load.value = { status: "failed" };
-      reportError(error, toast);
-    }
+    } });
+  const load = computed(() => ({ status: list.status.value === "ready" ? "loaded" : list.status.value }));
+
+  async function init() {
+    if (disposed || !canRead()) return;
+    query = quickAccessQuery(config());
+    if (!query) return loaded.value ? list.stop() : list.clear();
+    const scope = sessionKey(), vaultCurrent = captureVaultResult();
+    await list.start(() => !disposed && scope === sessionKey() && canRead() && vaultCurrent());
   }
 
   function snapshot() {
@@ -82,11 +74,11 @@ export function createQuickAccess({ config, getTarget, toast, loadNotes = getNot
 
   const release = subscribeVaultNotes(init);
   function contextChanged() {
-    ticket++; notes.value = []; loaded.value = false; load.value = { status: "loading" };
+    list.clear(); notes.value = []; loaded.value = false;
     if (!disposed && canRead()) void init();
   }
   function dispose() {
-    disposed = true; ticket++; release(); stopSession();
+    disposed = true; list.dispose(); release(); stopSession();
   }
   const stopSession = watch([sessionKey, canRead], contextChanged, { flush: "sync" });
   return { snapshot, init, dispose };
