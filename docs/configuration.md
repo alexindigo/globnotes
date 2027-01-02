@@ -116,7 +116,8 @@ or installs one ([installing and updating](plugin-api.md#installing-and-updating
 and once a day for the plugins of vaults that turned on
 [automatic updates](plugin-api.md#automatic-updates). That setting is off by
 default, so a fresh install contacts no source by itself. Startup and plugin
-listing never do. There are no buttons for it yet.
+listing never do. Settings -> Plugins has no buttons for browsing and installing
+yet, only for versions that are on the server already.
 
 If a source at home uses `https://` with your own certificate authority, set the
 environment variable `DENO_CERT` to the path of its certificate in PEM format, a
@@ -215,7 +216,8 @@ the same canonical value fingerprints and source-key/approval lifecycle.
 
 `autoupdate` (`GLOBNOTES_GLOBNOTES_PLUGINS_AUTOUPDATE` for vault `globnotes`) lets
 a vault take updates of its source plugins without a review, and the server
-look for them at their sources once a day. Read
+look for them at their sources once a day. Pinned, Settings -> Plugins shows it
+as "Set by the server configuration". Read
 [what that means](plugin-api.md#automatic-updates) before turning it on. Versions
 up to v3.1.3 don't start with it in a file or variable.
 

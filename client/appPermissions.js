@@ -3,7 +3,8 @@ import { computed, reactive, readonly, ref, watch, watchEffect } from "vue";
 import { getPluginPermissions, putPluginPermissions, getPluginPermissionRequests, decidePluginPermissionRequest } from "./api.js";
 import { identityOwnerKey, identitySessionKey, permissionEligibility, permissionWritability, readerRuntimeEligibility } from "./appSessionPolicy.js";
 import { modalStack } from "./modalState.js";
-import { createPluginPermissionController, permissionScopeKey, permissionAttentionId } from "./pluginPermissionController.js";
+import { createPluginPermissionController, permissionAttentionId } from "./pluginPermissionController.js";
+import { permissionScopeKey } from "./pluginScopes.js";
 import { pluginCatalog, refreshPluginRuntimeCatalog, startPluginRuntime, stopPluginRuntime } from "./pluginRuntime.js";
 import { attention } from './attention.js';
 

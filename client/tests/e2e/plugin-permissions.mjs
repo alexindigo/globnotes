@@ -203,7 +203,11 @@ async function removeAcrossReload(session = current.session) {
     return {reload,rect:row.querySelector('button')?.getBoundingClientRect().toJSON(),
       scrollTop:pane.scrollTop,scrollHeight:pane.scrollHeight,clientHeight:pane.clientHeight};
   })()`;
+  // Only the end of the page can move a button when the page gets shorter. The
+  // built-in plugins come last, so without them this plugin is there.
+  const showBuiltIn = shown => session.evaluate(`document.querySelector('[data-plugin-group="built-in"]').style.display = ${shown ? '""' : '"none"'}; true`);
   try {
+    await showBuiltIn(false);
     await send("Fetch.enable", { patterns: [{ urlPattern: `${current.entryBase}/_/api/plugin-host?vault=globnotes`, requestStage: "Request" }] });
     await master(session);
     assert((await invoke("networked", "fetch")).status === 200 && current.traffic() === 2, "on did not restore remembered requested approval");
@@ -231,7 +235,7 @@ async function removeAcrossReload(session = current.session) {
     session.page.send = send;
     await finalizeNativeCase({ error,
       report: () => boundary && Deno.writeTextFile(`${current.directory}/permission-reload-gesture.json`, JSON.stringify(boundary, null, 2)),
-      cleanup: [stop, () => send("Fetch.disable"), () => Promise.all(continuations)],
+      cleanup: [stop, () => send("Fetch.disable"), () => Promise.all(continuations), () => showBuiltIn(true)],
     });
   }
 }

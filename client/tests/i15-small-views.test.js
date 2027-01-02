@@ -4,7 +4,8 @@ import CommandPalettePanel from "../components/CommandPalettePanel.vue";
 import DeclarativeSettingsPage from "../components/DeclarativeSettingsPage.vue";
 import PluginPermissions from "../components/settings/PluginPermissions.vue";
 import PermissionRequestModal from "../components/PermissionRequestModal.vue";
-import { permissionScopeKey, permissionHostRows } from "../pluginPermissionController.js";
+import { permissionHostRows } from "../pluginPermissionController.js";
+import { permissionScopeKey } from "../pluginScopes.js";
 import { settingsFieldGroups } from "../declarativeSettings.js";
 
 vi.mock("../commands.js", async () => { const { ref } = await import("vue"); return { commandRegistry: ref([

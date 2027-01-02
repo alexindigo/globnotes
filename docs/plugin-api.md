@@ -59,8 +59,13 @@ refused until the server restarts. Running plugins go on.
 
 #### Installing and updating
 
-There are no buttons for this yet. Vault Admins use four routes, all `POST` with
-`?vault=<name>` and `Content-Type: application/json`. The server contacts a
+Settings -> Plugins shows where each plugin comes from. It has buttons for two
+things: turning on a version that is on the server already, and updating to one.
+Both open a review first and never contact a source. Browsing a source and
+installing from it have no buttons yet.
+
+These are the four routes for vault Admins, all `POST` with `?vault=<name>` and
+`Content-Type: application/json`. The server contacts a
 source only for the first three, one step at a time and for at most 60 seconds.
 
 | # | Route below `/_/api/plugin-sources/` | Body | Reply |
@@ -107,10 +112,11 @@ The Admin plugin list (`GET /_/api/plugin-host`) says where each plugin came fro
 
 #### Automatic updates
 
-"Update plugins automatically" is a setting of each vault, off by default. There
-is no button for it yet: a vault Admin sends `PUT /_/api/plugin-host/policy` with
-`autoUpdate`, `revision` and `signature`, and the operator can
-[pin it](configuration.md#plugin-deployment-pins). It belongs to the vault, and
+"Update plugins automatically" in Settings -> Plugins is a setting of each vault,
+off by default. It is shown when the server has a source it can use. A script of
+a vault Admin sends `PUT /_/api/plugin-host/policy` with `autoUpdate`, `revision`
+and `signature`. The operator can [pin it](configuration.md#plugin-deployment-pins);
+then Settings shows its value without a switch. It belongs to the vault, and
 stays when the Admin who turned it on leaves.
 
 **What it means:** new code from the source runs in the vault without anyone

@@ -9,6 +9,7 @@ import { createDriverSettings } from "../driverSettingsController.js";
 import { createIdentityAccessSettingsState } from "../identityAccessSettingsState.js";
 import { createIdentitySettingsControllers } from "../identitySettings.js";
 import { createPluginInventoryController } from "../pluginInventoryController.js";
+import { createPluginSourcesController } from "../pluginSourcesController.js";
 import { createSettingsPageState } from "../settingsPageState.js";
 import { createSettingsSession } from "../settingsSession.js";
 import { identitySessionKey } from "../appSessionPolicy.js";
@@ -20,7 +21,7 @@ vi.mock("../pluginRuntime.js", async () => {
   return { pluginCatalog: ref(null), refreshPluginRuntimeCatalog: vi.fn(async () => ({ status: "error" })),
     capturePluginCatalogOwnership: vi.fn(() => ({ current: () => true })), acknowledgePluginPolicy: vi.fn() };
 });
-vi.mock("../api.js", () => Object.fromEntries(["brandAssetUrl", "getConfig", "postBrand", "getTree", "getPluginSettings", "putPluginSettings", "putPluginEnabled", "putPluginPolicy",
+vi.mock("../api.js", () => Object.fromEntries(["brandAssetUrl", "getConfig", "postBrand", "getTree", "getPluginSettings", "putPluginSettings", "putPluginEnabled", "putPluginPolicy", "postPluginReview", "postPluginInstall", "postPluginAccept",
   "getPluginPermissions", "putPluginPermissions", "getPluginPermissionRequests", "decidePluginPermissionRequest", "getOwnAccount", "patchOwnAccount", "postAccountTotpEnrolment",
   "getIdentityAccess", "putIdentityAccess", "getIdentityAccessOutcome", "postIdentityAccount", "getIdentityAccountOutcome", "getDrivers", "postDriver", "putDriver", "deleteDriver",
   "putDriverSecret", "deleteDriverSecret", "syncDriver", "decideDriver"].map(name => [name, vi.fn()])));
@@ -63,6 +64,19 @@ function inventory(options = {}) {
     acknowledge() {}, writeEnabled: vi.fn(), writePolicy, refreshCatalog, confirm, ...options });
   closes.push(controller.dispose);
   return { controller, catalog, writePolicy, refreshCatalog, confirm };
+}
+const noAddresses = { network: [], imports: [] };
+const journal = { id: "journal", name: "Journal", source: "official", version: "1.1.0", fingerprint: "f1" }, offer = { id: "journal", name: "Journal", version: "1.1.0", fingerprint: "f1" };
+const versionReview = { ...journal, author: "A", description: "D", commit: "c", runs: null, enabled: false, more: [], connections: [], expected: "1.1.0", accepted: null, shown: { allowNetwork: false, ...noAddresses },
+  facts: { filesRead: [], filesWritten: [], blocks: [], hears: [] }, policy: { revision: 0, signature: "p" } };
+const versionReply = { accepted: true, allowed: noAddresses, dropped: noAddresses, policy: { revision: 1, signature: "n" } };
+const withSources = catalog => ({ ...catalog, storage: "ready", sources: [{ id: "official", usable: true }], notAccepted: [journal] });
+function versions(options = {}) {
+  const catalog = withSources({ policy: { revision: 0, signature: "p" }, plugins: [] }), accept = vi.fn(async () => versionReply);
+  const controller = createPluginSourcesController({ readReview: async () => versionReview, accept, getCatalog: () => catalog, getSession: () => "s", writable: () => true,
+    captureOwner: () => ({ current: () => true }), acknowledge() {}, refreshCatalog: async () => ({ status: "accepted", catalog }), ...options });
+  closes.push(controller.dispose);
+  return { controller, accept };
 }
 const accessView = () => ({ revision: 1, signature: "s", everybody: "view", grants: { alice: "admin", sam: "edit" }, named: [], declaredAdmin: null });
 function identity({ access = {}, account = {}, confirmDeparture = vi.fn(async () => "discard") } = {}) {
@@ -145,7 +159,7 @@ describe("one place reads every departure outcome", () => {
 });
 
 describe("no controller answers with a boolean", () => {
-  const clean = { pages: () => pageState(), drivers: () => drivers(), inventory: () => inventory(), identity: () => ({ controller: identity().controllers }),
+  const clean = { pages: () => pageState(), drivers: () => drivers(), inventory: () => inventory(), versions: () => versions(), identity: () => ({ controller: identity().controllers }),
     access: () => ({ controller: createIdentityAccessSettingsState({ token: () => "t", canManage: () => true, read: async () => accessView() }) }) };
   it.each(Object.keys(clean))("%s with nothing to resolve", async name => {
     const { controller } = clean[name]();
@@ -157,6 +171,8 @@ describe("no controller answers with a boolean", () => {
     const pages = pageState({ confirm }); await pages.type("draft"); results.push(await pages.leave());
     const sync = drivers({ confirm }); await sync.open(); sync.controller.edit("home", "url", "draft"); results.push(await sync.controller.resolveDeparture("leaving"));
     const plugins = inventory({ confirm, writePolicy: vi.fn().mockRejectedValue({ response: { data: { code: "policy_pinned" } } }) });
+    // An open review has only ticks, which are not saved work: nothing is asked.
+    const reviewing = versions(); await reviewing.controller.openReview(offer); expect([await reviewing.controller.resolveDeparture(), reviewing.controller.snapshot().step.name, reviewing.accept.mock.calls]).toEqual([PROCEED, "idle", []]);
     await plugins.controller.setAutoEnable(false); results.push(await plugins.controller.resolveDeparture("leaving"));
     const account = identity({ confirmDeparture: confirm }); account.controllers.account.setField("newPassword", "draft"); results.push(await account.controllers.resolveDeparture("leaving"));
     const access = identity({ confirmDeparture: confirm }); await access.controllers.access.load(); access.controllers.access.setLevel("sam", "view"); results.push(await access.controllers.resolveDeparture("leaving"));
@@ -260,21 +276,21 @@ describe("every row of the silent refusals", () => {
     g.update.mockResolvedValue({ id: "home", revision: 2 }); g.read.mockRejectedValue(lost());
     expect(await g.controller.resolveDeparture("leaving", "save")).toEqual(PROCEED);
   });
-  it("row 7: a lost plugin switch is unconfirmed, a slow one busy, a refused one can be discarded", async () => {
-    const f = inventory(); f.writePolicy.mockRejectedValueOnce(lost()); await f.controller.setAutoEnable(false);
+  it.each(["setAutoEnable", "setAutoUpdate"])("row 7: a lost plugin switch is unconfirmed, a slow one busy, a refused one can be discarded: %s", async set => {
+    const f = inventory(); f.writePolicy.mockRejectedValueOnce(lost()); await f.controller[set](false);
     expect(await f.controller.resolveDeparture("leaving")).toEqual(blocked("unconfirmed", pluginsPage));
     const read = Promise.withResolvers(); f.refreshCatalog.mockReturnValueOnce(read.promise);
     const review = f.controller.review(), leaving = f.controller.resolveDeparture("leaving"); read.resolve({ status: "accepted", catalog: f.catalog });
     expect([await review, await leaving]).toEqual([true, KEPT]);
     vi.useFakeTimers(); const slow = inventory(), wire = Promise.withResolvers(); slow.writePolicy.mockReturnValueOnce(wire.promise);
-    void slow.controller.setAutoEnable(false); const waiting = slow.controller.resolveDeparture("leaving"); await vi.advanceTimersByTimeAsync(10_002);
+    void slow.controller[set](false); const waiting = slow.controller.resolveDeparture("leaving"); await vi.advanceTimersByTimeAsync(10_002);
     expect(await waiting).toEqual(blocked("busy", pluginsPage)); wire.reject(lost());
-    const no = inventory({ confirm: async () => "discard" }); no.writePolicy.mockRejectedValueOnce({ response: { data: { code: "policy_pinned" } } }); await no.controller.setAutoEnable(false);
+    const no = inventory({ confirm: async () => "discard" }); no.writePolicy.mockRejectedValueOnce({ response: { data: { code: "policy_pinned" } } }); await no.controller[set](false);
     expect([await no.controller.resolveDeparture("leaving"), no.controller.hasWork()]).toEqual([PROCEED, false]);
   });
-  it("row 7: a saved switch whose result was not read says that it was saved", async () => {
+  it.each(["setAutoEnable", "setAutoUpdate"])("row 7: a saved switch whose result was not read says that it was saved: %s", async set => {
     const f = inventory(); f.writePolicy.mockResolvedValueOnce({ policy: { revision: 1, signature: "n" } }); f.refreshCatalog.mockResolvedValueOnce({ status: "error" });
-    await f.controller.setAutoEnable(false);
+    await f.controller[set](false);
     expect(await f.controller.resolveDeparture("leaving")).toEqual(blocked("unconfirmed", pluginsPage, { saved: true }));
   });
   it("row 8: a permission write that ends unknown while leaving waits is unconfirmed until a check answers", async () => {
@@ -571,7 +587,7 @@ describe("logout and session handoffs do not go around an unknown Access write",
   });
 });
 
-describe("Sync, plugin switches and permissions wait with their account and vault", () => {
+describe("Sync, plugin switches, plugin versions and permissions wait with their account and vault", () => {
   const homeInstance = { id: "home", label: "Home", plugin: "s", revision: 1, enabled: true, settings: { url: "old" }, secrets: [{ key: "token", label: "Token", set: false }], status: "idle", attention: null, lastSync: null, nextRetry: null,
     declaration: { settings: [{ key: "url", label: "URL", type: "text", default: "" }], secrets: [{ key: "token", label: "Token" }], capabilities: {} } };
   const kinds = {
@@ -581,18 +597,24 @@ describe("Sync, plugin switches and permissions wait with their account and vaul
     Plugins: { page: "core:plugins", label: "Plugins", sent: () => api.putPluginPolicy.mock.calls.length,
       async lose(f) { api.putPluginPolicy.mockRejectedValue(lost()); await f.session.toggleAutoEnable(); },
       unknown: f => f.session.inventory.snapshot().unknown },
+    "Plugin versions": { page: "core:plugins", label: "Plugins", sent: () => api.postPluginAccept.mock.calls.length,
+      async prepare(f) { api.postPluginReview.mockResolvedValue(versionReview); await f.session.sources.openReview(offer); },
+      async lose(f) { api.postPluginAccept.mockRejectedValue(lost()); await f.session.sources.confirm(); },
+      unknown: f => f.session.sources.snapshot().step.name === "unknown" },
     Permissions: { page: "core:plugins", label: "Permissions for Probe", sent: () => api.putPluginPermissions.mock.calls.length,
       prepare: f => f.session.toggleExpansion("probe"),
       async lose(f) { api.putPluginPermissions.mockRejectedValue(lost()); await f.session.permissions.setMaster("probe", true); },
       unknown: f => f.session.permissions.snapshot("probe").unknown },
   };
   const names = Object.keys(kinds);
+  // A switch or a permission that was not saved is still the user's choice.
+  const asksAgain = name => ["Plugins", "Permissions"].includes(name);
   let online;
   async function lostChange(name) {
     let participant; const kind = kinds[name]; online = true;
     api.getDrivers.mockImplementation(async () => { if (!online) throw lost(); return { revision: 1, plugins: [{ id: "s", name: "S" }], notice: null, instances: [structuredClone(homeInstance)] }; });
     api.getPluginPermissions.mockImplementation(async () => { if (!online) throw lost(); return permissionView; }); api.getPluginPermissionRequests.mockResolvedValue([]);
-    const catalog = ref({ plugins: [{ id: "probe", name: "Probe", enabled: true, runtime: { server: "s.js" } }], policy: { revision: 0, signature: "p", effectiveAutoEnable: true } });
+    const catalog = ref(withSources({ plugins: [{ id: "probe", name: "Probe", enabled: true, runtime: { server: "s.js" } }], policy: { revision: 0, signature: "p", effectiveAutoEnable: true } }));
     const refreshCatalog = vi.fn(async () => { if (!online) throw lost(); return { status: "accepted", catalog: catalog.value }; });
     const f = await settings({ catalog, refreshCatalog, createDrivers: options => createDriverSettings({ ...options, subscribe: () => () => {}, acquireChanges: () => () => {}, unload: { set() {}, dispose() {} } }),
       registerParticipant: (_id, value) => { participant = value; return () => {}; } });
@@ -620,14 +642,14 @@ describe("Sync, plugin switches and permissions wait with their account and vaul
     online = false; await f.enter("alpha"); await f.session.openSettings(f.kind.page); await flushPromises();
     expect([f.unknown(), await f.session.requestClose(), f.shown()]).toEqual([true, false, why(f)]);
     online = true; const again = f.session.actOnDepartureNotice();
-    if (name !== "Sync") await decide(f, again, "discard");
+    if (asksAgain(name)) await decide(f, again, "discard");
     expect([await again, f.unknown(), f.visible.value, f.kind.sent()]).toEqual([true, false, false, 1]);
   });
   it.each(names)("%s: survives an access change and is checked again after it", async name => {
     const f = await lostChange(name); f.config.authorityRevision = "9:9"; await nextTick(); await flushPromises();
     expect([f.unknown(), await f.session.requestClose(), f.shown()]).toEqual([true, false, why(f)]);
     online = true; const again = f.session.actOnDepartureNotice();
-    if (name !== "Sync") await decide(f, again, "discard");
+    if (asksAgain(name)) await decide(f, again, "discard");
     expect([await again, f.unknown(), f.kind.sent()]).toEqual([true, false, 1]);
   });
   it.each(names)("%s: asks again after its page was opened again", async name => {
@@ -678,6 +700,7 @@ describe("no handoff that asks Settings is refused silently", () => {
   const kinds = {
     Sync: { label: "Sync", lose: f => { api.syncDriver.mockRejectedValueOnce(lost()); return f.session.drivers.syncNow("home"); }, unknown: f => f.session.drivers.state.unknown },
     Plugins: { label: "Plugins", lose: f => { api.putPluginPolicy.mockRejectedValueOnce(lost()); return f.session.toggleAutoEnable(); }, unknown: f => f.session.inventory.snapshot().unknown },
+    "Plugin versions": { label: "Plugins", lose: async f => { api.postPluginAccept.mockRejectedValueOnce(lost()); api.postPluginReview.mockResolvedValue(versionReview); await f.session.sources.openReview(offer); return f.session.sources.confirm(); }, unknown: f => f.session.sources.snapshot().step.name === "unknown" },
     Permissions: { label: "Permissions for Probe", lose: f => { api.putPluginPermissions.mockRejectedValueOnce(lost()); return f.session.permissions.setMaster("probe", true); }, unknown: f => f.session.permissions.snapshot("probe").unknown },
     "a plugin page": { label: "Probe", lose: f => { f.registry.commit.mockRejectedValueOnce(lost()); f.session.pageState.edit(probe.id, "message", "sent"); return f.session.pageState.commit(probe.id, "message"); }, unknown: f => !!f.session.pageState.snapshot(probe.id).uncertain },
     Branding: { label: "Branding", lose: f => { api.postBrand.mockRejectedValueOnce(lost()); f.session.core.editBrand("name", "New"); return f.session.core.saveBrand(); }, unknown: f => f.session.core.brandSnapshot().unknown },
@@ -686,7 +709,7 @@ describe("no handoff that asks Settings is refused silently", () => {
   const means = (label, verb) => `It is not known whether your change to ${label} was saved. If you ${verb} anyway, it may or may not have been saved, and that page will still offer to check${verb === "log out" ? " when you sign in again in this tab" : ""}.`;
   async function unknown(name) {
     let online = true; const answer = value => async () => { if (!online) throw lost(); return JSON.parse(JSON.stringify(value())); };
-    const catalog = ref({ plugins: [{ id: "probe", name: "Probe", enabled: true, runtime: { server: "s.js" } }], policy: { revision: 0, signature: "p", effectiveAutoEnable: true } });
+    const catalog = ref(withSources({ plugins: [{ id: "probe", name: "Probe", enabled: true, runtime: { server: "s.js" } }], policy: { revision: 0, signature: "p", effectiveAutoEnable: true } }));
     const instance = { id: "home", label: "Home", plugin: "s", revision: 1, enabled: true, settings: {}, secrets: [], declaration: { settings: [], secrets: [], capabilities: {} }, status: "idle", attention: null, lastSync: null, nextRetry: null };
     api.getDrivers.mockImplementation(answer(() => ({ revision: 1, plugins: [], notice: null, instances: [instance] }))); api.getPluginPermissions.mockImplementation(answer(() => permissionView));
     api.getPluginPermissionRequests.mockResolvedValue([]); api.getConfig.mockImplementation(answer(() => ({ brand: { name: "New" } })));
@@ -729,9 +752,10 @@ describe("no handoff that asks Settings is refused silently", () => {
     api.getDrivers.mockResolvedValue({ revision: 1, plugins: [], notice: null, instances: [{ id: "home", label: "Home", plugin: "s", revision: 1, enabled: true, settings: {}, secrets: [], declaration: { settings: [], secrets: [], capabilities: {} }, status: "idle", attention: null }] });
     api.getPluginPermissions.mockResolvedValue(permissionView); api.getPluginPermissionRequests.mockResolvedValue([]);
     for (const page of ["core:sync", probe.id, "core:plugins"]) { await f.session.selectPage(page); await vi.advanceTimersByTimeAsync(0); } await f.session.permissions.load("probe");
-    for (const call of [api.syncDriver, api.putPluginPolicy, api.putPluginPermissions, api.postBrand, f.registry.commit]) call.mockReturnValue(wire.promise);
+    for (const call of [api.syncDriver, api.putPluginPolicy, api.putPluginPermissions, api.postBrand, api.postPluginAccept, f.registry.commit]) call.mockReturnValue(wire.promise);
     if (name === "a plugin page") { f.session.pageState.edit(probe.id, "message", "sent"); void f.session.pageState.commit(probe.id, "message"); }
     else if (name === "Branding") { f.session.core.editBrand("name", "New"); void f.session.core.saveBrand(); }
+    else if (name === "Plugin versions") { api.postPluginReview.mockResolvedValue(versionReview); void f.session.sources.openReview(offer).then(() => f.session.sources.confirm()); }
     else void { Sync: () => f.session.drivers.syncNow("home"), Plugins: () => f.session.toggleAutoEnable(), Permissions: () => f.session.permissions.setMaster("probe", true) }[name]();
     await vi.advanceTimersByTimeAsync(0); const leaving = resolveParticipants("logout"); await vi.advanceTimersByTimeAsync(21_000);
     expect(f.shown()).toEqual(notice("You can't be logged out yet", `Your change to ${kinds[name].label} is still being saved or checked.`, "check"));

@@ -6,7 +6,7 @@ import { identityOwnerKey, identitySessionKey } from "../appSessionPolicy.js";
 import { createSettingsSession } from "../settingsSession.js";
 import { createSettingsPageState } from "../settingsPageState.js";
 import { findPage, settingsPages } from "../settingsRegistry.js";
-import { pluginCatalog } from "../pluginRuntime.js";
+import { pluginCatalog, refreshPluginRuntimeCatalog as pluginRuntimeRefresh } from "../pluginRuntime.js";
 import { createAttentionRegistry } from '../attention.js';
 import * as api from "../api.js";
 import { blocked, KEPT, PROCEED } from "../settingsDeparture.js";
@@ -20,6 +20,7 @@ vi.mock("../api.js", () => ({
   getConfig: vi.fn(), postBrand: vi.fn(), getTree: vi.fn(),
   getPluginSettings: vi.fn(), putPluginSettings: vi.fn(),
   putPluginEnabled: vi.fn(), putPluginPolicy: vi.fn(),
+  postPluginReview: vi.fn(), postPluginInstall: vi.fn(), postPluginAccept: vi.fn(),
   getPluginPermissions: vi.fn(), putPluginPermissions: vi.fn(),
   getPluginPermissionRequests: vi.fn(), decidePluginPermissionRequest: vi.fn(),
 }));
@@ -68,7 +69,7 @@ function fixture(options = {}) {
     loadBrand: vi.fn(), openBrand: vi.fn(), discardBrand: vi.fn(() => true), saveBrand: vi.fn(async () => true), resetMessage: vi.fn(() => "Reset retained brand") };
   const inventory = { retains: vi.fn(() => false), open: vi.fn(), snapshot: vi.fn(() => ({ label: "Inventory", canMutate:true, canRetry: true, canDiscard: true })),
     hasWork: vi.fn(() => false), settle: vi.fn(async () => true), resolveDeparture: vi.fn(async () => PROCEED),
-    setEnabled: vi.fn(async () => true), setAutoEnable: vi.fn(async () => true), discard: vi.fn(() => true), dispose: vi.fn() };
+    setEnabled: vi.fn(async () => true), setAutoEnable: vi.fn(async () => true), setAutoUpdate: vi.fn(async () => true), discard: vi.fn(() => true), dispose: vi.fn() };
   const factories = { createCore: vi.fn(() => core), createPages: vi.fn(() => pageState),
     createInventory: vi.fn(() => inventory), createPermissions: vi.fn(() => permissions) };
   let participant;
@@ -227,6 +228,48 @@ describe("Settings composition and ownership", () => {
     const row=f.session.state.pluginRows.find(row=>row.id==='retired');
     expect(row).toMatchObject({id:'retired',canToggle:false,recovery:{canDiscard:true,canReview:true}});
     expect(f.inventory.discard).not.toHaveBeenCalled();
+  });
+  it("gives stored plugins a row, groups all rows, and offers versions only when they can be used", async () => {
+    const f = fixture(), item = { id: "journal", name: "Journal", source: "official", version: "1.1.0", fingerprint: "f1" };
+    const list = { policy: { revision: 0, signature: "p0", effectiveAutoEnable: true }, storage: "ready", sources: [{ id: "official", usable: true }], notAccepted: [item],
+      plugins: [{ id: "a", name: "A", origin: "built-in" }, { id: "draw", name: "Draw", origin: "source", enabled: true, source: { id: "official", version: "1.2.0", code: "ready", review: { version: "1.3.0", fingerprint: "f3" } } }] };
+    f.catalog.value = list;
+    const shown = () => f.session.state.pluginRowGroups.map(({ title, rows }) => [title, rows.map(row => [row.id, row.offer?.turnOn?.name ?? row.offer?.update?.name ?? null, row.toggleNote])]);
+    expect(shown()).toEqual([["Installed from sources", [["draw", "Review update of Draw", ""], ["journal", "Turn on Journal", ""]]], ["Built in", [["a", null, ""]]]]);
+    expect([f.session.state.pluginSources.text, !!f.session.state.autoEnableView.help]).toEqual(["Official. Set by the server configuration.", true]);
+    const without = [["Installed from sources", [["draw", null, ""], ["journal", null, ""]]], ["Built in", [["a", null, ""]]]];
+    f.writable.value = false; expect(shown()).toEqual(without);
+    f.writable.value = true; f.catalog.value = { ...list, storage: "needs-restart" }; expect([shown(), f.session.state.pluginSources.restart !== ""]).toEqual([without, true]);
+    // While the outcome is unknown nothing is offered, and its own row says nothing about the version.
+    f.catalog.value = list; const asked = { id: "journal", name: "Journal", version: "1.1.0", fingerprint: "f1" };
+    api.postPluginReview.mockResolvedValue({ ...item, runs: null, enabled: false, accepted: null, expected: "1.1.0", facts: { filesRead: [], filesWritten: [], blocks: [], hears: [] }, more: [], connections: [], shown: { allowNetwork: false, network: [], imports: [] }, policy: { revision: 0, signature: "p0" } });
+    api.postPluginAccept.mockRejectedValue(Error("Network Error")); pluginRuntimeRefresh.mockResolvedValue({ status: "error" });
+    await f.session.sources.openReview(asked); expect(f.session.state.pluginReview).toMatchObject({ id: "journal", title: "Turn on plugin", sending: false, ended: false }); await f.session.sources.confirm(); await flushPromises();
+    const rows = f.session.state.pluginRowGroups[0].rows; expect([f.session.state.pluginReview, rows.map(row => [row.id, row.offer?.update ?? null, !!row.offer?.text, row.unknown?.text ?? null])]).toEqual([null, [["draw", null, true, null],
+      ["journal", null, false, "The connection was lost. It is not known whether your change to Journal was saved."]]]);
+    f.catalog.value = { ...list, notAccepted: [], sources: [{ id: "official", usable: false }] }; expect([f.session.state.pluginSources.usable, f.session.state.autoEnableView.help]).toEqual([false, ""]);
+  });
+  it("shows automatic updates from the catalog, only with a usable source", () => {
+    const f = fixture(), view = () => f.session.state.autoUpdateView;
+    const show = (policy = {}, usable = true) => { f.catalog.value = { plugins: [], policy: { revision: 0, signature: "p0", effectiveAutoEnable: true, effectiveAutoUpdate: false, autoUpdateSource: "default", ...policy }, sources: [{ id: "official", usable }] }; return view(); };
+    const help = "When on, this vault changes to newer versions of its plugins as soon as they are on this server. An update that wants more access waits for your review.";
+    expect(view()).toBeNull();
+    expect(show()).toEqual({ help, value: false, canToggle: true, note: "", recovery: null });
+    expect(show({ effectiveAutoUpdate: true, autoUpdateSource: "vault" })).toEqual({ help, value: true, canToggle: true, note: "", recovery: null });
+    for (const autoUpdateSource of ["toml", "environment"]) for (const effectiveAutoUpdate of [true, false])
+      expect(show({ effectiveAutoUpdate, autoUpdateSource })).toEqual({ help, value: effectiveAutoUpdate, canToggle: false, note: "Set by the server configuration", recovery: null });
+    f.writable.value = false; expect(show()).toMatchObject({ note: "Plugin changes are unavailable in this read-only session." }); f.writable.value = true;
+    expect(show({}, false)).toBeNull();
+  });
+  it("keeps a choice for automatic updates at its own switch until it is resolved", async () => {
+    const f = fixture(), snapshot = reactive({ canMutate: false, intent: { type: "auto-update", value: true }, busy: true });
+    f.inventory.snapshot.mockImplementation(() => snapshot); await f.session.selectPage("core:plugins");
+    // Also if the source went away meanwhile: no other switch works before.
+    for (const usable of [true, false]) {
+      f.catalog.value = { ...f.catalog.value, sources: [{ id: "official", usable }] };
+      expect([f.session.state.autoUpdateView.recovery.text, f.session.state.autoEnableView.recovery, f.session.state.currentPageStatus]).toEqual(["Your policy choice is retained.", null, "Saving plugin policy…"]);
+    }
+    snapshot.intent = null; expect(f.session.state.autoUpdateView).toBeNull();
   });
   it('r2 B6 qualifies a disabled blocking plugin rather than claiming active hooks', () => {
     const f=fixture(); f.catalog.value.plugins[0]={id:'a',name:'A',enabled:false,blocking:{active:false,actions:['save']}};
@@ -473,8 +516,9 @@ describe("Settings page and close orchestration", () => {
     f.pageState.resolveDeparture.mockResolvedValue(KEPT); f.permissions.snapshot.mockClear();
     expect(await prepare("a")).toBe(false); expect(f.permissions.snapshot).not.toHaveBeenCalled();
   });
-  it("forwards enablement and inverse auto-enable against the current policy", async () => {
-    const f = fixture(); await f.session.togglePlugin({ id: "a" }, false); await f.session.toggleAutoEnable();
+  it("forwards enablement and the inverse of both switches against the current policy", async () => {
+    const f = fixture(); await f.session.togglePlugin({ id: "a" }, false); await f.session.toggleAutoEnable(); await f.session.toggleAutoUpdate();
+    expect(f.inventory.setAutoUpdate).toHaveBeenCalledWith(true, f.catalog.value.policy);
     expect(f.inventory.setEnabled).toHaveBeenCalledWith("a", false, f.catalog.value.policy);
     expect(f.inventory.setAutoEnable).toHaveBeenCalledWith(false, f.catalog.value.policy);
   });

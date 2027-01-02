@@ -154,6 +154,11 @@ Permissions keeps normal-parent flows together and retains dirty-note plus
 guard-interruption as one FIFO proof. The isolated-import leaf verifies its
 actual import consumers even though it has no numbered outcome marker.
 
+`plugin-sources-native` covers plugins from a source in Settings: turning on,
+updating, two Admins, lost replies, automatic updates and the layout. Its source is a real git
+repository on a local server that records every request, so the case can prove
+that a step sent none. The last two leaves save full working captures of each state.
+
 The generic production aggregate executes the same Settings, prefix and
 Access leaves. Its 300000ms child and 900000ms overall bounds are unchanged.
 Each leaf retains distinct logs and diagnostics before the aggregate combines
