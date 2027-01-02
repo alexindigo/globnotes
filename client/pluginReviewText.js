@@ -41,16 +41,20 @@ const sameVersion = (review, present) => presentVersion(review, present) === rev
 const askedRows = review => KINDS[reviewKind(review)].ticks && review.facts.serverCode
   ? review.connections.filter(({ after }) => !after) : [];
 
-/** The ticked address that already allows everything `row` asks for. */
-const coverOf = (row, rows, ticks) => rows.find(other => other !== row && ticks.includes(permissionScopeKey(other.scope)) &&
-  row.kinds.every(kind => other.kinds.includes(kind)) && scopeCovers(other.scope, row.scope));
+/** For each kind that `row` asks for: the other ticked address that already
+ * allows it, if there is one. */
+const coversOf = (row, rows, ticks) => row.kinds.flatMap(kind => {
+  const cover = rows.find(other => other !== row && ticks.includes(permissionScopeKey(other.scope)) && other.kinds.includes(kind) && scopeCovers(other.scope, row.scope));
+  return cover ? [{ kind, name: scopeName(cover.scope) }] : [];
+});
+const isCovered = (row, rows, ticks) => coversOf(row, rows, ticks).length === row.kinds.length;
 
 export const startingTicks = review => askedRows(review).filter(({ now }) => now === "allowed").map(({ scope }) => permissionScopeKey(scope));
 
-/** The ticked and the unticked addresses. One that a ticked one covers is
- * neither: the other one decides. */
+/** The ticked and the unticked addresses. One that is allowed by others anyway
+ * is neither: they decide. */
 export function decisions(review, ticks) {
-  const rows = askedRows(review), own = rows.filter(row => !coverOf(row, rows, ticks));
+  const rows = askedRows(review), own = rows.filter(row => !isCovered(row, rows, ticks));
   const isTicked = ({ scope }) => ticks.includes(permissionScopeKey(scope));
   return { ticked: own.filter(isTicked), unticked: own.filter(row => !isTicked(row)) };
 }
@@ -80,7 +84,13 @@ function connectionText({ scope, kinds }) {
   return `Connect to ${where}${kinds.includes("imports") ? `${scope.type === "all" ? "," : ""} and run code from it` : ""}`;
 }
 
-function tickDetail({ now, kinds, scope }, { works }) {
+const PARTS = { network: ["Connecting", "connecting to it"], imports: ["Running code", "running code from it"] };
+function tickDetail({ now, kinds, scope }, { works }, covers) {
+  if (covers.length === kinds.length) return `Included in ${[...new Set(covers.map(({ name }) => name))].join(" and ")}.`;
+  if (covers.length) {
+    const [{ kind, name }] = covers, other = kinds.find(one => one !== kind);
+    return `${PARTS[kind][0]} is included in ${name}. If you ${now === "allowed" ? "untick it" : "leave it unticked"}, ${PARTS[other][1]} is blocked.`;
+  }
   if (now === "allowed") return "Allowed now. If you untick it, the connection is blocked.";
   return kinds.some(kind => scopesCover(works[kind], scope))
     ? "Partly allowed now. If you leave it unticked, the connection is blocked."
@@ -135,9 +145,9 @@ function connectionLines(review, present, ticks, take) {
     const line = { text: connectionText(row), ends: row.after === "blocked-until-asked",
       isNew: take(({ kind, scope }) => (kind === "network" || kind === "imports") && permissionScopeKey(scope) === key) };
     if (!asked.includes(row)) return { ...line, detail: settledDetail(row, review, present, ticks) };
-    const cover = coverOf(row, asked, ticks);
-    return { ...line, detail: cover ? `Included in ${scopeName(cover.scope)}.` : tickDetail(row, present),
-      tick: { key, on: !!cover || ticks.includes(key), disabled: !!cover, label: "Allow this connection" } };
+    const covers = coversOf(row, asked, ticks), covered = covers.length === row.kinds.length;
+    return { ...line, detail: tickDetail(row, present, covers),
+      tick: { key, on: covered || ticks.includes(key), disabled: covered, label: "Allow this connection" } };
   });
 }
 

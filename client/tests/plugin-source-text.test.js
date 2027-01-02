@@ -15,8 +15,12 @@ const plugin = (source = {}, changes = {}) => ({ id: "excalidraw", name: "Excali
 const present = presentOf(plugin()), broken = code => presentOf(plugin({ code, version: code === "missing" ? null : "1.2.0" }));
 const asked = (changes, more = {}) => { const one = review(changes); return { review: one, present, ticks: startingTicks(one), ...more }; };
 const catalog = (plugins = [], changes = {}) => ({ storage: "ready", notAccepted: [], plugins, ...changes });
-const seen = new Set();
-const texts = value => { if (typeof value === "string") seen.add(value); else if (value && typeof value === "object") for (const [key, one] of Object.entries(value)) if (!["key", "tone", "then"].includes(key)) texts(one); return value; };
+/** Returns what a page shows, after a look at its words: none of the implementation. */
+function texts(value) {
+  if (typeof value === "string") expect(value).not.toMatch(/commit|fingerprint|hook|\bID\b|policy|catalog/i);
+  else if (value && typeof value === "object") for (const [key, one] of Object.entries(value)) if (!["key", "tone", "then"].includes(key)) texts(one);
+  return value;
+}
 
 const KINDS = [
   ["install", { fingerprint: null, accepted: null, runs: null, enabled: false, expected: null }, "Install plugin", false, ["Cancel", "Install"], "Installing..."],
@@ -111,6 +115,15 @@ describe("connections", () => {
     expect(kept([])).toEqual([["Connect to one.test", "Will be blocked, because it includes one.test:443, which is not ticked."], ["Run code from one.test", "Stays allowed."]]);
     expect(kept(["host:one.test:443"])).toEqual([["Connect to one.test and run code from it", "Stays allowed."]]);
   });
+  it("says what unticking does to an address that is partly included in another", () => {
+    const one = host("one.test"), both = ["network", "imports"];
+    const detail = (now, other) => lines({ ...asked({ connections: [connection(all, "new", [other]), connection(one, now, both)] }), ticks: ["all", ...now === "allowed" ? ["host:one.test"] : []] })[1][3];
+    expect([detail("allowed", "network"), detail("blocked", "imports")]).toEqual(["Connecting is included in any address. If you untick it, running code from it is blocked.",
+      "Running code is included in any address. If you leave it unticked, connecting to it is blocked."]);
+    // Each kind is included in another address: nothing is left to decide.
+    const split = asked({ connections: [connection(all, "new", ["network"]), connection(one, "new", ["imports"]), connection(host("one.test:443"), "new", both)] });
+    expect([lines({ ...split, ticks: ["all", "host:one.test"] })[2].slice(2), allowedBy(split.review, ["all", "host:one.test"])]).toEqual([[[true, true], "Included in any address and one.test."], { network: [all], imports: [one] }]);
+  });
   it("lists the approvals of a damaged copy that the same version replaces", () => {
     const value = { fingerprint: null, version: "1.2.0", connections: [connection(host("one.test"), "blocked")], shown: { allowNetwork: true, network: [host("one.test:8080"), host("two.test")], imports: [host("two.test")] } };
     const extra = ["What it can do", "Connect to two.test and run code from it", null];
@@ -126,9 +139,10 @@ describe("connections", () => {
     const connections = [connection(all), connection(host("example.com")), connection(host("example.com:443")), connection(host("other.test"), "new", ["network", "imports"])];
     const ticksOf = ticks => lines({ review: review({ connections }), present, ticks }).slice(0, 4).map(([, , tick, detail]) => [...tick, detail]);
     const open = [false, false, "If you leave it unticked, the connection stays blocked."];
+    const code = [false, false, "Connecting is included in any address. If you leave it unticked, running code from it is blocked."];
     expect(ticksOf(["host:example.com"])).toEqual([open, [true, false, open[2]], [true, true, "Included in example.com."], open]);
     // Code from an address is not included in a connection to any address.
-    expect(ticksOf(["all", "host:example.com:443"])).toEqual([[true, false, open[2]], [true, true, "Included in any address."], [true, true, "Included in any address."], open]);
+    expect(ticksOf(["all", "host:example.com:443"])).toEqual([[true, false, open[2]], [true, true, "Included in any address."], [true, true, "Included in any address."], code]);
     expect(allowedBy(review({ connections }), ["all", "host:example.com:443"])).toEqual({ network: [all], imports: [] });
     expect(decisions(review({ connections }), ["host:example.com"]).unticked.map(({ scope }) => permissionScopeKey(scope))).toEqual(["all", "host:other.test"]);
   });
@@ -235,8 +249,6 @@ describe("the plugin list after a lost connection", () => {
   });
 });
 
-it("no text uses words of the implementation", () => {
+it("the other texts use no words of the implementation", () => {
   texts([alreadyUses("1.3.0"), alreadyOff("1.3.0"), installedText("1.3.0"), lostText("Book highlights"), NOT_REACHED, CHECK_AGAIN, NEWER_DAMAGED]);
-  expect(seen.size).toBeGreaterThan(80);
-  expect([...seen].filter(text => /commit|fingerprint|hook|\bID\b|policy|catalog/i.test(text))).toEqual([]);
 });
