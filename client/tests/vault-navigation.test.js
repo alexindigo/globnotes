@@ -12,7 +12,9 @@ import { clearLastVault, readLastVault } from "../vaultPreferenceScope.js";
 async function fixture(holdRestore) {
   const events = [];
   const capabilities = { canRead: true, canEdit: true, canManageVault: false };
-  const vaults = createVaultState({ captureCredential: () => () => true, io: {
+  let live = null;
+  const vaults = createVaultState({ captureCredential: () => () => true, liveProjection: () => live,
+    acceptProjection: projection => { live = projection; }, io: {
     getVaults: () => ({ layout: { mode: "named", revision: 2 }, canCreateVault: false,
       vaults: ["a", "b"].map(name => ({ id: name.toUpperCase(), name, status: "active", capabilities })) }),
     bindVault: target => ({ getConfig: () => ({ vaultId: target.id, capabilities }) }),

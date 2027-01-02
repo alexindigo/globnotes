@@ -588,6 +588,11 @@ while the page lifetime is inactive and retired with their account/selection.
 Definitive authority/identity rejections retain explicit recovery. Read retries
 never resend resolutions or accept a stale pair on the person's behalf.
 
+Editing does not depend on the server answering. Moving through the open note,
+changing the editor mode and typing send no request that could fail; a page that
+can't be checked is not opened, and the open one stays
+([vaults](vaults.md#when-a-page-cant-be-opened)).
+
 This keeps open streams to visible tabs: on plain HTTP each stream holds one of
 the browser's few HTTP/1.1 connections per host, shared by all tabs.
 `client/api.js` owns fetch streaming and the JSON polling fallback.
