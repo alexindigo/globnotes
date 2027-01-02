@@ -38,6 +38,7 @@ import {
   sourceProblem,
 } from "./sources/address.ts";
 import { compareVersions } from "./sources/registry.ts";
+import type { UpdateChecks } from "./update_checks.ts";
 import {
   acceptedVersion,
   type VaultPlugin,
@@ -144,6 +145,9 @@ export interface PluginManagerOptions {
   versions: SourceVersionReader;
   /** The sources the operator allows, and their addresses. */
   sources(): SourceAddresses;
+  /** The server's daily check. It hears of each change in what this vault
+   * updates by itself. */
+  checks?: Pick<UpdateChecks, "changed" | "lastCheck">;
   settings?: PluginSettings;
   settingsEnvironment?: PluginSettingsEnvironment;
   persistence?: PersistenceAdapters;
@@ -198,9 +202,19 @@ const NOT_APPROVED: Failure = {
   code: "permission_update_failed",
   detail: "The plugin's connections could not be saved.",
 };
+type SelfUpdating = VaultPlugin & StoredEntry;
+/** A plugin a vault updates without anyone looking: the setting is on, and the
+ * plugin is on and runs intact code of a source. */
+function isSelfUpdating(
+  entry: VaultPlugin | undefined,
+  { metadata }: PolicySelection,
+): entry is SelfUpdating {
+  return metadata.effectiveAutoUpdate && !!entry?.enabled &&
+    isStoredEntry(entry);
+}
 /** What a vault runs, and the stored version it takes by itself. */
 interface AutomaticUpdate {
-  readonly present: VaultPlugin & { readonly fingerprint: string };
+  readonly present: SelfUpdating;
   readonly next: StoredEntry;
 }
 /** Somebody decided otherwise since the review. */
@@ -504,9 +518,12 @@ export class PluginManager {
   }
   /** Something changed that decides which versions this vault takes by itself:
    * the stored versions, its list, its policy or its approvals. Nothing waits
-   * for the look but closing. Changes before its turn need only one. */
+   * for the look but closing. Changes before its turn need only one. The daily
+   * check hears of each at once: a turn can take long. */
   private updatesChanged(): void {
-    if (this.updatesQueued || !this.admitted()) return;
+    if (!this.admitted()) return;
+    this.options.checks?.changed();
+    if (this.updatesQueued) return;
     this.updatesQueued = true;
     this.versionTurns.run(async () => {
       this.updatesQueued = false;
@@ -538,13 +555,21 @@ export class PluginManager {
       }
     }
   }
-  /** The limits of an update nobody looks at: the setting is on, the plugin is
-   * on and runs intact code of a source, and the newest version this vault may
+  private selfUpdating(id: string): SelfUpdating | undefined {
+    const present = this.installed.plugin(id);
+    return isSelfUpdating(present, this.policy.selection())
+      ? present
+      : undefined;
+  }
+  /** Whether the server should look for newer versions of it. */
+  updatesByItself(id: string): boolean {
+    return this.admitted() && !!this.selfUpdating(id);
+  }
+  /** The limits of an update nobody looks at: the newest version this vault may
    * accept is from the same source, newer, and can do nothing more. */
   private automaticUpdate(id: string): AutomaticUpdate | undefined {
-    if (!this.policy.selection().metadata.effectiveAutoUpdate) return undefined;
-    const present = this.installed.plugin(id), next = this.offered(id);
-    if (!present?.enabled || !isStoredEntry(present) || !next) return undefined;
+    const present = this.selfUpdating(id), next = this.offered(id);
+    if (!present || !next) return undefined;
     const [before, after] = [present, next].map(({ origin }) => origin.stored);
     return before.sourceId === after.sourceId &&
         compareVersions(after.version, before.version) > 0 &&
@@ -816,9 +841,18 @@ export class PluginManager {
     };
   }
   /** What the page needs to know of sources and stored versions. */
-  private sourceCatalog(plugins: readonly VaultPlugin[]) {
-    const { versions } = this.options, addresses = this.options.sources();
+  private sourceCatalog(
+    plugins: readonly VaultPlugin[],
+    selection: PolicySelection,
+  ) {
+    const { checks, versions } = this.options;
+    const addresses = this.options.sources();
     const listed = new Set(plugins.map(({ id }) => id));
+    const checked = new Set(
+      plugins.flatMap((entry) =>
+        isSelfUpdating(entry, selection) ? [entry.origin.stored.sourceId] : []
+      ),
+    );
     return {
       notAccepted: versions.plugins().flatMap(({ id }) => {
         const entry = listed.has(id) ? undefined : this.offered(id);
@@ -832,10 +866,16 @@ export class PluginManager {
           }]
           : [];
       }).sort((left, right) => left.id < right.id ? -1 : 1),
-      sources: addresses.allowedsources.map((id) => ({
-        id,
-        usable: !sourceProblem(addresses, id),
-      })),
+      sources: addresses.allowedsources.map((id) => {
+        const usable = !sourceProblem(addresses, id);
+        return {
+          id,
+          usable,
+          ...checks && usable && checked.has(id)
+            ? { lastCheck: checks.lastCheck(id) }
+            : {},
+        };
+      }),
       storage: versions.settled() ? "ready" as const : "needs-restart" as const,
     };
   }
@@ -903,7 +943,7 @@ export class PluginManager {
     const sources = new Map(
       plugins.map((entry) => [entry.id, this.sourceOf(entry, selection)]),
     );
-    const sourceCatalog = this.sourceCatalog(plugins);
+    const sourceCatalog = this.sourceCatalog(plugins, selection);
     return {
       contractVersion: PLUGIN_CONTRACT_VERSION,
       changesApiVersion: CHANGES_API_VERSION,

@@ -111,11 +111,13 @@ the configuration leaves them without updates. Removing it from
 `allowedsources` stops new versions; what vaults accepted keeps running. See
 [source plugins](plugin-api.md#source-plugins).
 
-A source is contacted only when a vault Admin browses it, reviews a plugin in it
-or installs one, never during startup or plugin listing
-([installing and updating](plugin-api.md#installing-and-updating)). Settings ->
-Plugins has no buttons for that yet, only for versions that are on the server
-already.
+A source is contacted when a vault Admin browses it, reviews a plugin in it
+or installs one ([installing and updating](plugin-api.md#installing-and-updating)),
+and once a day for the plugins of vaults that turned on
+[automatic updates](plugin-api.md#automatic-updates). That setting is off by
+default, so a fresh install contacts no source by itself. Startup and plugin
+listing never do. Settings -> Plugins has no buttons for browsing and installing
+yet, only for versions that are on the server already.
 
 If a source at home uses `https://` with your own certificate authority, set the
 environment variable `DENO_CERT` to the path of its certificate in PEM format, a
@@ -213,8 +215,9 @@ fields; altered pins reject without changing the stored fallback. TOML/env use
 the same canonical value fingerprints and source-key/approval lifecycle.
 
 `autoupdate` (`GLOBNOTES_GLOBNOTES_PLUGINS_AUTOUPDATE` for vault `globnotes`) lets
-a vault take stored updates of its source plugins without a review. Pinned,
-Settings -> Plugins shows it as "Set by the server configuration". Read
+a vault take updates of its source plugins without a review, and the server
+look for them at their sources once a day. Pinned, Settings -> Plugins shows it
+as "Set by the server configuration". Read
 [what that means](plugin-api.md#automatic-updates) before turning it on. Versions
 up to v3.1.3 don't start with it in a file or variable.
 

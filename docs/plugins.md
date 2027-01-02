@@ -185,7 +185,7 @@ inventory/enablement for every browser of the vault; legacy per-browser
 switches in localStorage remain old preferences only and are never promoted
 into vault policy. `autoUpdate` ("Update plugins automatically" in Settings) lets
 a vault take [updates of source plugins](plugin-api.md#automatic-updates) without
-a review.
+a review, and the server look for them once a day.
 
 Vault Admins manage these controls, plugin Settings pages and approvals. Anyone
 who can use an enabled browser or editor plugin can read its runtime settings

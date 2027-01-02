@@ -16,6 +16,7 @@ import {
   vaultClosed,
 } from "./manager.ts";
 import { type Failure, failureOf } from "./failures.ts";
+import { adminAuthority, type StoreAuthority } from "./installation_policy.ts";
 import type { PluginManifest } from "./manifest.ts";
 import {
   type Kind,
@@ -182,7 +183,7 @@ export function createVaultSources(options: {
   /** Stores a version for the whole server. `assertSource` is asked with its
    * other conditions, also right before it is written. */
   publish(
-    owner: VaultAuthorityLease,
+    authority: StoreAuthority,
     input: PluginPackage,
     expected: string | null,
     assertSource: () => void,
@@ -426,7 +427,7 @@ export function createVaultSources(options: {
       const { author, description } = plugin;
       return await plugins.changeVersion(async (accept) => {
         const published = await publish(
-          lease,
+          adminAuthority(lease),
           { sourceId: source, commit, author, description, files },
           expected,
           () => reader.assertNewest(source, commit),
