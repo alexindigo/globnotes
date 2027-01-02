@@ -228,11 +228,18 @@ export function createSettingsSession({
       canReview:state.canReview, canRetry:state.canRetry, canDiscard:state.canDiscard } : null;
   }
   const pluginSources = computed(() => sourcesSummary(catalog.value));
-  const autoEnableView = computed(() => ({ help:pluginSources.value?.usable ? 'For plugins that come with globnotes or were placed on the server by hand. Plugins installed from a source stay off until you turn them on.' : '',
-    value:catalogPolicy.value?.effectiveAutoEnable ?? true,
-    canToggle:inventorySnapshot.value.canMutate && !isDeploymentSource(catalogPolicy.value?.autoEnableSource),
-    note:isDeploymentSource(catalogPolicy.value?.autoEnableSource) ? 'Set by the server configuration' : !writable() ? 'Plugin changes are unavailable in this read-only session.' : '',
-    recovery:inventorySnapshot.value.intent?.type === 'auto-enable' ? policyRecovery() : null }));
+  const policySwitchView = (type, { value, source, help }) => ({ help, value,
+    canToggle:inventorySnapshot.value.canMutate && !isDeploymentSource(source),
+    note:isDeploymentSource(source) ? 'Set by the server configuration' : !writable() ? 'Plugin changes are unavailable in this read-only session.' : '',
+    recovery:inventorySnapshot.value.intent?.type === type ? policyRecovery() : null });
+  const autoEnableView = computed(() => policySwitchView('auto-enable', { value:catalogPolicy.value?.effectiveAutoEnable ?? true, source:catalogPolicy.value?.autoEnableSource,
+    help:pluginSources.value?.usable ? 'For plugins that come with globnotes or were placed on the server by hand. Plugins installed from a source stay off until you turn them on.' : '' }));
+  /** Only sources bring updates. An open choice stays until it is resolved. */
+  const autoUpdateView = computed(() => {
+    const view = policySwitchView('auto-update', { value:catalogPolicy.value?.effectiveAutoUpdate ?? false, source:catalogPolicy.value?.autoUpdateSource,
+      help:'When on, this vault changes to newer versions of its plugins as soon as they are on this server. An update that wants more access waits for your review.' });
+    return pluginSources.value?.usable || view.recovery ? view : null;
+  });
   const pluginRows = computed(() => {
     const plugins = new Map(catalogPlugins.value.map(plugin => [plugin.id, plugin]));
     // A removed owner with retained permission work must remain visible until
@@ -292,7 +299,7 @@ export function createSettingsSession({
     if (currentPage.value?.kind === 'sync') return driverSnapshot.value.statusText;
     if (currentPage.value?.preference === 'keybindings') return keybindingSnapshot.value.message;
     if (currentPage.value?.kind === 'plugins') return [
-      autoEnableView.value.recovery?.pendingText,
+      autoEnableView.value.recovery?.pendingText, autoUpdateView.value?.recovery?.pendingText,
       ...pluginRows.value.flatMap(row => [row.recovery?.pendingText, row.permission.pendingText ? `${row.name}: ${row.permission.pendingText}` : '']),
     ].filter(Boolean).join(' ');
     return '';
@@ -312,6 +319,9 @@ export function createSettingsSession({
   const toggleDebug = () => core.toggleDebug();
   async function toggleAutoEnable() {
     return await inventories.current.setAutoEnable(!catalogPolicy.value.effectiveAutoEnable, catalogPolicy.value);
+  }
+  async function toggleAutoUpdate() {
+    return await inventories.current.setAutoUpdate(!catalogPolicy.value.effectiveAutoUpdate, catalogPolicy.value);
   }
   async function discardInventoryChoice() {
     const inventory = inventories.current;
@@ -563,13 +573,13 @@ export function createSettingsSession({
       riskVisible, riskTitle, riskMessage, riskConfirmText, riskConfirmStyle, pathChoice:pathChoiceView, pathEntries, pathChoiceError, pathCrumbs, pathLoading,
       departureVisible, departureMessage, departureCanSave, departureConfirmText, departureNotice, inventorySnapshot,
         groupedPages, inventoryPages, currentSnapshot, currentPage, currentPageStatus, currentPageIsPlugin, catalogPlugins, catalogPolicy, driverSnapshot,
-      pluginRows, pluginRowGroups, pluginSources, pluginStepNotice, pluginReview, autoEnableView, pluginPageHeader, expandedPluginId })),
+      pluginRows, pluginRowGroups, pluginSources, pluginStepNotice, pluginReview, autoEnableView, autoUpdateView, pluginPageHeader, expandedPluginId })),
     core, permissions, pageState, get inventory() { return inventories.current; }, get sources() { return sources.current; }, get drivers() { return syncs.current; }, identityControllers, confirmDeparture: askDeparture,
     setRiskVisible: value => { riskVisible.value = value; },
     setDepartureVisible: value => { departureVisible.value = value; },
     openSettings, selectPage, requestClose, requestCreateVault, requestSelectVault, reloadCurrentPage, decideDeparture,
     stayOnPage: departures.stay, actOnDepartureNotice: departures.act, leaveAnyway: departures.leaveAnyway,
-    togglePlugin, togglePluginRow, toggleAutoEnable, toggleLineNumbers, toggleDebug, discardInventoryChoice, managePlugin, toggleExpansion,
+    togglePlugin, togglePluginRow, toggleAutoEnable, toggleAutoUpdate, toggleLineNumbers, toggleDebug, discardInventoryChoice, managePlugin, toggleExpansion,
     approveScope, deleteScope, togglePermissionMaster, permissionHostAction, discardPermission, resolveRisk,
     cancelBranding, discardDriverDraft, cancelDriverAdd, resetCoreBranding, parentPath, closePathChoice, browseField, loadPathChoices, selectPath, choosePathEntry, dispose,
   };

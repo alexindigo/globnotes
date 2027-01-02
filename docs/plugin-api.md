@@ -109,10 +109,11 @@ The Admin plugin list (`GET /_/api/plugin-host`) says where each plugin came fro
 
 #### Automatic updates
 
-"Update plugins automatically" is a setting of each vault, off by default. There
-is no button for it yet: a vault Admin sends `PUT /_/api/plugin-host/policy` with
-`autoUpdate`, `revision` and `signature`, and the operator can
-[pin it](configuration.md#plugin-deployment-pins). It belongs to the vault, and
+"Update plugins automatically" in Settings -> Plugins is a setting of each vault,
+off by default. It is shown when the server has a source it can use. A script of
+a vault Admin sends `PUT /_/api/plugin-host/policy` with `autoUpdate`, `revision`
+and `signature`. The operator can [pin it](configuration.md#plugin-deployment-pins);
+then Settings shows its value without a switch. It belongs to the vault, and
 stays when the Admin who turned it on leaves.
 
 **What it means:** new code from the source runs in the vault without anyone

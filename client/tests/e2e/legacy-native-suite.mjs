@@ -245,6 +245,7 @@ export const CASE_DURATION_MS = {
   "plugin-sources-native": 34480,
   "plugin-sources-native---variant-two-admins": 42324,
   "plugin-sources-native---variant-lost-reply": 26483,
+  "plugin-sources-native---variant-auto-update": 49314,
   "plugin-sources-native---variant-layout": 47769,
   "plugin-permissions": 90000,
   "plugin-permissions---variant-isolated-import-parent": 35000,

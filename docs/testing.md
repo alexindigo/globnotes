@@ -155,9 +155,9 @@ guard-interruption as one FIFO proof. The isolated-import leaf verifies its
 actual import consumers even though it has no numbered outcome marker.
 
 `plugin-sources-native` covers plugins from a source in Settings: turning on,
-updating, two Admins, lost replies and the layout. Its source is a real git
+updating, two Admins, lost replies, automatic updates and the layout. Its source is a real git
 repository on a local server that records every request, so the case can prove
-that a step sent none. The layout leaf saves full working captures of each state.
+that a step sent none. The last two leaves save full working captures of each state.
 
 `unsaved-outage-native` covers what stays open while the server gives no answer:
 it stops a real server, or loses single replies of a healthy one. Each scenario
