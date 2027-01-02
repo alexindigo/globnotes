@@ -10,7 +10,7 @@ import { classifyNoteSaveFailure, isCredentialsRefused, NOTE_SAVE_OBSERVATION_MS
 import { requestReauthentication } from "./reauthentication.js";
 import { operationError } from "./operationErrors.js";
 import { readPathPrefix } from "./pathPrefix.js";
-import { createConflictReadRetry } from "./conflictReadRetry.js";
+import { createReadRetry } from "./readRetry.js";
 import { identityOwnerKey } from "../shared/identity_session.ts";
 import { bindContext } from "./sessionContext.js";
 
@@ -77,7 +77,7 @@ export function createConflictResolutionController({ read = getConflict, send = 
   let decision = null, departure = null, mounted = false;
   const retiredResolutions = new Set();
   const resolutionKey = (owner, id) => JSON.stringify([owner, id]);
-  const retry = createConflictReadRetry(refresh, { lifetime });
+  const retry = createReadRetry(refresh, { lifetime, repeatUnknown: true });
   const current = own => !disposed && own === generation;
   const editable = () => [state.pair?.original, state.pair?.copy].every(member => member?.preview === "text" && typeof member.content === "string");
   const hasDraft = () => state.recovered || state.draftRetained || (state.merge && state.draft !== seed);

@@ -52,7 +52,7 @@
             <template v-else>{{ entry.item.path }}</template>
           </template>
         </switcher-row>
-        <li v-if="showEmptyMessage" class="px-3 py-2 text-theme-text-muted">No matching notes.</li>
+        <li v-if="emptyText" class="px-3 py-2 text-theme-text-muted"><span role="status">{{ emptyText }}</span></li>
         <switcher-row
           v-if="showSearchRow"
           title="Search"
@@ -89,6 +89,7 @@ import {
   switcherAnnotation as annotation,
 } from "../switcherRanking.js";
 import { useGlobalStore } from "../globalStore.js";
+import { switcherEmptyText } from "../listTexts.js";
 import { notePath } from "../notePath.js";
 import { isMac } from "../keybindings/keys.js";
 import { params } from "../constants.js";
@@ -113,13 +114,11 @@ function kind(item) {
 }
 
 const showSearchRow = computed(() => Boolean(query.value.trim()));
-// The empty message is meaningful only after the user typed something that
-// matched no notes — never on an untouched/empty query. (results holds
-// note rows only; the pinned search row is its own item.)
-const showEmptyMessage = computed(() => showSearchRow.value && results.value.length === 0);
 const results = computed(() => rankSwitcherResults(
   query.value, globalStore.noteMeta, globalStore.recentlyOpened,
 ));
+// results holds note rows only; the pinned search row is its own item.
+const emptyText = computed(() => switcherEmptyText(globalStore.noteIndexStatus, query.value, results.value.length));
 
 function rowTitle(entry) {
   return entry.item.title;

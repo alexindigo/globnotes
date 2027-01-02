@@ -13,6 +13,7 @@ import { defaultEditorMode, setDefaultEditorMode } from "./editorPreferences.js"
 import { basenameOf, encodeRewriteFiles, joinNotePath, newNoteTarget, notePath, pathBreadcrumbs } from "./notePath.js";
 import { displayTitle, followedBasename } from "./noteTitle.js";
 import { createIdentityNoteDraftStore, createNoteDraftStore } from "./noteDrafts.js";
+import { createDraftSchedule } from "./draftSchedule.js";
 import { readPathPrefix } from "./pathPrefix.js";
 import { createNotePreview } from "./notePreview.js";
 import { createNoteUrlSync } from "./noteUrlSync.js";
@@ -27,6 +28,7 @@ import { notePathError } from "./validators.js";
 import { acquireVaultChanges } from "./vaultChanges.js";
 import { reviewConflictTarget } from "./conflictNavigation.js";
 import { createOperationOwner } from "./operationOwner.js";
+import { createReadRetry } from "./readRetry.js";
 import { bindContext, createSessionContext, retiredContext } from "./sessionContext.js";
 
 // Ephemeral tab-session metadata, retained when the Note view is unmounted.
@@ -72,6 +74,7 @@ export function createNoteController({
   getEditorPreference = () => defaultEditorMode.value,
   saveEditorPreference = setDefaultEditorMode,
   acquireChanges = acquireVaultChanges,
+  pageLifetime,
   failed = error => apiErrorHandler(error, toast),
   ownerId = createUuid(),
   sessionKey = legacySessionKey,
@@ -171,7 +174,8 @@ export function createNoteController({
   let applyingAcknowledgement = false, mounted = false, draftWriteFailed = false;
   let releaseChanges = null, externalRead, pendingVaultEntry = null, pendingVaultReset = false;
   let vaultRefreshPending = false;
-  let contentChangedTimeout = null, titleFollowTimer = null;
+  let titleFollowTimer = null;
+  const draftSchedule = createDraftSchedule(contentChangedHandler);
   let pendingNavTarget = null, admittedDeparture = null, pendingSessionDecision = null, pendingDecisionPromise = null;
   const resourceIdentity = computed(() => noteResourceIdentity(getContext().path, getContext().query));
   const captureSessionLifetime = () => {
@@ -296,7 +300,7 @@ export function createNoteController({
     if (applyingAcknowledgement || editorReadOnly.value) return;
     contentRevision.value++;
     saveOwner.observeBuffer();
-    refreshDirtyState(); startContentChangedTimeout(); schedulePreviewRefresh(); scheduleTitleFollow(); publishTitle();
+    refreshDirtyState(); draftSchedule.changed(); schedulePreviewRefresh(); scheduleTitleFollow(); publishTitle();
   }
   function schedulePreviewRefresh() {
     preview.schedule({ isActive: () => editorMode.value === "preview", getBuffer: () => editorInitialValue.value });
@@ -308,15 +312,43 @@ export function createNoteController({
   }
   function onSourceSelection(line) { if (!editorReadOnly.value) { editorLine.value = line; urlSync.scheduleCaretSync(); } }
 
+  // One opening of a note: its first read and the repeated ones after a lost
+  // reply. Only the read repeats; init() owns what an opening resets.
+  let pendingLoad = null;
+  const loadRetry = createReadRetry(() => loadNote(pendingLoad), { lifetime: pageLifetime });
+  const isLoading = () => loadStatus.value === "loading" || loadStatus.value === "retrying";
+  async function loadNote(load) {
+    if (!load.current()) return;
+    // This read already contains every change announced before it.
+    pendingVaultEntry = null; pendingVaultReset = false;
+    try {
+      const data = await readOwned(load.path, load.current);
+      if (!load.current()) return;
+      note.value = data; refreshDirtyState(); loadStatus.value = "loaded"; publishTitle(); enterEditFromFragment();
+      viewLine.value = viewLineFromFragment(parseFragment(getLocation().hash));
+      followPendingVaultChange();
+    } catch (error) {
+      if (load.current()) noteLoadFailed(error);
+    }
+  }
+  function noteLoadFailed(error) {
+    if (error.response?.status === 404) { isNoteNotFound.value = true; loadStatus.value = "loaded"; followPendingVaultChange(); return; }
+    // While it is tried again, the page itself says so; only the end is reported.
+    if (loadRetry.failed(error)) { loadStatus.value = "retrying"; return; }
+    loadStatus.value = "failed"; failed(error);
+  }
+
   function init() {
     if (lifetime.disposed || editorReadOnly.value || !hasLiveSession() || !canRead()) return;
     if (!ownsNote() && (editMode.value || queueState.value.unresolved)) return;
     noteOwner.value = ownerScope();
     if (urlSync.consumeAcknowledgedResource(getContext().path, saveOwner.queueState()?.sessionId)) return;
     cancelDraftRecovery();
+    keepUnsavedText();
     newPath.value = undefined;
     clearEditTimers();
     saveOwner.reset();
+    loadRetry.reset();
     lifetime.advanceProjection();
     externalRead = null; pendingVaultEntry = null; pendingVaultReset = false; vaultNotice.value = ""; deletedElsewhere = false;
     vaultRefreshPending = false;
@@ -324,16 +356,8 @@ export function createNoteController({
     drafts.release();
     isNoteNotFound.value = false; loadStatus.value = "loading";
     if (getContext().path) {
-      return readOwned(getContext().path, isCurrentLoad).then(data => {
-        if (!isCurrentLoad()) return;
-        note.value = data; refreshDirtyState(); loadStatus.value = "loaded"; publishTitle(); enterEditFromFragment();
-        viewLine.value = viewLineFromFragment(parseFragment(getLocation().hash));
-        followPendingVaultChange();
-      }).catch(error => {
-        if (!isCurrentLoad()) return;
-        if (error.response?.status === 404) { isNoteNotFound.value = true; loadStatus.value = "loaded"; followPendingVaultChange(); }
-        else { loadStatus.value = "failed"; failed(error); }
-      });
+      pendingLoad = { path: getContext().path, current: isCurrentLoad };
+      return loadNote(pendingLoad);
     }
     const folder = getContext().query.folder || "", explicitTitle = getContext().query.path;
     const prefillTitle = explicitTitle || nextUntitledPath(getContext().notePaths || [], folder);
@@ -478,7 +502,11 @@ export function createNoteController({
     },
     retainForAuthentication: contentChangedHandler,
     save: saveForNavigation,
-    discard: () => { if (!discardOwnedWork()) return false; exitEditState(); return true; },
+    discard({ departing = false } = {}) {
+      if (!discardOwnedWork()) return false;
+      if (!departing) exitEditState();
+      return true;
+    },
   });
   async function commitNavTarget(to, pop) {
     // A discarded new note still has no acknowledged baseline. Admit this
@@ -634,15 +662,11 @@ export function createNoteController({
     if (!applyRename() || !await saveOwner.saveForNavigation()) return false;
     return true;
   }
-  function startContentChangedTimeout() { clearContentChangedTimeout(); contentChangedTimeout = setTimeout(contentChangedHandler, 1000); }
-  function clearContentChangedTimeout() {
-    if (contentChangedTimeout != null) clearTimeout(contentChangedTimeout);
-    contentChangedTimeout = null;
-  }
   // Every edit-session boundary retires the same owned delayed work. Preview
   // cancellation also fences an already-started render without blocking re-entry.
-  function clearEditTimers() {
-    clearContentChangedTimeout();
+  function clearEditTimers() { draftSchedule.cancel(); clearSessionTimers(); }
+  /** The delayed work that belongs to one session. A draft is owed beyond it. */
+  function clearSessionTimers() {
     if (titleFollowTimer != null) clearTimeout(titleFollowTimer);
     titleFollowTimer = null;
     urlSync.clearCaretSyncTimer();
@@ -655,6 +679,15 @@ export function createNoteController({
       draftWriteFailed = false;
       saveOwner.persistDraft();
     } else { unsavedChanges.value = false; setUnload(false); (drafts.clearClean ?? clearDraft)(); }
+  }
+  /** The editor goes away: its unsaved text stays behind as a draft. Text the
+   * user discarded is no longer in the buffer, and a saved one has no need. */
+  function keepUnsavedText() {
+    if (!isDirty()) return;
+    const acknowledged = saveOwner.queueState()?.acknowledged;
+    // A new note nobody typed in has no saved text to differ from.
+    const untouched = acknowledged ? acknowledged.content : contentRevision.value ? undefined : "";
+    if (currentBuffer() !== untouched) saveOwner.persistDraft();
   }
   function clearDraft() { drafts.clear(); }
   function openConflictOriginal() {
@@ -678,7 +711,7 @@ export function createNoteController({
     if (!hasNoteAuthority() || !canRead() || lifetime.disposed) return;
     const path = openVaultPath();
     if (!path) return;
-    if (loadStatus.value === "loading") { pendingVaultReset = true; return; }
+    if (isLoading()) { pendingVaultReset = true; return; }
     if (loadStatus.value !== "loaded") return;
     externalRead = {};
     const version = note.value.version, current = captureNote().bind(() => externalRead, openVaultPath, canRead);
@@ -730,7 +763,7 @@ export function createNoteController({
     if (!hasNoteAuthority() || !canRead() || lifetime.disposed) return;
     const path = openVaultPath();
     if (!path || (entry.path !== `${path}.md` && entry.oldPath !== `${path}.md`)) return;
-    if (loadStatus.value === "loading") { pendingVaultEntry = entry; return; }
+    if (isLoading()) { pendingVaultEntry = entry; return; }
     if (queueState.value.inFlight || ["preparing", "sending"].includes(queueState.value.status)) { pendingVaultEntry = entry; return; }
     if (entry.kind === "deleted" || (entry.kind === "renamed" && entry.oldPath === `${path}.md`)) { markDeletedElsewhere(); return; }
     if (!deletedElsewhere && !isNoteNotFound.value && entry.hash && entry.hash === note.value.version) return;
@@ -776,8 +809,11 @@ export function createNoteController({
   }
   function captureEditorForRemount() { if (editMode.value && editorMode.value === "wysiwyg" && editor) editorInitialValue.value = currentBuffer(); }
   function dispose() {
+    // First of all: what follows retires the authority to write it.
+    keepUnsavedText();
     cancelDraftRecovery();
     lifetime.dispose();
+    loadRetry.dispose();
     stopIdentity(); stopReload(); stopPreviewPath(); stopRecovery();
     urlSync.dispose();
     admittedDeparture = null;
@@ -793,7 +829,11 @@ export function createNoteController({
   }
   const stopIdentity = watch(sessionKey, () => {
     cancelDraftRecovery();
-    lifetime.advanceProjection(); externalRead = null; clearEditTimers();
+    loadRetry.reset();
+    lifetime.advanceProjection(); externalRead = null; clearSessionTimers();
+    // Text typed before or between sessions is written by the next one. A
+    // renewal doesn't put off what is already due.
+    if (isDirty()) draftSchedule.changed(); else draftSchedule.cancel();
     saveOwner.revokeRenamePrompt();
     pendingVaultEntry = null; pendingVaultReset = false;
     if (ownerCurrent && !ownerCurrent() && !isDirty() && !queueState.value.unresolved && rebindReader()) editMode.value = false;

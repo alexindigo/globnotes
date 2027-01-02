@@ -111,13 +111,14 @@ the configuration leaves them without updates. Removing it from
 `allowedsources` stops new versions; what vaults accepted keeps running. See
 [source plugins](plugin-api.md#source-plugins).
 
-A source is contacted when a vault Admin browses it, reviews a plugin in it
-or installs one ([installing and updating](plugin-api.md#installing-and-updating)),
-and once a day for the plugins of vaults that turned on
+A source is contacted when a vault Admin browses it, checks for updates, reviews
+a version that is not on the server yet or installs one
+([installing and updating](plugin-api.md#installing-and-updating)), and once a
+day for the plugins of vaults that turned on
 [automatic updates](plugin-api.md#automatic-updates). That setting is off by
 default, so a fresh install contacts no source by itself. Startup and plugin
-listing never do. Settings -> Plugins has no buttons for browsing and installing
-yet, only for versions that are on the server already.
+listing never do. The buttons are in Settings -> Plugins
+([for Admins](plugins.md#for-admins-plugins-from-a-source)).
 
 If a source at home uses `https://` with your own certificate authority, set the
 environment variable `DENO_CERT` to the path of its certificate in PEM format, a

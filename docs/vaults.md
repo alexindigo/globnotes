@@ -73,6 +73,37 @@ Back and Forward restore the outgoing entry before settling note or settings
 work. A rename can update that entry before a successful departure replays the
 original traversal. Cancel and an unresolved outcome do not replay it.
 
+### Keeping the address current
+
+Two navigations only bring the address of the open page up to date, and ask
+the server nothing (`client/addressUpdates.js`):
+
+| # | What changes | When |
+|---|---|---|
+| 1 | Only the part after `#` | The caret moves to another line in **Source**, the editor is opened, closed or changes mode, or Back and Forward between two such addresses |
+| 2 | The address of the note that was just saved | A new note was created, a note was renamed, or a save became a conflict copy. Each save allows one such update |
+
+They show nothing that isn't on screen already. The live session admits them:
+it must still read the open vault, and the address must still mean the open
+page, or the saved note, in that vault.
+Otherwise they are refused without a message. Anything else, including another
+path, query or vault, asks the server each time.
+
+### When a page can't be opened
+
+Before another page opens, the browser asks the server whether it may be
+shown. If that check fails (no reply, or an error such as 403, 404 or 503),
+the page is not opened: the open page, its address and the history position
+stay as they were, and a message says **That page can't be opened right now.
+Please try again.** Nothing of the refused page is shown. After **Discard**
+the editor stays open with the saved text.
+
+`client/appShell.js` decides what the app shows. The full-page **Loading
+Failed** can appear only before the first page is on screen, or after an
+explicit logout whose next page can't be opened, so that nothing of the vault
+stays visible. Once a page is shown, no other failure removes it, with any
+open editor or Settings form in it.
+
 ## Routing
 
 Exactly one active registration named `globnotes` gives root note URLs such

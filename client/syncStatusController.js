@@ -6,7 +6,7 @@ import { acquireVaultChanges } from "./vaultChanges.js";
 import { connectionLifetime } from "./connectionLifetime.js";
 import { permissionEligibility, identitySessionKey } from "./appSessionPolicy.js";
 import { driverStates, driverReason } from "./driverPresentation.js";
-import { createConflictReadRetry } from "./conflictReadRetry.js";
+import { createReadRetry } from "./readRetry.js";
 
 export const SYNC_STATUS = Symbol("sync-status");
 export const SYNC_ACTIVITY_MIN_MS = 1000;
@@ -23,7 +23,7 @@ export function createSyncStatus({ read = getDrivers, subscribe:on = subscribe,
   let generation = 0, flight = null, dirty = false, releases = [], timer = null, warningTimer = null, stopContext;
   let shownActivity = null, activityUntil = 0;
   const live = () => active && visible && !disposed;
-  const retry = createConflictReadRetry(refresh,{lifetime,setTimer,clearTimer});
+  const retry = createReadRetry(refresh,{lifetime,setTimer,clearTimer,repeatUnknown:true});
   const warningDelays = () => data.instances.filter(row => row.enabled && !row.warning && Number.isFinite(row.warningAfterMs) && row.warningAfterMs > 0).map(row => row.warningAfterMs);
   function derive() {
     clearTimer(timer);timer = null;

@@ -17,7 +17,7 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
   readConfig: readProjection = (io, options) => io.getConfig(options),
   captureVault, latestVault,
   setChangesSession = () => {}, setBrowseSession = () => {}, clearBrowseData = () => {}, refreshNotes = () => {},
-  applyBrand = applyBrandToDocument, navigate = () => {}, failed = () => {},
+  applyBrand = applyBrandToDocument, navigate = () => {}, failed = () => {}, loggedOut = () => {},
   reloadPage = () => window.location.reload(),
   recover, outage = () => {}, retainedWork = hasUnsavedWork, reauthenticate, currentRoute = () => null } = {}) {
   const ready = ref(false), valid = ref(false), reloadRequired = ref(null);
@@ -337,12 +337,14 @@ export function createIdentityAppSession({ config, setConfig, tokens = createIde
         const clearing = context.advanceCredential();
         const signedOut = transition.current = () => clearing() && !tokens.getStoredToken();
         tokens.clearStoredToken();
+        if (signedOut()) loggedOut(captureCredential());
         const delivery = { target: { name: "login" } };
         if (!owner.deliver(operation, "navigate", delivery, signedOut)) return false;
         // Guest adoption changes the projection and can invalidate the router's
         // already-admitted departure. Let the route commit first; its result
         // neither waits for the guest request nor hands it new credentials.
         try { await delivery.navigation; }
+        catch (error) { failed(error); throw error; }
         finally { if (signedOut()) void refresh().catch(error => { if (signedOut()) failed(error); }); }
         return true;
       } finally { await owner.release(operation); }

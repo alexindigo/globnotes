@@ -323,15 +323,21 @@ it("a replacement installed while the logout clears storage owns the next transi
     clearing = true;
     session.acceptToken("renewed", false);
   } };
-  const current = ref(projection()), navigate = vi.fn(), getConfig = vi.fn(async () => projection(null));
+  const current = ref(projection()), navigate = vi.fn(), getConfig = vi.fn(async () => projection(null)), loggedOut = vi.fn();
   session = createIdentityAppSession({ config: () => current.value, setConfig: value => { current.value = value; },
-    tokens, transport: { getConfig }, resolve: async () => "proceed", navigate, applyBrand() {}, stopRuntime() {},
+    tokens, transport: { getConfig }, resolve: async () => "proceed", navigate, applyBrand() {}, stopRuntime() {}, loggedOut,
   });
   cleanups.push(() => session.dispose()); session.adopt(current.value);
   expect(await session.logout()).toBe(false);
-  expect([token, navigate.mock.calls, getConfig.mock.calls]).toEqual(["renewed", [], []]);
+  expect([token, navigate.mock.calls, getConfig.mock.calls, loggedOut.mock.calls]).toEqual(["renewed", [], [], []]);
   expect(await session.logout()).toBe(true);
   await session.settle();
+  // The witness outlives the guest's arrival, but not the next sign-in.
+  const [[stillLoggedOut]] = loggedOut.mock.calls;
+  expect(stillLoggedOut()).toBe(true);
+  session.acceptToken("again", false);
+  expect(stillLoggedOut()).toBe(false);
+  session.tokens.clearStoredToken(); session.adopt(current.value);
   expect([token, navigate.mock.calls, current.value.accountId]).toEqual([null, [[{ name: "login" }]], null]);
 });
 
@@ -697,6 +703,16 @@ it("a retired Note load cannot install the old text or report an old 401", async
     ]);
   });
 });
+it("a logout whose sign-in page can't be opened says so after the credential is gone", async () => {
+  const error = new Error("Failed to fetch dynamically imported module"), current = ref(projection()), events = [];
+  const tokens = createIdentityTokenStorage({ prefix: "/one", setCookie() {} }); tokens.storeToken("old.jwt", true);
+  const session = createIdentityAppSession({ config: () => current.value, setConfig: value => { current.value = value; }, tokens,
+    transport: { getConfig: async () => projection(null) }, resolve: async () => "proceed", applyBrand() {}, stopRuntime() {},
+    navigate: async () => { throw error; }, loggedOut: signedOut => events.push(["logged out", tokens.getStoredToken(), signedOut()]), failed: reason => events.push(["failed", reason]) });
+  cleanups.push(() => session.dispose()); session.adopt(current.value);
+  await expect(session.logout()).rejects.toBe(error);
+  expect(events).toEqual([["logged out", null, true], ["failed", error]]);
+});
 it("logout keeps its shared completion and reaches ordinary sign-in when the anonymous refresh fails", async () => {
   const error = new Error("offline");
   const getConfig = vi.fn(async () => { throw error; });
@@ -960,7 +976,7 @@ it("retired index, search and sidebar reads cannot repopulate another identity",
   const index = createIdentityNoteIndex({ sessionKey: () => identity.value, canRead: () => true, store, read: async () => { await hold(); return [{ path: "alice-private" }]; }, subscribeAction: () => () => {}, subscribeChanges: () => () => {} });
   cleanups.push(() => index.dispose()); index.setSession("alice");
   await heldOperation(controlled("old index", index), boundary => { hold = boundary; return index.refresh(); }, async work => {
-    await work.reached(); identity.value = "bob"; index.setSession("bob"); await work.result(); expect(store).toEqual({ notePaths: [], noteMeta: [], recentlyOpened: [] });
+    await work.reached(); identity.value = "bob"; index.setSession("bob"); await work.result(); expect(store).toEqual({ notePaths: [], noteMeta: [], noteIndexStatus: "loading", recentlyOpened: [] });
   });
   let scope = "alice";
   const search = createSearchResults({ sessionKey: () => scope, query: () => ({ searchTerm: "*" }), loadNotes: async () => { await hold(); return [{ path: "private", score: 1 }]; }, preferences: { includeNested: ref(true), setIncludeNested() {} } });

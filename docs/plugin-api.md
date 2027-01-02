@@ -59,10 +59,11 @@ refused until the server restarts. Running plugins go on.
 
 #### Installing and updating
 
-Settings -> Plugins shows where each plugin comes from. It has buttons for two
-things: turning on a version that is on the server already, and updating to one.
-Both open a review first and never contact a source. Browsing a source and
-installing from it have no buttons yet.
+Settings -> Plugins shows where each plugin comes from and has the buttons for
+all of this; [the guide for Admins](plugins.md#for-admins-plugins-from-a-source)
+describes them. Installing, turning on and updating open a review first. Turning
+on and updating to a version that is on the server already never contact a
+source.
 
 These are the four routes for vault Admins, all `POST` with `?vault=<name>` and
 `Content-Type: application/json`. The server contacts a

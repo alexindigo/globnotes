@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { computed, reactive, readonly, ref, shallowRef, watch } from "vue";
 import { createIdentityAppSession } from "./appSession.js";
+import { createAppShell } from "./appShell.js";
 import { createIdentitySetupFormState } from "./setupFormState.js";
 import { createIdentitySettingsControllers, createIdentityAccountPage } from "./identitySettings.js";
 import { createIdentityNoteIndex } from "./noteIndex.js";
@@ -9,6 +10,7 @@ import { createVaultChanges } from "./vaultChanges.js";
 import { createOwnershipScope } from "../shared/ownership.js";
 import { hasUnsavedWork, resolveParticipants, resolveParticipantSettlement } from "./sessionActions.js";
 import { getToastOptions } from "./helpers.js";
+import { setDocTitleBase } from "./title.js";
 import { connectionLifetime } from "./connectionLifetime.js";
 import { createIdentityLoginState } from "./loginFlow.js";
 import { matchReauthentication } from "./reauthentication.js";
@@ -32,7 +34,10 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
   setup: setupAdapters, account, access, confirmDeparture, setSettingsVisible = () => {}, openSettings = () => {}, vaults: vaultAdapters } = {}) {
   const custody = createOwnershipScope(), signInVisible = ref(false);
   let index, runtime, changes, vaults, closing, startup;
-  const session = createIdentityAppSession({ config, setConfig, tokens, transport, navigate, failed, outage, currentRoute,
+  const shell = createAppShell({ loaded, hasUnsavedWork,
+    failed() { setDocTitleBase(); failed(); } });
+  const session = createIdentityAppSession({ config, setConfig, tokens, transport, navigate, outage, currentRoute,
+    failed: shell.unavailable, loggedOut: shell.loggedOut,
     resolve, applyBrand, retainedWork: hasUnsavedWork, reauthenticate,
     ...(vaultAdapters && { captureVault: () => captureVault(), latestVault: () => vaults.latestTarget() }),
     ...(vaultAdapters && { readConfig: readVaultConfig }),
@@ -45,7 +50,12 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
   const prefix = vaultAdapters?.prefix ?? "";
   if (vaultAdapters) {
     vaults = createVaultState({ ...vaultAdapters, io, captureCredential: session.captureCredential, resolve,
-      acceptProjection: projection => session.adopt(projection), refused: vaultAdapters.refused ?? failed });
+      liveProjection: () => session.key() == null ? null : session.snapshot(),
+      acceptProjection(projection) {
+        const accepted = session.adopt(projection);
+        if (accepted) shell.opened();
+        return accepted;
+      } });
     custody.defer(() => vaults.dispose());
   }
   const captureVault = () => {
@@ -165,15 +175,23 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
       throw error;
     }
   }
+  /** The check of a page got no usable answer, so it can't be opened. */
+  function pageCheckFailed() {
+    if (shell.unavailable()) return;
+    toast.add(getToastOptions("That page can't be opened right now. Please try again.", undefined, "error"));
+  }
   async function loadCurrentRoute() {
     const accepted = await session.load();
     if (!accepted || session.isDisposed()) return false;
     const route = currentRoute();
     if (vaults && route?.name && !route.meta?.vaultRoute && route.fullPath) {
       const admission = await vaults.prepare(`${vaultAdapters.prefix ?? ""}${route.fullPath}`, { departureSettled: true });
-      if (currentRoute() === route) admission?.commit?.();
+      if (admission?.checkFailed) pageCheckFailed();
+      else if (currentRoute() === route) admission?.commit?.();
     }
-    if (!session.isDisposed() && session.state.ready) loaded();
+    if (!session.isDisposed() && session.state.ready) {
+      if (vaults) shell.mounted(); else shell.opened();
+    }
     return !session.isDisposed();
   }
   index = createIdentityNoteIndex({ ...indexAdapters, store, sessionKey: session.key,
@@ -212,7 +230,7 @@ export function createIdentityApplication({ config, setConfig, tokens, transport
     },
   });
   custody.defer(async () => { (await setup.dispose()).throwIfFailed(); });
-  return Object.freeze({ session, setup, index, runtime, changes, vaults, captureVault,
+  return Object.freeze({ session, setup, index, runtime, changes, vaults, captureVault, pageCheckFailed,
     bindVaultTransport() {
       custody.assertCurrent();
       if (!vaults) throw new Error("No vault state was provided.");

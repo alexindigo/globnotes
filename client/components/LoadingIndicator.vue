@@ -17,7 +17,7 @@
         size="4em"
         class="mb-4 text-theme-brand"
       />
-      <span class="max-w-80 text-center text-lg text-theme-text-muted">{{
+      <span role="status" class="max-w-80 text-center text-lg text-theme-text-muted">{{
         failedMessage
       }}</span>
     </div>

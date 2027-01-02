@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import PluginInventorySettingsPage from "../components/PluginInventorySettingsPage.vue";
+import PluginBrowsePage from "../components/PluginBrowsePage.vue";
 import PluginReviewDialog from "../components/PluginReviewDialog.vue";
 enableAutoUnmount(afterEach);
 
@@ -47,7 +48,7 @@ describe("the Plugins page", () => {
   const show = (groups, props = {}) => mount(PluginInventorySettingsPage, { attachTo: document.body, props: { groups, autoEnable: { value: true, canToggle: true }, onVersionReview: vi.fn(), onVersionCheck: vi.fn(), onExpansion: vi.fn(), ...props } });
   const inRow = (wrapper, id) => wrapper.get(`[data-plugin-inventory-id="${id}"]`);
   it("shows groups, where a plugin comes from, and a button that names it", async () => {
-    const wrapper = show([{ id: "source", title: "Installed from sources", rows: [journal(), draw()] }, { id: "built-in", title: "Built in", rows: [row("mark")] }], { sources: { text: "Official. Set by the server configuration.", restart: "" } });
+    const wrapper = show([{ id: "source", title: "Installed from sources", rows: [journal(), draw()] }, { id: "built-in", title: "Built in", rows: [row("mark")] }], { sources: { text: "Official. Set by the server configuration.", restart: "", canRead: false, result: "", failures: [] } });
     expect(wrapper.findAll("h3").map(heading => heading.text())).toEqual(["Installed from sources", "Built in"]);
     expect([wrapper.get("[data-plugin-sources]").text(), inRow(wrapper, "journal").find("[role=switch]").exists(), inRow(wrapper, "draw").find("[role=switch]").exists()]).toEqual(["Plugin sourcesOfficial. Set by the server configuration.", false, true]);
     await wrapper.get('[aria-label="Turn on Journal"]').trigger("click"); await wrapper.get('[aria-label="Review update of Draw"]').trigger("click");
@@ -97,7 +98,51 @@ describe("the Plugins page", () => {
     await inRow(wrapper, "draw").findAll("button").find(button => button.text() === "Check current status").trigger("click"); expect(wrapper.props("onVersionCheck").mock.calls).toEqual([[]]);
   });
   it("says at the top what has no row, and that the server needs a restart", () => {
-    const wrapper = show([], { stepNotice: { notice: { text: "Journal: gone.", tone: "alert" }, unknown: null }, sources: { text: "x", restart: "Restart the server." } });
+    const wrapper = show([], { stepNotice: { notice: { text: "Journal: gone.", tone: "alert" }, unknown: null }, sources: { text: "x", restart: "Restart the server.", result: "", failures: [] } });
     expect(wrapper.findAll("[role=alert]").map(alert => alert.text())).toEqual(["Restart the server.", "Journal: gone."]);
+  });
+});
+
+describe("the sources row", () => {
+  const show = view => mount(PluginInventorySettingsPage, { attachTo: document.body, props: { groups: [], sources: { text: "Official.", restart: "", canRead: true, checking: false, result: "", failures: [], ...view }, onSourcesCheck: vi.fn(), onBrowse: vi.fn() } });
+  it("has two buttons, and says what the check found", async () => {
+    const wrapper = show(), [check, browse] = wrapper.get("[data-plugin-sources]").findAll("button"), status = wrapper.get("[data-plugin-sources] [role=status]").element;
+    expect([check.text(), browse.text(), browse.attributes("aria-label")]).toEqual(["Check for updates", "Browse", "Browse plugins"]);
+    await check.trigger("click"); await browse.trigger("click"); expect([wrapper.props("onSourcesCheck").mock.calls.length, wrapper.props("onBrowse").mock.calls.length]).toEqual([1, 1]);
+    await wrapper.setProps({ sources: { ...wrapper.props("sources"), checking: true, result: "Looking for updates..." } }); expect([check.attributes("aria-disabled"), status.textContent]).toEqual(["true", "Looking for updates..."]);
+    await wrapper.setProps({ sources: { ...wrapper.props("sources"), checking: false, result: "1 update found.", failures: [{ id: "h", text: "Homelab failed." }] } });
+    expect([wrapper.get("[data-plugin-sources] [role=status]").element === status, status.textContent, wrapper.get("[data-plugin-sources] [role=alert]").text()]).toEqual([true, "1 update found.", "Homelab failed."]);
+  });
+  it("has none without a source", () => expect(show({ canRead: false }).findAll("[data-plugin-sources] button")).toEqual([]));
+});
+
+describe("the Browse page", () => {
+  const plugin = (id, changes) => ({ id, name: id, line: "Version 1 by T", description: "D", note: "", problem: "", status: "", action: null, opening: false, unknown: null, notice: null, ...changes });
+  const section = (id, changes) => ({ id, name: id, status: "", failure: "", rows: [], retryName: `Retry ${id}`, ...changes });
+  const install = { label: "Install", name: "Install Book", target: { id: "book", name: "Book" } };
+  const show = (sections, props = {}) => mount(PluginBrowsePage, { attachTo: document.body, props: { sections, restart: "", onBack: vi.fn(), onRetry: vi.fn(), onVersionReview: vi.fn(), onVersionCheck: vi.fn(), ...props } });
+  it("starts at its title, and has a button only where something is offered", async () => {
+    const wrapper = show([section("Official", { rows: [plugin("book", { action: install }), plugin("journal", { status: "Installed" }), plugin("kanban", { problem: "Needs more." })] })]); await flushPromises();
+    expect([document.activeElement.textContent, wrapper.findAll("article").map(row => row.findAll("button").map(button => button.attributes("aria-label")))]).toEqual(["Browse plugins", [["Install Book"], [], []]]);
+    await wrapper.get('[aria-label="Install Book"]').trigger("click"); await wrapper.findAll("button").find(button => button.text() === "Back to Plugins").trigger("click");
+    expect([wrapper.props("onVersionReview").mock.calls, wrapper.props("onBack").mock.calls.length]).toEqual([[[install.target]], 1]);
+  });
+  it("Retry names its source and leaves the focus in its section", async () => {
+    const wrapper = show([section("Homelab", { failure: "Homelab can't be reached right now." })], { onRetry: () => wrapper.setProps({ sections: [section("Homelab", { status: "Looking in Homelab..." })] }) });
+    expect(wrapper.get("[role=alert]").text()).toBe("Homelab can't be reached right now."); const status = wrapper.get("[data-plugin-source] [role=status]").element;
+    wrapper.get('[aria-label="Retry Homelab"]').element.focus(); await wrapper.get('[aria-label="Retry Homelab"]').trigger("click"); await flushPromises();
+    expect([document.activeElement.dataset.pluginSource, status.isConnected, status.textContent]).toEqual(["Homelab", true, "Looking in Homelab..."]);
+  });
+  it("two sources with the same plugin: the focus goes to the row that says what happened", async () => {
+    const both = first => ["Official", "Homelab"].map((id, index) => section(id, { rows: [plugin("book", { status: "Installed", notice: first === index ? { text: "Done.", tone: "status" } : null })] }));
+    for (const index of [0, 1]) {
+      const wrapper = show(both(null), { reviewing: "book" }); await flushPromises(); document.activeElement.blur(); await wrapper.setProps({ reviewing: undefined, sections: both(index) }); await flushPromises();
+      expect(document.activeElement.closest("[data-plugin-source]")?.dataset.pluginSource).toBe(["Official", "Homelab"][index]); wrapper.unmount();
+    }
+  });
+  it("after an install the focus goes to the plugin's name", async () => {
+    const wrapper = show([section("Official", { rows: [plugin("book", { action: install })] })]); await wrapper.setProps({ reviewing: "book" }); document.activeElement.blur();
+    await wrapper.setProps({ reviewing: undefined, sections: [section("Official", { rows: [plugin("book", { status: "Installed", notice: { text: "Version 1 is installed.", tone: "status" } })] })] }); await flushPromises();
+    expect([document.activeElement.tagName, document.activeElement.textContent, wrapper.get("article [role=status]").text()]).toEqual(["H4", "book", "Version 1 is installed."]);
   });
 });

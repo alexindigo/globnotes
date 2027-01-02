@@ -154,10 +154,28 @@ Permissions keeps normal-parent flows together and retains dirty-note plus
 guard-interruption as one FIFO proof. The isolated-import leaf verifies its
 actual import consumers even though it has no numbered outcome marker.
 
-`plugin-sources-native` covers plugins from a source in Settings: turning on,
-updating, two Admins, lost replies, automatic updates, the daily check and the layout. Its source is a real git
-repository on a local server that records every request, so the case can prove
-that a step sent none. The last three leaves save full working captures of each state.
+`read-retry-native` stops the real server while a request of the open note is on
+its way, starts it again and expects the note in the same page, without a reload.
+The browser keeps one address through a plain TCP pipe, so a stopped server is a
+lost connection, not a reply made up by a proxy.
+
+`list-retry-native` loses single replies of a healthy server and expects the lists
+of notes to say so and to come back in the same page; one scenario stops the
+server while Home and the sidebar are loading. Its `texts` leaf checks that
+each text is complete at desktop and phone width in both themes, and saves full
+working captures. It uses the server and page of `unsaved-outage-native`.
+
+`plugin-sources-native` covers plugins from a source in Settings: browsing,
+installing, turning on, updating, two Admins, lost replies, a server restart,
+automatic updates, the daily check and the layout. Its sources are real git
+repositories on a local server that records every request, so the case can prove
+that a step sent none. The `auto-update`, `last-check`, `layout` and
+`browse-layout` leaves save full working captures of each state.
+
+`unsaved-outage-native` covers what stays open while the server gives no answer:
+it stops a real server, or loses single replies of a healthy one. Each scenario
+has its own server and browser, so one failure hides no other; `result.json`
+lists them all.
 
 The generic production aggregate executes the same Settings, prefix and
 Access leaves. Its 300000ms child and 900000ms overall bounds are unchanged.
@@ -280,6 +298,12 @@ to its owned child; it drains output and releases the private cwd after exit.
 An unexpected prior exit still rejects close with diagnostics. If native plugin
 readiness already failed, cleanup errors are logged separately and the original
 readiness failure remains the reported error.
+
+`settings-restart-fixture.mjs` keeps one browser address while a case restarts its
+server. A proxied request has no time limit: it ends with the browser, the server
+process or the fixture. In the case's artifact folder, `proxy-replies.jsonl` lists
+every reply the proxy made up, in order (method, path, reason), and
+`backend-output-N.log` holds the output of each server.
 
 `SERIAL_CASES` in `legacy-native-suite.mjs` records exclusive cases and reasons:
 clipboard copy and TOTP use browser-global clipboard state, ownership-control
@@ -1205,8 +1229,8 @@ through `.devcontainer/run.sh`; browser acceptance uses the HTTP domain above.
 The poll-owner/transport tests also prove unchanged revisions cause no repeated
 healthy list/detail reads, lower revisions invalidate, real reconnects and page
 lifetime resumes refresh, and failed consumer reads recover without a revision
-change. `conflict-read-retry.test.js` covers bounded backoff, hidden-page pauses,
-retirement and definitive read rejection; comparison tests retain draft/review
+change. `read-retry.test.js` covers bounded backoff, hidden-page pauses,
+retirement, and which failures are passing ones as `api.js` reports them; comparison tests retain draft/review
 authority during recovery. The inbox native case counts actual HTTP list/detail
 requests over three unchanged polls with a comparison open, then observes
 metadata-only closure in the comparison and inbox.
