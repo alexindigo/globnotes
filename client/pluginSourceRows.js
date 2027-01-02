@@ -129,7 +129,7 @@ function offerNow({ id, offer }, source, catalog) {
   const owner = plugin?.source?.id ?? waiting?.source;
   if (owner && owner !== source) return { kind: "none", reason: "other-source" };
   if (plugin?.source?.review) return { kind: "stored", ...plugin.source.review };
-  if (plugin) return plugin.source?.code === "ready" ? { kind: "current", version: plugin.source.version } : { kind: "gone" };
+  if (plugin) return plugin.source?.code === "ready" ? { kind: "current" } : { kind: "gone" };
   if (waiting) return { kind: "stored", version: waiting.version, fingerprint: waiting.fingerprint };
   return offer.reason === "needs-newer-app" ? offer : { kind: "download" };
 }
@@ -138,7 +138,9 @@ const REASONS = { "operator-folder": "A folder on the server replaces this plugi
 function browseRow(listed, { source, list, catalog, canOffer, appVersion, ...at }) {
   const { id, name, version, author, description, minAppVersion } = listed, plugin = catalog.plugins.find(plugin => plugin.id === id);
   const offer = list.entries[id] === entryOf(id, catalog) ? listed.offer : offerNow(listed, source, catalog);
-  const row = { id, name, line: `Version ${offer.version ?? version} by ${author}`, description, note: "", problem: "", status: "", action: null, ...stepAtRow(id, at) };
+  // Its review opens that version, or the vault runs it; the source can list another.
+  const about = offer.version ?? (offer.kind === "current" ? plugin?.source?.version : null) ?? version;
+  const row = { id, name, line: `Version ${about} by ${author}`, description, note: "", problem: "", status: "", action: null, ...stepAtRow(id, at) };
   const isUpdate = plugin && ["download", "stored", "gone"].includes(offer.kind);
   if (isUpdate) {
     const { broken } = presentOf(plugin), runs = plugin.source?.version;

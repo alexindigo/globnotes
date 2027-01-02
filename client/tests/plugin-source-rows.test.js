@@ -156,6 +156,8 @@ describe("Browse", () => {
   it("names the version its review opens, and the installed one", () => {
     const line = (now, offer) => sections(now, { official: list(base, listed("draw", offer)) })[0].rows[0].line;
     expect([has({ review: { version: "1.4.0", fingerprint: "f4" } }), has({ version: "1.4.0" }), base].map(now => line(now, download))).toEqual(["Version 1.4.0 by Tomas", "Version 1.4.0 by Tomas", "Version 1.3.0 by Tomas"]);
+    // The source went back to an older version than this vault runs.
+    const newest = has({ version: "1.5.0" }); expect(sections(newest, { official: list(newest, listed("draw", { kind: "current" })) })[0].rows[0]).toMatchObject({ line: "Version 1.5.0 by Tomas", status: "Installed" });
   });
   it("two sources with the same plugin: what was said is only in the section it came from", () => {
     const now = catalog(), from = list(now, listed("draw", download)), lists = { official: from, attic: from }, about = { id: "draw", name: "Drawings" };
