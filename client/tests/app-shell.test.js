@@ -5,50 +5,76 @@ import { createAppShell } from "../appShell.js";
 function fixture({ unsaved = false } = {}) {
   const loaded = vi.fn(), failed = vi.fn(), work = { unsaved };
   const shell = createAppShell({ loaded, failed, hasUnsavedWork: () => work.unsaved });
-  return { shell, work, seen: () => [shell.state(), loaded.mock.calls.length, failed.mock.calls.length] };
+  return { shell, work, seen: () => [shell.state(), loaded.mock.calls.length, failed.mock.calls.map(([state]) => state)] };
 }
+const again = () => true, final = () => false;
 const reach = {
   starting: () => {},
   "starting, app mounted": shell => shell.mounted(),
   shown: shell => { shell.mounted(); shell.opened(); },
-  failed: shell => shell.unavailable(),
-  "failed, app mounted": shell => { shell.mounted(); shell.unavailable(); },
+  waiting: shell => shell.unavailable(again),
+  "waiting, app mounted before": shell => { shell.mounted(); shell.unavailable(again); },
+  failed: shell => shell.unavailable(final),
+  "failed, app mounted before": shell => { shell.mounted(); shell.unavailable(final); },
+};
+const events = {
+  mounted: shell => shell.mounted(), opened: shell => shell.opened(),
+  "unavailable, another try coming": shell => shell.unavailable(again), "unavailable for good": shell => shell.unavailable(final),
 };
 const signedOut = () => true, signedInAgain = () => false;
 
 describe("what the app shell shows", () => {
   it.each([
-    // from, what happens, then: state, times the app was put on screen, times the message was
-    ["starting", "mounted", "starting", 1, 0],
-    ["starting", "opened", "shown", 1, 0],
-    ["starting", "unavailable", "failed", 0, 1],
-    ["starting, app mounted", "mounted", "starting", 1, 0],
-    ["starting, app mounted", "opened", "shown", 1, 0],
-    ["starting, app mounted", "unavailable", "failed", 1, 1],
-    ["shown", "mounted", "shown", 1, 0],
-    ["shown", "opened", "shown", 1, 0],
-    ["shown", "unavailable", "shown", 1, 0],
-    ["failed", "mounted", "failed", 0, 1],
-    ["failed", "opened", "failed", 0, 1],
-    ["failed", "unavailable", "failed", 0, 1],
-    ["failed, app mounted", "mounted", "failed", 1, 1],
-    ["failed, app mounted", "opened", "failed", 1, 1],
-    ["failed, app mounted", "unavailable", "failed", 1, 1],
-  ])("%s, then %s: %s", (from, event, state, loaded, failed) => {
+    // from, what happens, then: state, times the app was put on screen, the messages shown
+    ["starting", "mounted", "starting", 1, []],
+    ["starting", "opened", "shown", 1, []],
+    ["starting", "unavailable, another try coming", "waiting", 0, ["waiting"]],
+    ["starting", "unavailable for good", "failed", 0, ["failed"]],
+    ["starting, app mounted", "mounted", "starting", 1, []],
+    ["starting, app mounted", "opened", "shown", 1, []],
+    ["starting, app mounted", "unavailable, another try coming", "waiting", 1, ["waiting"]],
+    ["starting, app mounted", "unavailable for good", "failed", 1, ["failed"]],
+    ["shown", "mounted", "shown", 1, []],
+    ["shown", "opened", "shown", 1, []],
+    ["shown", "unavailable, another try coming", "shown", 1, []],
+    ["shown", "unavailable for good", "shown", 1, []],
+    ["waiting", "mounted", "waiting", 0, ["waiting"]],
+    ["waiting", "opened", "shown", 1, ["waiting"]],
+    ["waiting", "unavailable, another try coming", "waiting", 0, ["waiting"]],
+    ["waiting", "unavailable for good", "failed", 0, ["waiting", "failed"]],
+    ["waiting, app mounted before", "mounted", "waiting", 1, ["waiting"]],
+    ["waiting, app mounted before", "opened", "shown", 2, ["waiting"]],
+    ["failed", "mounted", "failed", 0, ["failed"]],
+    ["failed", "opened", "shown", 1, ["failed"]],
+    ["failed", "unavailable, another try coming", "waiting", 0, ["failed", "waiting"]],
+    ["failed", "unavailable for good", "failed", 0, ["failed"]],
+    ["failed, app mounted before", "mounted", "failed", 1, ["failed"]],
+    ["failed, app mounted before", "opened", "shown", 2, ["failed"]],
+  ])("%s, then %s: %s", (from, event, state, loaded, messages) => {
     const f = fixture();
     reach[from](f.shell);
-    const answer = f.shell[event]();
-    expect(f.seen()).toEqual([state, loaded, failed]);
-    if (event === "unavailable") expect(answer).toBe(state === "failed");
+    const answer = events[event](f.shell);
+    expect(f.seen()).toEqual([state, loaded, messages]);
+    if (event.startsWith("unavailable")) expect(answer).toBe(state !== "shown");
   });
 
-  it("an explicit logout whose next page can't be opened leaves the message, not the vault", () => {
+  it("nothing decides about another try while the app stays", () => {
+    const f = fixture(), decide = vi.fn();
+    reach.shown(f.shell);
+    f.shell.unavailable(decide);
+    expect(decide).not.toHaveBeenCalled();
+  });
+
+  it.each([[again, "waiting"], [final, "failed"]])("an explicit logout whose next page can't be opened leaves the message, not the vault", (another, state) => {
     const f = fixture();
     reach.shown(f.shell);
     f.shell.loggedOut(signedOut);
-    expect(f.seen()).toEqual(["shown", 1, 0]);
-    expect(f.shell.unavailable()).toBe(true);
-    expect(f.seen()).toEqual(["failed", 1, 1]);
+    expect(f.seen()).toEqual(["shown", 1, []]);
+    expect(f.shell.unavailable(another)).toBe(true);
+    expect(f.seen()).toEqual([state, 1, [state]]);
+    f.shell.opened();
+    expect(f.seen()).toEqual(["shown", 2, [state]]);
+    expect(f.shell.unavailable(another)).toBe(false);
   });
 
   it.each([
@@ -59,7 +85,7 @@ describe("what the app shell shows", () => {
     const f = fixture();
     reach.shown(f.shell);
     arrange(f);
-    expect(f.shell.unavailable()).toBe(false);
-    expect(f.seen()).toEqual(["shown", 1, 0]);
+    expect(f.shell.unavailable(final)).toBe(false);
+    expect(f.seen()).toEqual(["shown", 1, []]);
   });
 });

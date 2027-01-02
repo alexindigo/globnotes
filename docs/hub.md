@@ -594,8 +594,9 @@ while the page lifetime is inactive and retired with their account/selection.
 outcomes and delays of row 2 of the reconnect rule above. The open note's render
 (`client/serverViewer.js`), including the plugin list it reads first, and the
 first read of a note (`client/noteController.js`) use it too: the page says it is
-trying again until the note is there. Any other refusal and an error of the
-client itself are final.
+trying again until the note is there. So does the first page of a document
+(`client/pageRetry.js`, [vaults](vaults.md#when-a-page-cant-be-opened)). Any
+other refusal and an error of the client itself are final.
 
 A list that could not be loaded never looks empty. `client/listRead.js` keeps
 that for a list that is read as a whole: it repeats a lost read through

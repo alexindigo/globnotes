@@ -113,7 +113,7 @@ async function mountApp({ projection = accountProjection(), path = "/NoteA", web
   if (webHistory) {
     const { createClientRouter } = await vi.importActual("../router.js");
     state.router = createClientRouter({ history, routeTable: routes, session: () => state.session, vaults: () => state.vaults,
-      checkFailed: error => state.checkFailed(error) });
+      checkFailed: (error, to) => state.checkFailed(error, to) });
   } else state.router = createRouter({ history, routes });
   if (!coldStart) {
     await state.router.push(path);

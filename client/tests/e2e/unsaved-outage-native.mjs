@@ -229,22 +229,8 @@ const pages = {
     await until(async () => (await page.view()).toasts.length > 0, "the refusal is said"); await page.quiet();
     assertEquals([(await page.view()).path, await page.session.evaluate(`(window.__seen + document.body.innerHTML).includes("secondcanary")`)], ["/alpha/Same", false]);
   },
-
-  async "logging out with the server down leaves nothing of the vault"({ page, stop }) {
-    await page.load("/alpha/Same", "alphacanary"); await openNativeSettings(page.session, "core:account"); await page.quiet();
-    await stop();
-    await page.session.click("button", { text: "Log out" });
-    await page.session.poll(`!document.querySelector("[data-app-shell]") && document.body.innerText.trim() === "Loading Failed"`);
-    assertEquals(await page.session.evaluate(`[Object.keys(sessionStorage).filter(key => /token/i.test(key)).length,
-      document.title, ["canary", "Same", "Second", "alpha", "beta"].filter(word => document.body.outerHTML.includes(word))]`), [0, "globnotes", []]);
-  },
-
-  async "a first load without an answer keeps its full-page message"({ page, baseUrl }) {
-    await page.intercept(url => url.includes("/_/api/config?") && "drop");
-    await page.session.goto(`${baseUrl}${prefix}/alpha/Same`);
-    await page.session.poll(`!document.querySelector("[data-app-shell]") && document.body.innerText.trim() === "Loading Failed"`);
-  },
 };
+
 // --- Writing goes on while the server gives no answer -------------------------
 
 const SAME = "# Same\n\nalphacanary\n\n## Part\n\nmore\n";

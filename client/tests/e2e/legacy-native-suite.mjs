@@ -23,7 +23,7 @@ export const SELECTION = [
   ["access-extra-states"], ...nativeMatrixSelection("access-settings"),
   ...nativeMatrixSelection("backup-plugin"), ["backup-plugin", "--case", "order"], ["backup-plugin", "--case", "preimage"], ["backup-plugin", "--controls"],
   ["generic-plugin-system"], ["note-naming"], ["note-save-fifo"], ["note-save-owner-guards"],
-  ["plugin-guard-preservation"], ["plugin-start-retry-native"], ["read-retry-native"], ...nativeMatrixSelection("list-retry-native"), ["plugin-styles-native"], ...nativeMatrixSelection("plugin-sources-native"), ...nativeMatrixSelection("plugin-permissions"), ...reviewRepairSelection(),
+  ["plugin-guard-preservation"], ["plugin-start-retry-native"], ["read-retry-native"], ...nativeMatrixSelection("first-page-native"), ...nativeMatrixSelection("list-retry-native"), ["plugin-styles-native"], ...nativeMatrixSelection("plugin-sources-native"), ...nativeMatrixSelection("plugin-permissions"), ...reviewRepairSelection(),
   ["settings-design"], ["settings-foundations"], ...nativeMatrixSelection("settings-ui"),
   ["native-consumer-controls"], ["native-result-controls"], ["runner-entrypoint-controls"], ["unit-consumer-controls"],
 ];
@@ -245,6 +245,9 @@ export const CASE_DURATION_MS = {
   "plugin-guard-preservation": 20577,
   "plugin-start-retry-native": 40000,
   "read-retry-native": 40000,
+  "first-page-native": 35000,
+  "first-page-native---variant-later": 30000,
+  "first-page-native---variant-texts": 20000,
   "list-retry-native": 40000,
   "list-retry-native---variant-sidebar": 50000,
   "list-retry-native---variant-pages": 50000,

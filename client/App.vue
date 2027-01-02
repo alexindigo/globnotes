@@ -120,6 +120,7 @@ import CommandPalette from "./components/CommandPalette.vue";
 import LoadingIndicator from "./components/LoadingIndicator.vue";
 import router, { bindIdentityRouteSession, navigateCreatedVault } from "./router.js";
 import { readPathPrefix } from "./pathPrefix.js";
+import { pageMessage } from "./pageTexts.js";
 import { DIALOG_HOST, isActionAvailable, modalStack } from "./modalState.js";
 import Modal from "./components/Modal.vue";
 import LoginForm from "./components/LoginForm.vue";
@@ -146,12 +147,13 @@ const isSettingsVisible = ref(false);
 const app = createIdentityApplication({
   config: () => globalStore.config, setConfig: value => { globalStore.config = value; },
   tokens: activeTokenStorage(), store: globalStore, currentRoute: () => router.currentRoute.value,
+  startAddress: () => router.options.history.location,
   vaults: { prefix: readPathPrefix() },
   confirmDeparture: request => settingsModal.value.confirmDeparture(request),
   setSettingsVisible: value => { isSettingsVisible.value = value; },
   openSettings: page => settingsModal.value?.openSettings(page),
   navigate: target => router.push(target), navigateVault: (path, options) => navigateCreatedVault(router, path, options), toast,
-  loaded: () => loadingIndicator.value.setLoaded(), failed: () => loadingIndicator.value.setFailed(),
+  loaded: () => loadingIndicator.value.setLoaded(), failed: state => loadingIndicator.value.setFailed(pageMessage(state)),
 });
 provide(IDENTITY_APPLICATION, app);
 watch(() => app.session.state.reloadRequired, notice => {

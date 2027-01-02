@@ -105,11 +105,25 @@ that second check fails after **Discard**, the editor stays open with the saved
 text. While only the check runs, a newer navigation replaces it; while the
 question is open, another one is cancelled.
 
-`client/appShell.js` decides what the app shows. The full-page **Loading
-Failed** can appear only before the first page is on screen, or after an
-explicit logout whose next page can't be opened, so that nothing of the vault
-stays visible. Once a page is shown, no other failure removes it, with any
-open editor or Settings form in it.
+`client/appShell.js` decides what the app shows. A full-page message can
+appear only before the first page is on screen, or after an explicit logout
+whose next page can't be opened, so that nothing of the vault stays visible.
+Once a page is shown, no other failure removes it, with any open editor or
+Settings form in it.
+
+While the message shows, the wanted page is opened again by itself
+(`client/pageRetry.js`, with the delays and outcomes of
+[reconnecting](hub.md)):
+
+| # | The check of the page gets | The message |
+|---|---|---|
+| 1 | No reply, 408, 429 or 5xx | **globnotes can't be reached right now. Trying again...** until the page opens |
+| 2 | Any other refusal, or an error of the client itself | **Loading Failed**. Nothing is asked again |
+
+Each try is an ordinary navigation with fresh checks, so an ended sign-in leads
+to the sign-in page and an instance without its set-up to the set-up. After a
+logout the wanted page is the sign-in page. A page that was refused while
+another one is open is not opened later.
 
 ### When the server gives no answer
 
