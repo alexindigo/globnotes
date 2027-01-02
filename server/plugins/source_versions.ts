@@ -2,6 +2,7 @@
 /** Source plugins on this server: which source owns an ID, and each stored
  * version. It decides nothing about what a vault runs. */
 import * as path from "@std/path";
+import { sourceName } from "../../shared/plugin_source.ts";
 import { createUuid } from "../../shared/uuid.ts";
 import type { VaultAuthorityLease } from "../auth/authority.ts";
 import type { InstanceSessions } from "../auth/sessions.ts";
@@ -33,7 +34,7 @@ import {
 } from "./installed_source.ts";
 import { type InstalledPlugin, readInstalledPlugin } from "./inventory.ts";
 import { AsyncLock } from "./lifecycle.ts";
-import { readManifest } from "./manifest.ts";
+import { type PluginManifest, readManifest } from "./manifest.ts";
 import type { SourceAddresses } from "./sources/address.ts";
 import { compareVersions, pluginVersion } from "./sources/registry.ts";
 import { foldersOf, MANIFEST_FILE } from "./sources/review.ts";
@@ -80,6 +81,26 @@ export interface PublishedVersion extends PublicationOutcome {
   readonly fingerprint: string;
 }
 
+/** A stored version whose code is intact. */
+export type StoredEntry = InstalledPlugin & {
+  readonly origin: {
+    readonly kind: "source";
+    readonly stored: {
+      readonly sourceId: string;
+      readonly version: string;
+      readonly commit: string;
+    };
+  };
+  readonly fingerprint: string;
+  readonly manifest: PluginManifest;
+};
+export function isStoredEntry(
+  entry: InstalledPlugin | undefined,
+): entry is StoredEntry {
+  return !!entry?.manifest && !!entry.fingerprint &&
+    entry.origin.kind === "source" && !!entry.origin.stored;
+}
+
 /** What a vault's list needs to know. */
 export interface SourceVersionReader {
   /** Some version of this plugin is stored. */
@@ -87,6 +108,12 @@ export interface SourceVersionReader {
   /** One unchanging entry for a stored version, failed when its code is
    * damaged. */
   get(id: string, fingerprint: string): InstalledPlugin | undefined;
+  /** Every stored plugin. */
+  plugins(): readonly StoredPlugin[];
+  /** The newest version of a plugin whose code is intact. */
+  newest(id: string): StoredEntry | undefined;
+  /** False after a publication that a restart has to settle. */
+  settled(): boolean;
   /** Throws after a publication that a restart has to settle. */
   assertSettled(): void;
   /** Called with the plugin's ID after a version was stored. */
@@ -374,6 +401,19 @@ export function openSourceVersions(options: {
       );
       return plugin && version ? entryOf(plugin, version) : undefined;
     },
+    plugins() {
+      reads.assertCurrent();
+      return state.plugins;
+    },
+    newest(id: string) {
+      reads.assertCurrent();
+      const plugin = stored(id);
+      for (const version of plugin?.versions.toReversed() ?? []) {
+        const entry = entryOf(plugin!, version);
+        if (isStoredEntry(entry)) return entry;
+      }
+    },
+    settled: () => !unavailable,
     assertSettled() {
       admission.assertCurrent();
       assertSettled();
@@ -399,7 +439,7 @@ export function openSourceVersions(options: {
     if (plugin && plugin.sourceId !== sourceId) {
       refuse(
         "plugin_source_mismatch",
-        `Plugin '${id}' was installed from the source '${plugin.sourceId}'.`,
+        `Plugin '${id}' was installed from ${sourceName(plugin.sourceId)}.`,
       );
     }
     const { kind } = shared.current(id)?.origin ?? {};

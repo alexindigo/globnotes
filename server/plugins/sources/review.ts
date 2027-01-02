@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 /** One plugin's manifest in a source, and what it says the code can do. */
-import { CANCELLABLE_ACTIONS, type CancellableAction } from "../contracts.ts";
+import { readsWholeVault } from "../access.ts";
+import {
+  CANCELLABLE_ACTIONS,
+  type CancellableAction,
+  type HookName,
+} from "../contracts.ts";
 import {
   type FilesystemGrant,
   type PluginManifest,
   readManifest,
 } from "../manifest.ts";
+import { isBlocking } from "../guards.ts";
 import type { RegistryPlugin } from "./registry.ts";
 
 export const MANIFEST_FILE = "manifest.json";
@@ -13,6 +19,8 @@ export const MANIFEST_FILE = "manifest.json";
 /** What an Admin sees before accepting a plugin's code. */
 export interface ReviewFacts {
   readonly browserCode: boolean;
+  /** Served to every reader. It can restyle the app and load from any address. */
+  readonly styles: boolean;
   readonly serverCode: boolean;
   readonly filesRead: readonly FilesystemGrant[];
   readonly filesWritten: readonly FilesystemGrant[];
@@ -21,6 +29,9 @@ export interface ReviewFacts {
   readonly imports: boolean | readonly string[];
   /** Actions the plugin can stop. */
   readonly blocks: readonly CancellableAction[];
+  /** Events that name files the plugin may not read. Empty if it may read the
+   * whole vault. */
+  readonly hears: readonly HookName[];
   readonly sync: boolean;
   readonly keepsVersions: boolean;
 }
@@ -68,6 +79,7 @@ export function reviewManifest(manifest: PluginManifest): ReviewFacts {
   const { capabilities, driver, entry, hooks, runtime } = manifest;
   return {
     browserCode: manifest.hasClient || runtime.client !== undefined,
+    styles: manifest.hasStyles,
     serverCode: entry !== undefined || runtime.server !== undefined ||
       manifest.hasEndpoints || driver !== undefined,
     filesRead: grants(capabilities.read, capabilities.filesystem?.read),
@@ -77,6 +89,9 @@ export function reviewManifest(manifest: PluginManifest): ReviewFacts {
     blocks: CANCELLABLE_ACTIONS.filter((action) =>
       hooks.includes(`pre-${action}`)
     ),
+    hears: readsWholeVault(manifest)
+      ? []
+      : hooks.filter((hook) => !isBlocking(hook)),
     sync: driver !== undefined,
     keepsVersions: manifest.versioning !== undefined,
   };

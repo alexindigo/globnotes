@@ -235,12 +235,14 @@ Deno.test("plugin source review: shows what the code can do", () => {
     );
   const nothing = {
     browserCode: false,
+    styles: false,
     serverCode: false,
     filesRead: ["vault"],
     filesWritten: [],
     network: false,
     imports: false,
     blocks: [],
+    hears: [],
     sync: false,
     keepsVersions: false,
   };

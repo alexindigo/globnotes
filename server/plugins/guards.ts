@@ -2,7 +2,7 @@
 /** Blocking hooks: the ones that can refuse a save or another change. */
 import { HOOK_NAMES, type HookName, uniqueStrings } from "./contracts.ts";
 
-const isBlocking = (name: string) => name.startsWith("pre-");
+export const isBlocking = (name: string) => name.startsWith("pre-");
 
 /** The blocking hooks among a plugin's declared ones. */
 export function guardsOf(hooks: readonly HookName[]): HookName[] {

@@ -20,11 +20,25 @@ import {
   type RpcHandler,
 } from "./host.ts";
 import { guardsOf } from "./guards.ts";
-import { pluginCodePath, type PluginManifest } from "./manifest.ts";
+import {
+  pluginCodePath,
+  type PluginManifest,
+  STYLE_SHEET,
+} from "./manifest.ts";
 import type { InstalledPlugin } from "./inventory.ts";
 import type { SharedPlugins } from "./catalog.ts";
-import type { SourceVersionReader } from "./source_versions.ts";
-import { type VaultPlugin, VaultPlugins } from "./vault_plugins.ts";
+import type { SourceVersionReader, StoredEntry } from "./source_versions.ts";
+import {
+  sourceAddress,
+  type SourceAddresses,
+  sourceProblem,
+} from "./sources/address.ts";
+import { compareVersions } from "./sources/registry.ts";
+import {
+  acceptedVersion,
+  type VaultPlugin,
+  VaultPlugins,
+} from "./vault_plugins.ts";
 import { type PluginReads, renderPluginRpc } from "./rpc.ts";
 import { PluginRuntime, type RuntimeAdapters } from "./runtime.ts";
 import { CHANGES_API_VERSION } from "./change_contract.ts";
@@ -40,6 +54,7 @@ import {
   type PersistenceAdapters,
   PluginDataStore,
   PluginPolicyStore,
+  type PolicySelection,
 } from "./data.ts";
 import {
   type NetworkPlugin,
@@ -110,6 +125,8 @@ export interface PluginManagerOptions {
   shared: SharedPlugins;
   /** Source plugins stored on this server. */
   versions: SourceVersionReader;
+  /** The sources the operator allows, and their addresses. */
+  sources(): SourceAddresses;
   settings?: PluginSettings;
   settingsEnvironment?: PluginSettingsEnvironment;
   persistence?: PersistenceAdapters;
@@ -343,6 +360,11 @@ export class PluginManager {
         "plugin_version_missing",
         "This version of the plugin is not stored on this server.",
       );
+    // What the vault accepted keeps running, also turned off and on again.
+    const accepted = acceptedVersion(this.policy.selection(), id);
+    if (
+      accepted?.fingerprint !== fingerprint && entry.origin.kind === "source"
+    ) sourceAddress(this.options.sources(), entry.origin.stored!.sourceId);
     const manifest = entry.manifest ??
       refuse(
         "plugin_version_damaged",
@@ -372,6 +394,77 @@ export class PluginManager {
     });
     await this.reconcileSources();
     return result;
+  }
+  /** The stored version an Admin can turn on or update to. A source that is no
+   * longer usable brings nothing new to a vault. */
+  private offered(id: string): StoredEntry | undefined {
+    const newest = this.options.versions.newest(id);
+    return newest &&
+        !sourceProblem(this.options.sources(), newest.origin.stored.sourceId)
+      ? newest
+      : undefined;
+  }
+  /** Where a vault's plugin came from, for a source plugin and for a folder
+   * that hides one. */
+  private sourceOf(
+    { id, origin, manifest }: InstalledPlugin,
+    selection: PolicySelection,
+  ) {
+    const accepted = acceptedVersion(selection, id);
+    if (!accepted || origin.kind === "built-in") return undefined;
+    const entry = this.options.versions.get(id, accepted.fingerprint);
+    const stored = entry?.origin.kind === "source"
+      ? entry.origin.stored
+      : undefined;
+    const code = origin.kind === "folder"
+      ? "hidden" as const
+      : !stored
+      ? "missing" as const
+      : manifest
+      ? "ready" as const
+      : "damaged" as const;
+    const newest = code === "hidden" ? undefined : this.offered(id);
+    const review = newest &&
+        (!stored ||
+          compareVersions(newest.origin.stored.version, stored.version) > 0)
+      ? {
+        version: newest.origin.stored.version,
+        fingerprint: newest.fingerprint,
+      }
+      : null;
+    return {
+      id: stored?.sourceId ?? null,
+      version: stored?.version ?? null,
+      commit: stored?.commit ?? null,
+      allowed: !!stored &&
+        this.options.sources().allowedsources.includes(stored.sourceId),
+      code,
+      review,
+    };
+  }
+  /** What the page needs to know of sources and stored versions. */
+  private sourceCatalog(plugins: readonly VaultPlugin[]) {
+    const { versions } = this.options, addresses = this.options.sources();
+    const listed = new Set(plugins.map(({ id }) => id));
+    return {
+      notAccepted: versions.plugins().flatMap(({ id }) => {
+        const entry = listed.has(id) ? undefined : this.offered(id);
+        return entry
+          ? [{
+            id,
+            name: entry.manifest.name,
+            source: entry.origin.stored.sourceId,
+            version: entry.origin.stored.version,
+            fingerprint: entry.fingerprint,
+          }]
+          : [];
+      }).sort((left, right) => left.id < right.id ? -1 : 1),
+      sources: addresses.allowedsources.map((id) => ({
+        id,
+        usable: !sourceProblem(addresses, id),
+      })),
+      storage: versions.settled() ? "ready" as const : "needs-restart" as const,
+    };
   }
   private enabled(id: string): boolean {
     return !!this.installed.plugin(id)?.enabled;
@@ -433,16 +526,22 @@ export class PluginManager {
 
   /** Authoritative inventory includes disabled/failed plugins and only public metadata. */
   async catalog() {
-    const { selection: { metadata }, plugins } = this.installed.view();
+    const { selection, plugins } = this.installed.view();
+    const sources = new Map(
+      plugins.map((entry) => [entry.id, this.sourceOf(entry, selection)]),
+    );
+    const sourceCatalog = this.sourceCatalog(plugins);
     return {
       contractVersion: PLUGIN_CONTRACT_VERSION,
       changesApiVersion: CHANGES_API_VERSION,
-      policy: metadata,
+      policy: selection.metadata,
+      ...sourceCatalog,
       plugins: await Promise.all(
         plugins.map(
           async (
             {
               id,
+              origin,
               manifest,
               fingerprint,
               enabled,
@@ -482,8 +581,11 @@ export class PluginManager {
               : this.hosts.has(id)
               ? "ready"
               : "discovered";
+            const source = sources.get(id);
             return {
               id,
+              origin: origin.kind,
+              ...source ? { source } : {},
               name: manifest?.name ?? id,
               version: manifest?.version ?? "unknown",
               enabled,
@@ -647,7 +749,7 @@ export class PluginManager {
     const out: { id: string; css: string }[] = [];
     for (const manifest of this.orderedManifests()) {
       try {
-        const file = pluginCodePath(manifest.dir, "styles.css");
+        const file = pluginCodePath(manifest.dir, STYLE_SHEET);
         if (Deno.statSync(file).isFile) {
           out.push({ id: manifest.id, css: Deno.readTextFileSync(file) });
         }

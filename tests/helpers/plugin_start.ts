@@ -134,7 +134,8 @@ export function withStartVaults(
  * and what the test does with it. */
 export interface ServerStart {
   before?(root: string): void;
-  env?(root: string): Record<string, string>;
+  /** Undefined takes a default away. */
+  env?(root: string): Record<string, string | undefined>;
   /** Vaults that are meant to stay closed. */
   closed?: string[];
   run(f: StartVaults): Promise<void>;
@@ -171,16 +172,25 @@ async function startVaults(
   names: string[],
   prepare: (instancePath: string) => void = () => {},
   { env = {}, closed = [], reopen = false }: {
-    env?: Record<string, string>;
+    env?: Record<string, string | undefined>;
     closed?: string[];
     reopen?: boolean;
   } = {},
 ) {
   const starts = new PluginStarts(scope);
-  const fixture = vaultServicesFixture(root, scope, undefined, {
+  const given: Record<string, string | undefined> = {
     GLOBNOTES__PLUGINS_SOURCES_OFFICIAL_URL: "http://git.test/official",
     ...env,
-  }, { scheduler: starts.clock, ...(reopen ? { reopen } : {}) });
+  };
+  const variables = Object.fromEntries(
+    Object.entries(given).flatMap(([name, value]) =>
+      value === undefined ? [] : [[name, value]]
+    ),
+  );
+  const fixture = vaultServicesFixture(root, scope, undefined, variables, {
+    scheduler: starts.clock,
+    ...(reopen ? { reopen } : {}),
+  });
   if (!reopen) {
     installPlugin(fixture.instancePath, renderProbe.id, renderProbe.manifest, {
       "main.js": renderProbe.code(),

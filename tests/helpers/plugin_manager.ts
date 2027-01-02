@@ -22,6 +22,9 @@ const open = { assertCurrent() {} };
 const noVersions: SourceVersionReader = {
   has: () => false,
   get: () => undefined,
+  plugins: () => [],
+  newest: () => undefined,
+  settled: () => true,
   assertSettled() {},
   subscribe: () => () => {},
 };
@@ -48,6 +51,7 @@ export function createPluginManager(
   return new PluginManager(vault, rpc, workers, state, {
     shared: shared.reader,
     versions: noVersions,
+    sources: () => ({ allowedsources: [], sources: {} }),
     ...options,
     settings: options?.settings ?? (() => {
       const env = options?.env ?? testEnvironment();

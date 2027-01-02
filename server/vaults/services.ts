@@ -52,7 +52,7 @@ import type { VaultRegistry } from "./registry.ts";
 /** Shared single-vault and registry preflight. No work or store writes here. */
 export function prepareVaultServices(config: GlobalConfig, options: {
   /** The code this vault's plugin list is made from. */
-  code: Pick<PluginManagerOptions, "shared" | "versions">;
+  code: Pick<PluginManagerOptions, "shared" | "versions" | "sources">;
   reservedRoots?: ReservedRoots;
   foreignVaultRoots?: ForeignVaultRoots;
   protectedRoots?: () => readonly string[];
@@ -421,11 +421,12 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
     admission: codeAdmission.lease,
     reads: codeReads.lease,
   });
+  const sources = () => config.plugins;
   const sourceVersions = openSourceVersions({
     instancePath,
     sessions,
     shared: sharedPlugins.reader.installed,
-    sources: () => config.plugins,
+    sources,
     admission: codeAdmission.lease,
     reads: codeReads.lease,
   });
@@ -515,6 +516,7 @@ export function createVaultServiceRegistry(registry: VaultRegistry, options: {
           code: {
             shared: sharedPlugins.reader,
             versions: sourceVersions.reader,
+            sources,
           },
           index,
           scheduler: options.scheduler,

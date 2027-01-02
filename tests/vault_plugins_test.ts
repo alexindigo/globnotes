@@ -13,6 +13,7 @@ import { openSharedPlugins } from "../server/plugins/catalog.ts";
 import { PluginContractError } from "../server/plugins/contracts.ts";
 import type { PluginPolicy } from "../server/plugins/data.ts";
 import type { SourceVersionReader } from "../server/plugins/source_versions.ts";
+import { PluginSourceError } from "../server/plugins/sources/errors.ts";
 import { VaultPlugins } from "../server/plugins/vault_plugins.ts";
 import { acceptedVersions } from "../server/vaults/accepted_versions.ts";
 import type { VaultServices } from "../server/vaults/services.ts";
@@ -1069,6 +1070,9 @@ function withList(
         stored.set(key, known);
         return known;
       },
+      plugins: () => [],
+      newest: () => undefined,
+      settled: () => true,
       assertSettled() {},
       subscribe: () => () => {},
     };
@@ -1210,4 +1214,271 @@ Deno.test("vault plugin list: one vault whose policy cannot be read does not sto
       list.current("probe")?.fingerprint,
       other.current("probe")?.fingerprint,
     );
+  }));
+
+/** What the Admin catalog says of source plugins, without the other rows. */
+async function sourceCatalog(bundle: VaultServices) {
+  const { plugins, notAccepted, sources, storage } = await bundle.plugins
+    .catalog();
+  return {
+    plugins: plugins.filter(({ id }) => id === ID).map((
+      { origin, source },
+    ) => ({ origin, source })),
+    notAccepted,
+    sources,
+    storage,
+  };
+}
+const OFFICIAL = { id: "official", commit: "c".repeat(40), allowed: true };
+
+Deno.test("vault plugins: the Admin catalog says where each plugin came from and what waits for a review", () => {
+  const stored: string[] = [];
+  const source = { ...OFFICIAL, version: "1.0.0" };
+  return withServerStarts(["alpha", "beta"], [async (f) => {
+    const [alpha, beta] = f.bundles;
+    await f.activate();
+    const first = await f.publish(alpha, probe("1.0.0"));
+    await f.accept(alpha, ID, first.fingerprint);
+    const other = await f.publish(
+      alpha,
+      pluginPackage("other", "3.1.0", { manifest: { name: "Other one" } }),
+    );
+    const waiting = {
+      id: "other",
+      name: "Other one",
+      source: "official",
+      version: "3.1.0",
+      fingerprint: other.fingerprint,
+    };
+    const probeWaiting = (version: string, { fingerprint } = first) => ({
+      id: ID,
+      name: ID,
+      source: "official",
+      version,
+      fingerprint,
+    });
+    const common = {
+      sources: [{ id: "official", usable: true }],
+      storage: "ready" as const,
+    };
+    const row = { ...source, code: "ready" as const, review: null };
+    assertEquals(await sourceCatalog(alpha), {
+      ...common,
+      plugins: [{ origin: "source", source: row }],
+      notAccepted: [waiting],
+    });
+    assertEquals(await sourceCatalog(beta), {
+      ...common,
+      plugins: [],
+      notAccepted: [waiting, probeWaiting("1.0.0")],
+    });
+    const { plugins } = await alpha.plugins.catalog();
+    assertEquals(
+      ["start-probe", "globnotes-mark"].map((id) => {
+        const { origin, source } = plugins.find((row) => row.id === id)!;
+        return [origin, source];
+      }),
+      [["folder", undefined], ["built-in", undefined]],
+    );
+
+    const second = await f.publish(alpha, probe("2.0.0"), "1.0.0");
+    const { fingerprint } = second;
+    assertEquals((await sourceCatalog(alpha)).plugins[0].source, {
+      ...row,
+      review: { version: "2.0.0", fingerprint },
+    });
+    assertEquals((await sourceCatalog(beta)).notAccepted, [
+      waiting,
+      probeWaiting("2.0.0", second),
+    ]);
+    const dir = installPlugin(f.instancePath, ID, {}, {
+      "client.js": "export {};",
+    });
+    assertEquals((await sourceCatalog(alpha)).plugins, [{
+      origin: "folder",
+      source: { ...row, code: "hidden" },
+    }]);
+    assertEquals(await sourceCatalog(beta), {
+      ...common,
+      plugins: [{ origin: "folder", source: undefined }],
+      notAccepted: [waiting],
+    });
+    Deno.removeSync(dir, { recursive: true });
+    stored.push(first.fingerprint, fingerprint);
+
+    const file = `${Deno.realPathSync(f.instancePath)}/plugin-versions.json`;
+    await observeDurability(async (_events, failSync) => {
+      failSync(file, "file");
+      await f.publish(alpha, pluginPackage("third", "1.0.0"));
+    });
+    assertEquals((await sourceCatalog(alpha)).storage, "needs-restart");
+  }, {
+    before(root) {
+      const [{ folder }] = storedVersions(root);
+      Deno.writeTextFileSync(
+        `${root}/.globnotes/.plugin-versions/${folder}/${ID}/app.js`,
+        "// damaged",
+      );
+    },
+    async run({ bundles: [alpha], activate }) {
+      await activate();
+      assertEquals((await sourceCatalog(alpha)).plugins, [{
+        origin: "source",
+        source: {
+          ...source,
+          code: "damaged",
+          review: { version: "2.0.0", fingerprint: stored[1] },
+        },
+      }]);
+    },
+  }, {
+    // The record does not know the accepted version, as after a restored backup.
+    before: (root) => void storedVersions(root, (rows) => rows.slice(1)),
+    async run({ bundles: [alpha], activate }) {
+      await activate();
+      assertEquals((await sourceCatalog(alpha)).plugins, [{
+        origin: "source",
+        source: {
+          id: null,
+          version: null,
+          commit: null,
+          allowed: false,
+          code: "missing",
+          review: { version: "2.0.0", fingerprint: stored[1] },
+        },
+      }]);
+    },
+  }]);
+});
+
+/** The record's versions of the probe, oldest first; `change` rewrites them. */
+function storedVersions(
+  root: string,
+  change?: (rows: { folder: string }[]) => { folder: string }[],
+): { folder: string }[] {
+  const file = `${root}/.globnotes/plugin-versions.json`;
+  const record = JSON.parse(Deno.readTextFileSync(file));
+  const plugin = record.plugins.find(({ id }: { id: string }) => id === ID);
+  if (change) {
+    plugin.versions = change(plugin.versions);
+    Deno.writeTextFileSync(file, JSON.stringify(record));
+  }
+  return plugin.versions;
+}
+
+for (
+  const { name, kind, env, sources } of [
+    {
+      name: "not allowed any more",
+      kind: "not-allowed",
+      env: { GLOBNOTES__PLUGINS_ALLOWEDSOURCES: "lab" },
+      sources: [{ id: "lab", usable: false }],
+    },
+    {
+      name: "without an address",
+      kind: "no-address",
+      env: { GLOBNOTES__PLUGINS_SOURCES_OFFICIAL_URL: undefined },
+      sources: [{ id: "official", usable: false }],
+    },
+  ] as {
+    name: string;
+    kind: string;
+    env: Record<string, string | undefined>;
+    sources: { id: string; usable: boolean }[];
+  }[]
+) {
+  Deno.test(`vault plugins: a source ${name} brings nothing new to a vault, what it accepted keeps running`, () => {
+    const stored: string[] = [];
+    return withServerStarts(["alpha", "beta"], [async (f) => {
+      const [alpha] = f.bundles;
+      await f.activate();
+      const first = await f.publish(alpha, probe("1.0.0"));
+      await f.accept(alpha, ID, first.fingerprint);
+      const second = await f.publish(alpha, probe("2.0.0"), "1.0.0");
+      stored.push(first.fingerprint, second.fingerprint);
+    }, {
+      env: () => env,
+      async run(f) {
+        const [alpha, beta] = f.bundles;
+        await f.activate();
+        await running(alpha);
+        assertEquals(await sourceCatalog(alpha), {
+          plugins: [{
+            origin: "source",
+            source: {
+              ...OFFICIAL,
+              version: "1.0.0",
+              allowed: kind === "no-address",
+              code: "ready",
+              review: null,
+            },
+          }],
+          notAccepted: [],
+          sources,
+          storage: "ready",
+        });
+        assertEquals((await sourceCatalog(beta)).notAccepted, []);
+        for (
+          const [bundle, fingerprint] of [[alpha, stored[1]], [
+            beta,
+            stored[0],
+          ]] as const
+        ) {
+          const before = bundle.plugins.policy.selection();
+          const error = await assertRejects(
+            () => f.accept(bundle, ID, fingerprint),
+            PluginSourceError,
+          );
+          assertEquals([error.kind, error.source], [kind, "official"]);
+          assertEquals(bundle.plugins.policy.selection(), before);
+        }
+        await setEnabled(alpha, ID, false);
+        await f.accept(alpha, ID, stored[0]);
+        await running(alpha);
+        assertEquals(
+          (await command(alpha) as { version: string }).version,
+          "1.0.0",
+        );
+      },
+    }]);
+  });
+}
+
+Deno.test("vault plugins: the reader catalog says nothing of sources or stored versions", () =>
+  withStartVaults(["alpha"], async (f) => {
+    const [alpha] = f.bundles;
+    await f.activate();
+    const { fingerprint } = await f.publish(alpha, probe("1.0.0"));
+    await f.publish(alpha, pluginPackage("other", "1.0.0"));
+    await f.accept(alpha, ID, fingerprint);
+    await running(alpha);
+    const { plugins, ...rest } = alpha.plugins.readerCatalog();
+    assertEquals(Object.keys(rest), [
+      "contractVersion",
+      "changesApiVersion",
+      "policy",
+    ]);
+    assertEquals(
+      plugins.find(({ id }) => id === ID),
+      {
+        id: ID,
+        name: ID,
+        version: "1.0.0",
+        enabled: true,
+        client: true,
+        runtime: { client: true },
+        rendering: true,
+        sourceGeneration: fingerprint,
+        commands: [{
+          id: "version",
+          label: "Version",
+          target: "server",
+          context: undefined,
+          description: undefined,
+          pluginId: ID,
+          fullId: `plugin:${ID}:version`,
+        }],
+      } as unknown as typeof plugins[number],
+    );
+    assertEquals(plugins.some(({ id }) => id === "other"), false);
   }));

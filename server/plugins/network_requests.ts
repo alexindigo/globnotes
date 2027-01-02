@@ -107,8 +107,12 @@ export function settingsSourceKey(
 export function installedCodeFingerprint(dir: string): Promise<string> {
   return Promise.resolve().then(() => installedSettingsFingerprint(dir));
 }
-function staticRequests(plugin: NetworkPlugin): PermissionDeclaration {
-  const capabilities = plugin.manifest?.capabilities;
+/** What a manifest asks for. Without `imports`, its network addresses count for
+ * both. */
+export function staticRequests(
+  manifest: PluginManifest | undefined,
+): PermissionDeclaration {
+  const capabilities = manifest?.capabilities;
   return {
     network: canonicalScopes(capabilities?.network ?? false),
     imports: canonicalScopes(
@@ -255,7 +259,8 @@ export class PluginNetworkRequests {
     }
     const owner: NetworkOwner = {
       id,
-      staticRequests: () => staticRequests(this.plugin(id) ?? plugin),
+      staticRequests: () =>
+        staticRequests((this.plugin(id) ?? plugin).manifest),
       source: async () => {
         const installed = this.plugin(id);
         if (!installed) {
