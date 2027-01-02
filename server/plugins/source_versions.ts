@@ -25,6 +25,7 @@ import {
   PluginContractError,
   pluginId,
   record,
+  text,
 } from "./contracts.ts";
 import { blockingHooks, guardsOf } from "./guards.ts";
 import { assertMayInstallOrUpdate } from "./installation_policy.ts";
@@ -51,6 +52,9 @@ export interface StoredVersion {
   /** Plain `x.y.z`. */
   readonly version: string;
   readonly commit: string;
+  /** From the source's registry, for a review without the source. */
+  readonly author: string;
+  readonly description: string;
   readonly fingerprint: string;
   /** Its own folder below `.plugin-versions/`. */
   readonly folder: string;
@@ -73,6 +77,9 @@ interface VersionsRecord {
 export interface PluginPackage {
   readonly sourceId: string;
   readonly commit: string;
+  /** From the registry. */
+  readonly author: string;
+  readonly description: string;
   readonly files: readonly {
     readonly path: string;
     readonly data: Uint8Array;
@@ -163,13 +170,15 @@ function decodeVersion(input: unknown): StoredVersion {
   const raw = record(input, "stored version");
   const { version, commit, fingerprint, folder, guards } = raw;
   if (
-    Object.keys(raw).length !== 5 || typeof commit !== "string" ||
+    Object.keys(raw).length !== 7 || typeof commit !== "string" ||
     !COMMIT.test(commit) || !isInstalledSourceFingerprint(fingerprint) ||
     typeof folder !== "string" || !FOLDER.test(folder)
   ) throw new Error("Invalid stored version");
   return Object.freeze({
     version: pluginVersion(version, "version"),
     commit,
+    author: text(raw.author, "author"),
+    description: text(raw.description, "description"),
     fingerprint,
     folder,
     guards: Object.freeze(blockingHooks(guards)),
@@ -266,7 +275,9 @@ function isContainedPath(file: string): boolean {
 }
 
 /** What the package says it is, from its own manifest. Nothing is written. */
-function readPackage({ sourceId, commit, files }: PluginPackage) {
+function readPackage(
+  { sourceId, commit, files, ...about }: PluginPackage,
+) {
   const names = files.map(({ path }) => path);
   if (!COMMIT.test(commit) || !unique(names) || !names.every(isContainedPath)) {
     throw new PluginContractError(
@@ -290,6 +301,8 @@ function readPackage({ sourceId, commit, files }: PluginPackage) {
       id,
       sourceId,
       commit,
+      author: text(about.author, "author"),
+      description: text(about.description, "description"),
       files: new Map(files.map(({ path, data }) => [path, data])),
       directories: foldersOf(names),
       version: pluginVersion(raw.version, "version"),
@@ -530,14 +543,22 @@ export function openSourceVersions(options: {
 
   /** The record with this version added, or its damaged copy replaced. */
   function withVersion(
-    { id, sourceId, version, commit, guards }: ReadPackage,
+    { id, sourceId, version, commit, author, description, guards }: ReadPackage,
     fingerprint: string,
     folder: string,
   ): VersionsRecord {
     const before = stored(id)?.versions ?? [];
     const versions = before.some((row) => row.version === version)
       ? before.map((row) => row.version === version ? { ...row, folder } : row)
-      : [...before, { version, commit, fingerprint, folder, guards }];
+      : [...before, {
+        version,
+        commit,
+        author,
+        description,
+        fingerprint,
+        folder,
+        guards,
+      }];
     return {
       version: 1,
       plugins: [

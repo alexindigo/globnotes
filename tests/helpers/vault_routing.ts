@@ -15,23 +15,30 @@ import { admitHost, parseAllowedHosts } from "../../server/host_admission.ts";
 import { handoffHttpResponse } from "../../server/auth/http_policy.ts";
 import { createUuid } from "../../shared/uuid.ts";
 import { identityTokenScope } from "../../shared/identity_token.ts";
+import type { FixtureScope } from "./fixture_scope.ts";
 import { ACCOUNT_A, identityFixture, VAULT_A, VAULT_B } from "./identity.ts";
 import { vaultServicesFixture } from "./vault_services.ts";
 import { signIn } from "./session_delivery.ts";
 
 export const unavailableId = "00000000-0000-4000-8000-000000000060";
 const prefix = "/house/notes";
+export type VaultRouting = Awaited<ReturnType<typeof prepareRouting>>;
+/** `environment` prepares what more the configuration names, such as a source. */
 export function vaultRoutingFixture<R>(
-  run: (fixture: Awaited<ReturnType<typeof prepareRouting>>) => Promise<R>,
+  run: (fixture: VaultRouting) => Promise<R>,
+  environment: (
+    scope: FixtureScope,
+  ) => Promise<Record<string, string>> = () => Promise.resolve({}),
 ) {
   return identityFixture(async (root, scope) => {
-    await run(await prepareRouting(root, scope));
+    await run(await prepareRouting(root, scope, await environment(scope)));
   });
 }
 
 async function prepareRouting(
   root: string,
-  scope: Parameters<typeof vaultServicesFixture>[1],
+  scope: FixtureScope,
+  environment: Record<string, string>,
 ) {
   const metadata = `${root}/state`;
   for (const name of ["alpha", "beta"]) {
@@ -65,6 +72,7 @@ async function prepareRouting(
       GLOBNOTES__METADATA_PATH: metadata,
       GLOBNOTES_WORKSHOP_PATH: `${root}/unmounted_workshop`,
       GLOBNOTES__HUB_SCANINTERVAL: "600",
+      ...environment,
     },
     { routableAccounts: true },
   );
@@ -155,6 +163,9 @@ async function prepareRouting(
     new Request(`http://${host}${prefix}${path}`, init);
   return {
     ...fixture,
+    /** The Admin of both vaults, and their IDs by name. */
+    adminId: ACCOUNT_A,
+    vaultIds: { alpha: VAULT_A, beta: VAULT_B },
     routes,
     fetchRequest,
     request,

@@ -417,8 +417,8 @@ Deno.test("plugin connections: version changes of a vault run one after the othe
     const closed = alpha.close().then(() => void order.push("closed"));
     const refused = assertRejects(
       () => second,
-      Error,
-      "Plugin manager is not active",
+      PluginContractError,
+      "The vault was closed.",
     );
     assertEquals(order, ["first"]);
     release.resolve();
@@ -426,7 +426,7 @@ Deno.test("plugin connections: version changes of a vault run one after the othe
     assertEquals(order, ["first", "first ends", "closed"]);
     await assertRejects(
       () => alpha.plugins.changeVersion(() => Promise.resolve()),
-      Error,
-      "Plugin manager is not active",
+      PluginContractError,
+      "The vault was closed.",
     );
   }));

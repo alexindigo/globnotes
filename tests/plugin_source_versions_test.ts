@@ -95,6 +95,8 @@ Deno.test("plugin versions: a published version has exactly the package's bytes 
     assertEquals(stored, {
       version: "1.0.0",
       commit: input.commit,
+      author: input.author,
+      description: input.description,
       fingerprint: published.fingerprint,
       folder: basename(dirname(entry.dir)),
       guards: ["pre-save"],
@@ -235,6 +237,8 @@ Deno.test("plugin versions: an empty record is valid; a malformed one stops star
     const good = {
       version: "1.0.0",
       commit: "c".repeat(40),
+      author: "globnotes",
+      description: "A plugin of a test.",
       fingerprint: "a".repeat(64),
       folder: "00000000-0000-4000-8000-00000000000a",
       guards: [],
@@ -258,6 +262,8 @@ Deno.test("plugin versions: an empty record is valid; a malformed one stops star
           plugin([{ ...good, folder: "../outside" }]),
           plugin([{ ...good, guards: ["on-save"] }]),
           plugin([{ ...good, extra: true }]),
+          plugin([{ ...good, author: "" }]),
+          plugin([{ ...good, description: undefined }]),
           plugin([good, other]),
           plugin([{ ...good, version: "2.0.0" }, other]),
           plugin([good, { ...good, version: "2.0.0" }]),

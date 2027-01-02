@@ -4,11 +4,20 @@
 import { HttpError } from "@pathfinder/pathfinder";
 import { AdmissionRefusal } from "./auth/admission_refusal.ts";
 import { type ObservedClock, processClock } from "./observed_time.ts";
-import { PluginContractError } from "./plugins/contracts.ts";
 import { OperationError, toOperationResponse } from "./plugins/errors.ts";
+import { pluginFailure } from "./plugins/failures.ts";
 
 const BODY_BYTES = 1024 * 1024;
 const BODY_SECONDS = 30;
+
+/** Another website can make a browser send a form or plain text with the
+ * visitor's cookie, but not this type. Parameters are allowed. */
+export function assertJsonRequest(request: Request, what: string): void {
+  const [type] = (request.headers.get("content-type") ?? "").split(";");
+  if (type.trim().toLowerCase() !== "application/json") {
+    throw new HttpError(415, `${what} must be application/json`);
+  }
+}
 
 /** Reads the whole body as JSON. `what` names it in a refusal. */
 export async function readControlJson(
@@ -82,12 +91,8 @@ export function controlFailure(error: unknown): Response {
   if (error instanceof OperationError) {
     return uncached(toOperationResponse(error));
   }
-  if (error instanceof PluginContractError) {
-    return codedReply(error.status, {
-      code: error.code,
-      detail: error.message,
-    });
-  }
+  const failure = pluginFailure(error);
+  if (failure) return codedReply(failure.status, failure.body);
   if (error instanceof HttpError) {
     error.headers = { ...error.headers, "Cache-Control": "no-store" };
   }

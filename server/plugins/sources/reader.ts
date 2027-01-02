@@ -33,7 +33,8 @@ const STEP_SECONDS = 60;
 const PLUGIN_MEBIBYTES = 16;
 
 export interface SourceRegistry {
-  /** Pass it to the other two steps to read the same version. */
+  /** Pass it to the other two steps to read the same version. They refuse it
+   * once a newer one was read. */
   readonly commit: string;
   readonly plugins: readonly RegistryPlugin[];
 }
@@ -72,21 +73,29 @@ export interface PluginSourceReader {
     id: string,
     signal: AbortSignal,
   ): Promise<PluginFiles>;
+  /** Waits for the step that runs with this signal to end, also after it was
+   * cancelled. The steps of others are not waited for. */
+  settle(signal: AbortSignal): Promise<void>;
 }
 
 /**
- * The commits this process resolved itself, per source. A server also hands
- * out commits nobody published: GitHub serves those of any fork under the
- * original address.
+ * The newest commit this process resolved itself, per source. A server also
+ * hands out commits nobody published: GitHub serves those of any fork under the
+ * original address. An earlier HEAD does not count either: the source may have
+ * withdrawn it.
  */
 class ResolvedCommits {
-  readonly #commits = new Map<string, Set<string>>();
-  add(source: string, commit: string): void {
-    const commits = this.#commits.get(source) ?? new Set();
-    this.#commits.set(source, commits.add(commit));
+  readonly #newest = new Map<string, string>();
+  set(source: string, commit: string): void {
+    this.#newest.set(source, commit);
   }
-  has(source: string, commit: string): boolean {
-    return this.#commits.get(source)?.has(commit) ?? false;
+  assertNewest(source: string, commit: string): void {
+    if (this.#newest.get(source) === commit) return;
+    throw new PluginSourceError(
+      "unknown-commit",
+      source,
+      "This is not the newest commit that was read from the source. Browse it again.",
+    );
   }
 }
 
@@ -158,6 +167,7 @@ export function createPluginSourceReader(
   }: { appVersion?: string; clock?: ObservedClock } = {},
 ): PluginSourceReader {
   const turns = new AsyncLock();
+  let running: { caller: AbortSignal; ended: Promise<void> } | undefined;
   const commits = new ResolvedCommits();
 
   const addressOf = (source: string) =>
@@ -171,6 +181,8 @@ export function createPluginSourceReader(
   ): Promise<T> {
     const turn = turns.run(async () => {
       caller.throwIfAborted();
+      const ended = Promise.withResolvers<void>();
+      running = { caller, ended: ended.promise };
       const limit = new AbortController();
       const cancel = clock.deadline(STEP_SECONDS * 1000, () =>
         limit.abort(
@@ -184,6 +196,8 @@ export function createPluginSourceReader(
         return await work(AbortSignal.any([caller, limit.signal]));
       } finally {
         cancel();
+        running = undefined;
+        ended.resolve();
       }
     });
     return await unlessAborted(turn, caller);
@@ -219,14 +233,9 @@ export function createPluginSourceReader(
     ) => Promise<T>,
   ): Promise<T> {
     const address = addressOf(source);
-    if (!commits.has(source, commit)) {
-      throw new PluginSourceError(
-        "unknown-commit",
-        source,
-        "This commit was not read from the source. Browse it again.",
-      );
-    }
     return await step(source, caller, async (signal) => {
+      // Now, not before the wait: an earlier step can have read a newer one.
+      commits.assertNewest(source, commit);
       const repository = await reading(
         source,
         undefined,
@@ -267,6 +276,8 @@ export function createPluginSourceReader(
   }
 
   return {
+    settle: (caller) =>
+      running?.caller === caller ? running.ended : Promise.resolve(),
     async readRegistry(source, caller) {
       const address = addressOf(source);
       return await step(source, caller, async (signal) => {
@@ -276,7 +287,7 @@ export function createPluginSourceReader(
           () => openRepository(address, { signal }),
         );
         const { commit } = repository;
-        commits.add(source, commit);
+        commits.set(source, commit);
         return {
           commit,
           plugins: await registryOf(source, repository, signal),

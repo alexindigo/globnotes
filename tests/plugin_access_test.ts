@@ -12,6 +12,7 @@ import {
 } from "../server/plugins/manifest.ts";
 import type { Scope } from "../server/plugins/network_contracts.ts";
 import { reviewManifest } from "../server/plugins/sources/review.ts";
+import { connectionRows } from "../server/plugins/vault_sources.ts";
 import { driverDeclaration } from "./helpers/driver_fixture.ts";
 
 interface Version {
@@ -360,4 +361,56 @@ Deno.test("plugin access: an Admin's ticks change only the addresses in the mani
     );
     assertEquals([next.allowNetwork, next.network, next.imports], expected);
   }
+});
+
+Deno.test("plugin access: each address of a review says what it may do now, and what ends with the old code", () => {
+  const present = read(
+    caps({ network: ["one.test", "two.test"], imports: false }),
+  );
+  const next = read(
+    caps({
+      network: ["one.test", "two.test", "new.test"],
+      imports: ["one.test"],
+    }),
+  );
+  const list = (...names: string[]) => names.map(host);
+  const given = {
+    now: {
+      allowNetwork: true,
+      network: list("one.test", "asked.test", "idle.test"),
+      imports: [],
+    },
+    allowed: { network: list("one.test", "asked.test"), imports: [] },
+  };
+  const both = ["network", "imports"], one = ["network"];
+  const named = [
+    // Its imports are new, so it is not simply allowed.
+    { scope: host("one.test"), kinds: both, now: "new" },
+    { scope: host("two.test"), kinds: one, now: "blocked" },
+  ];
+  const order = (rows: readonly unknown[]) =>
+    rows.map((row) => JSON.stringify(row)).sort();
+  assertEquals(
+    order(connectionRows(next, present, given, false)),
+    order([
+      ...named,
+      { scope: host("new.test"), kinds: one, now: "new" },
+      {
+        scope: host("asked.test"),
+        kinds: one,
+        now: "allowed",
+        after: "blocked-until-asked",
+      },
+    ]),
+  );
+  // The same code again keeps what it asked for while it was running.
+  assertEquals(
+    order(connectionRows(present, present, given, true)),
+    order([
+      { scope: host("one.test"), kinds: one, now: "allowed" },
+      { scope: host("two.test"), kinds: one, now: "blocked" },
+      { scope: host("asked.test"), kinds: one, now: "allowed", after: "kept" },
+      { scope: host("idle.test"), kinds: one, now: "blocked", after: "kept" },
+    ]),
+  );
 });

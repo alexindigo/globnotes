@@ -102,6 +102,14 @@ async function failure(operation: () => Promise<unknown>) {
   return { kind: kind as string, source, file, message };
 }
 
+const unknownCommit = (source: string) => ({
+  kind: "unknown-commit",
+  source,
+  file: undefined,
+  message:
+    "This is not the newest commit that was read from the source. Browse it again.",
+});
+
 Deno.test("plugin source versions: compared as numbers, of any length", () => {
   for (
     const [left, right, expected] of [
@@ -389,7 +397,7 @@ for (const partial of [true, false]) {
 }
 
 fixtureTest(
-  "plugin source reading: a moved HEAD does not change the commit that is read",
+  "plugin source reading: a moved HEAD does not change the commit that is read, until the newer one was read",
   async (scope) => {
     const { directory, commit, reader } = await lab(scope);
     await reader.readRegistry("lab", never);
@@ -417,16 +425,20 @@ fixtureTest(
       commit: next,
       plugins: [row(newer)],
     });
-    // Both were resolved by this process, so both can be read.
-    for (const [id, version] of [[commit, "1.3.0"], [next, "1.4.0"]]) {
-      const { plugin } = await reader.readPluginReview(
-        "lab",
-        id,
-        "drawing",
-        never,
+    // The source may have withdrawn the earlier one since.
+    for (const step of ["readPluginReview", "readPluginFiles"] as const) {
+      assertEquals(
+        await failure(() => reader[step]("lab", commit, "drawing", never)),
+        unknownCommit("lab"),
       );
-      assertEquals(plugin.version, version);
     }
+    const { plugin } = await reader.readPluginReview(
+      "lab",
+      next,
+      "drawing",
+      never,
+    );
+    assertEquals(plugin.version, "1.4.0");
   },
 );
 
@@ -454,13 +466,7 @@ fixtureTest(
       for (const step of ["readPluginReview", "readPluginFiles"] as const) {
         assertEquals(
           await failure(() => reader[step](source, id, "drawing", never)),
-          {
-            kind: "unknown-commit",
-            source,
-            file: undefined,
-            message:
-              "This commit was not read from the source. Browse it again.",
-          },
+          unknownCommit(source),
         );
       }
       assertEquals(server.requests.length, before);
@@ -632,6 +638,52 @@ fixtureTest(
     const order = repositories().filter((name) => name !== "probe.git");
     assertEquals(order, [...order].sort());
     assertEquals([...new Set(order)], ["lab.git", "next.git"]);
+  },
+);
+
+fixtureTest(
+  "plugin source reading: a step that waited while a newer commit was read is refused without a request",
+  async (scope) => {
+    const { directory, commit, server, reader } = await lab(scope);
+    await reader.readRegistry("lab", never);
+    const held = server.hold(server.requests.length);
+    await commitFiles(directory, { ...SOURCE, "README.md": "# Newer\n" });
+    const newer = reader.readRegistry("lab", never);
+    await bounded(held.reached, "the newer registry's request");
+    const waiting = (["readPluginReview", "readPluginFiles"] as const).map(
+      (step) => failure(() => reader[step]("lab", commit, "drawing", never)),
+    );
+    held.release();
+    await newer;
+    const sent = server.requests.length;
+    assertEquals(await Promise.all(waiting), [
+      unknownCommit("lab"),
+      unknownCommit("lab"),
+    ]);
+    assertEquals(server.requests.length, sent);
+  },
+);
+
+fixtureTest(
+  "plugin source reading: settling waits for the caller's own step only",
+  async (scope) => {
+    const { server, reader } = await lab(scope);
+    const held = server.hold(0);
+    const mine = new AbortController(), other = new AbortController();
+    const reading = assertRejects(
+      () => reader.readRegistry("lab", mine.signal),
+      Error,
+      "closed",
+    );
+    await bounded(held.reached, "first request");
+    await bounded(reader.settle(other.signal), "nothing of another caller");
+    mine.abort(new Error("closed"));
+    await bounded(reading, "cancelled step");
+    await bounded(reader.settle(mine.signal), "the cancelled step has ended");
+    await bounded(
+      reader.readRegistry("lab", other.signal),
+      "the turn is free",
+    );
   },
 );
 

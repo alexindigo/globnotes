@@ -73,7 +73,6 @@ import {
 } from "./network_contracts.ts";
 import { permissionFingerprint } from "./network_permissions.ts";
 import { PluginSettingsEnvironment } from "./settings_environment.ts";
-import { AdmissionRefusal } from "../auth/admission_refusal.ts";
 import type { ViewerAuthority } from "../auth/authority.ts";
 import {
   type Approvals,
@@ -83,7 +82,7 @@ import {
   sameApprovals,
   uncovered,
 } from "./access.ts";
-import { OperationError } from "./errors.ts";
+import { type Failure, failureOf } from "./failures.ts";
 import {
   StartFailure,
   startFailure,
@@ -152,6 +151,8 @@ export interface PluginManagerOptions {
   /** Test clock for Worker liveness, start limits and retry delays. */
   scheduler?: MonotonicScheduler;
 }
+export const vaultClosed = () =>
+  new PluginContractError(503, "vault_closed", "The vault was closed.");
 const APPROVAL_ATTEMPTS = 5;
 export interface AcceptRequest {
   /** The policy as the Admin saw it. */
@@ -171,7 +172,7 @@ export interface AcceptOutcome {
   /** The approvals now, for the next request. */
   readonly shown: Approvals;
   /** Why the approvals are not what the Admin asked for. */
-  readonly failure?: { readonly code: string; readonly detail: string };
+  readonly failure?: Failure;
 }
 export type AcceptWithConnections = (
   id: string,
@@ -180,18 +181,10 @@ export type AcceptWithConnections = (
   /** The Admin's rights, checked at each write. */
   guard: () => void,
 ) => Promise<AcceptOutcome>;
-function acceptFailure(error: unknown): AcceptOutcome["failure"] {
-  if (error instanceof PluginContractError) {
-    return { code: error.code, detail: error.message };
-  }
-  if (error instanceof OperationError || error instanceof AdmissionRefusal) {
-    return { code: error.code, detail: String(error.detail) };
-  }
-  return {
-    code: "permission_update_failed",
-    detail: "The plugin's connections could not be saved.",
-  };
-}
+const NOT_APPROVED: Failure = {
+  code: "permission_update_failed",
+  detail: "The plugin's connections could not be saved.",
+};
 export class PluginManager {
   readonly hosts = new Map<string, PluginHost>();
   readonly policy: PluginPolicyStore;
@@ -432,6 +425,10 @@ export class PluginManager {
     this.settingsEnvironment.pages(id, manifest.settings);
     return { fingerprint, guards: guardsOf(manifest.hooks) };
   }
+  /** Refuses a stored version that this vault could not accept now. */
+  assertAcceptable(id: string, fingerprint: string): void {
+    this.acceptable(id, fingerprint);
+  }
   /** This vault runs exactly this stored version from now on. Its old owners of
    * the ID are gone before anything else can run. */
   async accept(
@@ -456,9 +453,25 @@ export class PluginManager {
     change: (accept: AcceptWithConnections) => Promise<T>,
   ): Promise<T> {
     return this.versionTurns.run(() => {
-      if (!this.admitted()) throw new Error("Plugin manager is not active");
+      if (!this.admitted()) throw vaultClosed();
       return change((...args) => this.acceptWithConnections(...args));
     });
+  }
+  /** What the vault approved for a plugin and what works now, also for one it
+   * does not run or cannot read. */
+  async connections(
+    id: string,
+  ): Promise<{ now: Approvals; allowed: PermissionDeclaration }> {
+    if (this.installed.plugin(id)?.manifest) return await this.approvals(id);
+    const { record } = await this.network.store.read(id);
+    return {
+      now: {
+        allowNetwork: record.allowNetwork,
+        network: record.approvedNetwork,
+        imports: record.approvedImports,
+      },
+      allowed: noConnections(),
+    };
   }
   private async approvals(id: string) {
     const view = await this.network.view(id);
@@ -489,9 +502,7 @@ export class PluginManager {
       );
     }
     const present = this.installed.plugin(id);
-    const before = present?.manifest
-      ? (await this.approvals(id)).allowed
-      : noConnections();
+    const before = (await this.connections(id)).allowed;
     const selection = this.policy.selection();
     const newCode = acceptedVersion(selection, id)?.fingerprint !== fingerprint;
     const changed = newCode || !present?.enabled;
@@ -515,7 +526,7 @@ export class PluginManager {
     } catch (error) {
       // Nothing was written, so this is an ordinary refusal.
       if (!changed) throw error;
-      failure = acceptFailure(error);
+      failure = failureOf(error, NOT_APPROVED);
       logger.warning(
         `Plugin '${id}' was turned on in vault '${this.vaultName}', but its connections were not approved: ${error}`,
       );
@@ -525,7 +536,7 @@ export class PluginManager {
     } catch (error) {
       // Approvals that cannot be read allow nothing.
       if (!changed) throw error;
-      failure ??= acceptFailure(error);
+      failure ??= failureOf(error, NOT_APPROVED);
     }
     return {
       changed,
