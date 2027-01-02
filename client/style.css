@@ -152,6 +152,19 @@
   margin-right: auto;
 }
 
+@media (width <= 767px) {
+  .content-column,
+  .content-column--pinned {
+    width: 100%;
+    max-width: none;
+    margin-inline: 0;
+    padding-inline: 0.5rem;
+  }
+  .app-nav {
+    padding-left: 3.5rem;
+  }
+}
+
 @layer components {
     .settings-text { font-size: 14px; line-height: 21px; }
     .settings-help { font-size: 13px; line-height: 19.5px; }

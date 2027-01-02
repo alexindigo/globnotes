@@ -4,7 +4,7 @@
        (The old z-20 served the sticky nav above a scrolling page — the
        scroller lives inside the page column now.) -->
   <nav
-    class="relative flex w-full items-start justify-between bg-theme-background pt-4 align-top"
+    class="relative flex w-full items-start justify-between bg-theme-background pt-4 align-top app-nav"
     :class="{ 'flex-wrap gap-y-2 sm:flex-nowrap': namedVaultName && !hideLogo }"
   >
     <div
