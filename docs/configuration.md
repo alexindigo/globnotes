@@ -214,7 +214,8 @@ fields; altered pins reject without changing the stored fallback. TOML/env use
 the same canonical value fingerprints and source-key/approval lifecycle.
 
 `autoupdate` (`GLOBNOTES_GLOBNOTES_PLUGINS_AUTOUPDATE` for vault `globnotes`) lets
-a vault take stored updates of its source plugins without a review. Read
+a vault take stored updates of its source plugins without a review. Pinned,
+Settings -> Plugins shows it as "Set by the server configuration". Read
 [what that means](plugin-api.md#automatic-updates) before turning it on. Versions
 up to v3.1.3 don't start with it in a file or variable.
 

@@ -22,6 +22,31 @@ function fixture(overrides = {}) {
   return { controller, adapters, setCatalog: value => { catalog = value; }, setSession: value => { session = value; }, setWritable: value => { canWrite = value; } };
 }
 
+describe("the two switches of the vault's policy", () => {
+  const switches = [["auto-enable", "setAutoEnable", "autoEnable"], ["auto-update", "setAutoUpdate", "autoUpdate"]];
+  const acknowledged = { revision: 1, signature: "acknowledged" };
+  const saved = { status: "accepted", catalog: { ...initial(), policy: acknowledged } };
+  it.each(switches)("%s sends only its own setting, and nothing else is accepted meanwhile", async (type, set, key) => {
+    const wire = deferred(), f = fixture({ writePolicy: vi.fn(() => wire.promise), refreshCatalog: vi.fn(async () => saved) });
+    const saving = f.controller[set](true); await flush();
+    expect(f.controller.snapshot()).toMatchObject({ intent: { type, value: true }, canMutate: false, hasWork: true });
+    expect([await f.controller.setAutoEnable(false), await f.controller.setAutoUpdate(false), await f.controller.setEnabled("p", false)]).toEqual([false, false, false]);
+    wire.resolve({ policy: acknowledged });
+    expect([await saving, f.controller.hasWork(), f.adapters.writePolicy.mock.calls, f.adapters.writeEnabled.mock.calls]).toEqual([true, false, [[{ [key]: true }, { revision: 0, signature: "base" }]], []]);
+  });
+  it.each(switches)("%s without an answer stays unknown until a check, and Retry sends the same again", async (type, set, key) => {
+    const f = fixture({ writePolicy: vi.fn().mockRejectedValueOnce(Error("Network Error")).mockResolvedValue({ policy: acknowledged }) });
+    expect([await f.controller[set](true), f.controller.snapshot()]).toEqual([false, expect.objectContaining({ intent: { type, value: true }, unknown: true, canReview: true, canRetry: false, canDiscard: false })]);
+    expect([await f.controller.review(), f.controller.snapshot()]).toEqual([true, expect.objectContaining({ unknown: true, reviewed: true, canRetry: true, canDiscard: true })]);
+    f.adapters.refreshCatalog.mockResolvedValue(saved);
+    expect([await f.controller.retry(), f.controller.hasWork(), f.adapters.writePolicy.mock.calls]).toEqual([true, false, Array(2).fill([{ [key]: true }, { revision: 0, signature: "base" }])]);
+  });
+  it("one that the server pinned meanwhile was not saved", async () => {
+    const f = fixture({ writePolicy: vi.fn().mockRejectedValue({ response: { status: 409, data: { code: "policy_pinned", detail: "pinned" } } }) });
+    expect([await f.controller.setAutoUpdate(true), f.controller.snapshot()]).toEqual([false, expect.objectContaining({ unknown: false, error: "pinned" })]);
+  });
+});
+
 describe("review repairs: R13 retained inventory operation ownership", () => {
   it("reserves enablement and auto-enable before any captured-plugin preparation await", async () => {
     const prepare = deferred(), { controller: c, adapters } = fixture({ prepareDisable: vi.fn(() => prepare.promise) });

@@ -9,7 +9,7 @@ import { captureNativeDiagnostics } from "./harness-helpers.mjs";
 import { finalizeNativeCase, runWithNativeDiagnostics } from "./native-case-finalization.mjs";
 import { parseFixtureArguments } from "./native-fixture-cases.mjs";
 import { browseLayout, duringDownload, install, meanwhile, repair, update } from "./plugin-browse-scenarios.mjs";
-import { CARDS, DRAW, DRAWING, FONTS, GEO, JOURNAL, LIBRARIES, LONG, MARK, METEO, accessible, again, alex, boot, browser, confirm, dialog, dialogGone, fits, focused, gone, interrupt, later, note, offer, openReview, openVault, pageGroups, pictures, placed, plugin, prepare, press, reviewShown, row, said, sam, secondAdmin, settle, stepNotice, tabTo, text, tick, toggle, top, turnOnButton } from "./plugin-sources-fixture.mjs";
+import { CARDS, DRAW, DRAWING, FONTS, GEO, JOURNAL, LIBRARIES, LONG, MARK, METEO, accessible, again, alex, boot, browser, cardsAt, confirm, dialog, dialogGone, fits, focused, gone, interrupt, later, long, note, offer, openReview, openVault, pageGroups, pictures, placed, plugin, prepare, press, reviewShown, row, said, sam, secondAdmin, settle, stepNotice, tabTo, text, tick, toggle, top, turnOnButton } from "./plugin-sources-fixture.mjs";
 import { openNativeSettings } from "./settings-access-native.mjs";
 
 // --- Turn on, update, switch, and no request to the source -------------------
@@ -149,6 +149,48 @@ async function lostReply(f) {
   return session;
 }
 
+// --- Automatic updates -----------------------------------------------------------
+
+async function autoUpdate(f) {
+  const { scope, git, admin, result } = f, session = await browser(f, alex);
+  const policy = async vault => { const { effectiveAutoUpdate, autoUpdateSource } = (await admin.catalog(vault)).policy; return [effectiveAutoUpdate, autoUpdateSource]; };
+  const control = '[data-plugin-policy="auto-update"] [role="switch"]', origin = id => text(`${row(id)} .plugin-row-origin`);
+  const shows = on => session.poll(`document.querySelector(${JSON.stringify(control)})?.getAttribute("aria-checked") === "${on}"`);
+  /** A newer version that may do nothing new, brought by the other vault. */
+  const bring = async version => { await f.push([cardsAt(version), long], "homelab"); await admin.store("work", "homelab", CARDS); };
+  const offered = (id, version, present) => session.poll(`${text(`${row(id)} .plugin-row-offer`)}?.startsWith("Version ${version} is available. This vault keeps ${present} ")`);
+
+  await shows(false);
+  assertEquals([await policy("family"), await session.evaluate('[...document.querySelectorAll("[data-plugin-inventory] > .setting-row .setting-row-label, [data-plugin-sources] .setting-row-label")].map(label => label.textContent.trim())')],
+    [[false, "default"], ["Turn on new plugins automatically", "Update plugins automatically", "Plugin sources"]]);
+  assertEquals(await accessible(session, control), ["switch", "Update plugins automatically",
+    "When on, this vault changes to newer versions of its plugins as soon as they are on this server. An update that wants more access waits for your review."]);
+  await pictures(session, "auto-update-off", f);
+  await bring("2.1.0"); await offered(CARDS, "2.1.0", "2.0.1");
+  result.outcomes.push("off by default: a newer version waits for its review");
+
+  await session.click(control); await shows(true);
+  await session.poll(`${origin(CARDS)} === "Version 2.1.0 from Homelab"`); await offered(DRAW, "1.3.0", "1.2.0");
+  assertEquals([await policy("family"), await policy("work"), (await admin.find("family", CARDS)).source.version, (await admin.find("family", DRAW)).source.version, await session.evaluate(gone(offer(CARDS)))],
+    [[true, "vault"], [false, "default"], "2.1.0", "1.2.0", true]);
+  await pictures(session, "auto-update-on", f);
+  await openVault(session, f.server, "family"); await shows(true);
+  result.outcomes.push("turned on: the vault changes by itself to a version that may do nothing new, one that wants more access waits; the other vault did not change");
+
+  await session.click(control); await shows(false); assertEquals(await policy("family"), [false, "vault"]);
+  await bring("2.2.0"); await offered(CARDS, "2.2.0", "2.1.0");
+  result.outcomes.push("turned off: the next version waits again");
+
+  const pinned = await boot(scope, { GLOBNOTES__PLUGINS_ALLOWEDSOURCES: "official", GLOBNOTES__PLUGINS_SOURCES_OFFICIAL_URL: git.url("official.git"), GLOBNOTES_FAMILY_PLUGINS_AUTOUPDATE: "true" });
+  const fresh = await browser({ ...f, server: pinned }, alex), line = '[data-plugin-policy="auto-update"]';
+  assertEquals(await fresh.evaluate(`[${gone(control)}, ${text(`${line} .setting-row-control`)}, ${text(`${line} [role=note]`)}]`), [true, "On", "Set by the server configuration"]);
+  await pictures(fresh, "auto-update-server", f);
+  result.outcomes.push("set by the server configuration: its value and who set it, no switch");
+  return session;
+}
+
+// --- Layout ------------------------------------------------------------------------
+
 async function layout(f) {
   const { scope, admin, result } = f, session = await browser(f, alex);
   await pictures(session, "installed", f);
@@ -172,7 +214,7 @@ async function layout(f) {
   }
 
   const bare = await boot(scope, { GLOBNOTES__PLUGINS_ALLOWEDSOURCES: "official" }), fresh = await browser({ ...f, server: bare }, alex);
-  assertEquals(await fresh.evaluate(`[${text("[data-plugin-sources] .setting-row-help")}, document.querySelectorAll("[data-plugin-group] h3").length, document.querySelectorAll(".plugin-row-offer, [data-plugin-sources] button").length]`),
+  assertEquals(await fresh.evaluate(`[${text("[data-plugin-sources] .setting-row-help")}, document.querySelectorAll("[data-plugin-group] h3").length, document.querySelectorAll('.plugin-row-offer, [data-plugin-sources] button, [data-plugin-policy="auto-update"]').length]`),
     ["No source is set up on this server yet, so there are no other plugins to browse. Sources are added in the server configuration.", 0, 0]);
   await pictures(fresh, "no-source", f);
   result.outcomes.push("every state at 1280 and 360 px, light and dark: nothing cut, outside or scrolling sideways");
@@ -181,7 +223,7 @@ async function layout(f) {
 
 // --- The case ---------------------------------------------------------------------
 
-const VARIANTS = { "turn-on": [turnOn], "two-admins": [twoAdmins], "lost-reply": [lostReply], layout: [layout],
+const VARIANTS = { "turn-on": [turnOn], "two-admins": [twoAdmins], "lost-reply": [lostReply], "auto-update": [autoUpdate], layout: [layout],
   install: [install], update: [update], meanwhile: [meanwhile], "during-download": [duringDownload], repair: [repair, artifacts => ({ restarts: artifacts })],
   // A folder that the operator placed, for one of the rows.
   "browse-layout": [browseLayout, () => ({ folders: { "house-rules/manifest.json": JSON.stringify({ id: "house-rules", name: "House rules", version: "1.0.0", license: "MIT" }), "house-rules/client.js": "export default () => [];\n" } })] };

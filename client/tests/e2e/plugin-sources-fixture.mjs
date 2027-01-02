@@ -44,8 +44,9 @@ export const drawings = (version, network, more = {}, files = {}) => plugin(DRAW
   capabilities: { network, imports: false, read: ["vault"], write: ["Drawings", ...more.hooks ? ["Images"] : []] } }, { "client.js": "export default () => [];\n", ...files });
 export const DRAW_OLD = drawings("1.2.0", [LIBRARIES, FONTS]);
 export const DRAW_NEW = drawings("1.3.0", [LIBRARIES, DRAWING], { hooks: ["pre-rename", "pre-delete"] }, { "styles.css": ".excalidraw { color: inherit; }\n" });
-export const cards = plugin(CARDS, { name: "Recipe cards", version: "2.0.1", capabilities: { network: false, imports: false, read: ["vault"], write: [] },
+export const cardsAt = version => plugin(CARDS, { name: "Recipe cards", version, capabilities: { network: false, imports: false, read: ["vault"], write: [] },
   settings: [{ id: "cards", label: "Cards", renderer: { kind: "declarative-v1", version: 1 }, fields: [{ key: "photos", label: "Show photos", type: "toggle", default: true }] }] });
+export const cards = cardsAt("2.0.1");
 // The longest name, with both labels that share its line.
 export const long = plugin(LONG, { name: "Household recipe collection", version: "1.0.0", runtime: { server: "service.js", client: "app.js" }, capabilities: { network: false, imports: false, read: ["vault"], write: [] },
   settings: [{ id: "main", label: "Main", renderer: { kind: "declarative-v1", version: 1 }, fields: [{ key: "photos", label: "Show photos", type: "toggle", default: true }] }] }, { "app.js": service });
